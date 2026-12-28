@@ -309,6 +309,46 @@ fn see_through_controls() {
 }
 
 #[test]
+fn waits_that_count() {
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    let (mut at, mut position) = (0u64, 0i64);
+    let now = |at: u64| start + Duration::from_millis(at);
+    let mut flow = media::Flow::new(start);
+    // Plays or waits for a while, looked at five times a second as in the app.
+    let mut go = |flow: &mut media::Flow, seconds: u64, plays: bool| {
+        for _ in 0..seconds * 5 {
+            at += 200;
+            position += if plays { 200 } else { 0 };
+            flow.playing(now(at), position);
+        }
+        now(at)
+    };
+    // Waits after the start and after every jump are shown, but not counted.
+    for _ in 0..6 {
+        let t = go(&mut flow, 5, false);
+        assert!(flow.waiting && flow.stops(t) == 0);
+        let t = go(&mut flow, 4, true);
+        assert!(!flow.waiting);
+        flow.interrupted(t);
+    }
+    // One wait is one stop, however long, and short breaks after it count as well.
+    go(&mut flow, 12, true);
+    let t = go(&mut flow, 30, false);
+    assert!(flow.waiting && flow.stops(t) == 1);
+    go(&mut flow, 3, true);
+    let t = go(&mut flow, 3, false);
+    assert_eq!(flow.stops(t), 2);
+    // A hiccup under two seconds is none.
+    go(&mut flow, 20, true);
+    let t = go(&mut flow, 1, false);
+    assert!(!flow.waiting && flow.stops(t) == 2);
+    // A jump does not hide the stops before it, but time does.
+    flow.interrupted(t);
+    assert_eq!((flow.stops(t), flow.stops(t + Duration::from_secs(700))), (2, 0));
+}
+
+#[test]
 fn larger_buffers() {
     let s = |live_buffer, film_buffer| store::Settings { live_buffer, film_buffer, ..Default::default() };
     assert_eq!((s(10, 10).larger_buffer(true), s(10, 30).larger_buffer(false)), (Some(20), Some(60)));

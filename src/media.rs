@@ -1,5 +1,6 @@
 //! Whether a film can be watched at the speed the provider sends it: its length, read from the
 //! start of the file, and how long a download must run before watching without stops.
+use std::time::{Duration, Instant};
 
 /// How much of a file is needed at most to find its length.
 pub const START: usize = 4 << 20;
@@ -144,4 +145,49 @@ pub fn verdict(rate: f64, size: u64, length: i64) -> String {
         format!("It will stop to buffer. Choose a lighter version, or download it: it can be watched after about {wait}.")
     };
     format!("{facts} {advice}")
+}
+
+/// Notices when a stream stops to wait for more video. A wait after a jump, a pause or the start is
+/// normal and says nothing about the stream, so it is shown but not counted.
+pub struct Flow {
+    /// The last new position, and when it came.
+    moved: (i64, Instant),
+    /// How long it has played since the last jump, pause or start.
+    played: Duration,
+    pub waiting: bool,
+    stops: Vec<Instant>,
+}
+
+impl Flow {
+    /// So long it has to play before a wait counts.
+    const SETTLED: Duration = Duration::from_secs(10);
+    /// Two stops an hour apart are nothing to warn about.
+    const REMEMBERED: Duration = Duration::from_secs(600);
+
+    pub fn new(now: Instant) -> Self {
+        Self { moved: (0, now), played: Duration::ZERO, waiting: false, stops: vec![] }
+    }
+    /// The next wait is no fault of the stream.
+    pub fn interrupted(&mut self, now: Instant) {
+        (self.moved.1, self.played, self.waiting) = (now, Duration::ZERO, false);
+    }
+    /// Call this often while it plays, with the position in milliseconds.
+    pub fn playing(&mut self, now: Instant, position: i64) {
+        let gap = now - self.moved.1;
+        if position != self.moved.0 {
+            if !self.waiting {
+                self.played += gap;
+            }
+            (self.moved, self.waiting) = ((position, now), false);
+        } else if !self.waiting && gap > Duration::from_secs(2) {
+            self.waiting = true;
+            if self.played >= Self::SETTLED {
+                self.stops.push(now);
+            }
+        }
+    }
+    /// How often it has stopped lately.
+    pub fn stops(&self, now: Instant) -> usize {
+        self.stops.iter().filter(|t| now - **t < Self::REMEMBERED).count()
+    }
 }

@@ -1,5 +1,9 @@
 # Changes
 
+## 1.2.2
+
+- Waiting after you jump to another place, pause, or start a title no longer counts as the stream stopping. The warning comes only when playback itself stops at least twice within ten minutes
+
 ## 1.2.1
 
 - In full screen the picture stays still when the mouse moves. The controls appear on top of it with a see-through background, and the subtitles move up above them meanwhile

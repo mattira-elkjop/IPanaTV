@@ -79,10 +79,7 @@ pub struct Playing {
     retry_at: Option<Instant>,
     good_since: Option<Instant>,
     message: Option<String>,
-    /// The last new position and when it came, to notice when the stream stops to buffer.
-    moved: (i64, Instant),
-    stalled: bool,
-    stalls: u32,
+    flow: media::Flow,
     /// Copies that need less: key, quality, and full name. Looked up when the stream proves too slow.
     lighter: Option<Vec<(String, String, String)>>,
     paused_live: bool,
@@ -125,7 +122,7 @@ impl App {
             id: 0, key, title, live, guide_id, origin, length, fullscreen,
             position: resume.unwrap_or(0),
             target: None, saved: time, retries: 0, retry_at: None, good_since: None, message: None,
-            moved: (0, time), stalled: false, stalls: 0, lighter: None,
+            flow: media::Flow::new(time), lighter: None,
             paused_live: false, tracks: false, subtitle_set: false, subtitle_delay: 0, mouse: time, placed: [0; 4],
         });
         if self.player.is_none() {
@@ -165,7 +162,7 @@ impl App {
             Origin::File(f) => Source::File(f),
         };
         let start = if p.live { 0 } else { p.position };
-        (p.moved, p.stalled) = ((0, Instant::now()), false);
+        p.flow.interrupted(Instant::now());
         let id = p.id;
         let buffer = if p.live { self.settings.live_buffer } else { self.settings.film_buffer };
         self.send(Command::Play { id, source, start, buffer });
@@ -233,6 +230,7 @@ impl App {
         let ms = ms.clamp(0, (p.length - 2_000).max(0));
         let ms = if there < 1.0 { ms.min((p.length as f64 * there) as i64 - 30_000).max(0) } else { ms };
         (p.position, p.target) = (ms, Some((ms, Instant::now())));
+        p.flow.interrupted(Instant::now());
         self.send(Command::Seek(ms));
     }
 
@@ -314,11 +312,11 @@ impl App {
                 if p.good_since.is_some_and(|t| t.elapsed() > Duration::from_secs(30)) {
                     p.retries = 0;
                 }
-                if s.time != p.moved.0 || s.state == State::Paused || p.target.is_some() || p.good_since.is_none() {
-                    (p.moved, p.stalled) = ((s.time, Instant::now()), false);
-                } else if !p.stalled && p.moved.1.elapsed() > Duration::from_secs(2) && (p.live || p.position < p.length - 10_000) {
-                    p.stalled = true;
-                    p.stalls += 1;
+                let ending = !p.live && p.position >= p.length - 10_000;
+                if s.state == State::Paused || p.target.is_some() || p.good_since.is_none() || ending {
+                    p.flow.interrupted(Instant::now());
+                } else {
+                    p.flow.playing(Instant::now(), s.time);
                 }
                 let mut choose = None;
                 if !p.subtitle_set && s.subtitles.len() > 1 {
@@ -563,17 +561,18 @@ impl App {
             Some(m) => m.clone(),
             None if p.paused_live => "Paused. Play continues live.".into(),
             None if s.state == State::Paused => "Paused".into(),
-            None if p.good_since.is_none() || p.target.is_some() || p.stalled => "Buffering…".into(),
+            None if p.good_since.is_none() || p.target.is_some() || p.flow.waiting => "Buffering…".into(),
             None => String::new(),
         };
         let on_now = self.guide.on_now(&p.guide_id, now()).filter(|_| live).map(|p| p.title.clone());
-        let slow = p.stalls >= 2 && matches!(p.origin, Origin::Link(_));
+        let stops = p.flow.stops(Instant::now());
+        let slow = stops >= 2 && matches!(p.origin, Origin::Link(_));
         let short = s.arriving > 0.0 && s.arriving < s.needed * 0.95;
         let what = if live { "channel" } else { "film" };
         let notice = if short {
             format!("This {what} needs {}, but only {} arrives. That is why it keeps stopping.", media::speed(s.needed), media::speed(s.arriving))
         } else {
-            format!("This {what} has stopped {} times to wait for more video.", p.stalls)
+            format!("This {what} has stopped {stops} times to wait for more video.")
         };
         let (key, p_title) = (p.key.clone(), p.title.clone());
         let (running, tracks, fullscreen) = (s.state == State::Playing && !p.paused_live, p.tracks, p.fullscreen);
@@ -675,7 +674,7 @@ impl App {
             *(if live { &mut self.settings.live_buffer } else { &mut self.settings.film_buffer }) = seconds;
             self.settings.save();
             if let Some(p) = &mut self.playing {
-                p.stalls = 0;
+                p.flow = media::Flow::new(Instant::now());
             }
             self.open();
             return;
