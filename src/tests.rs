@@ -1,5 +1,5 @@
 use crate::accounts::{Account, Kind};
-use crate::{data, media::{self, Length}, net, store::{self, History, Picks, Watched}, update, vlc::Meter};
+use crate::{data::{self, Section}, media::{self, Length}, net, store::{self, History, Picks, Watched}, update, vlc::Meter};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
@@ -16,8 +16,8 @@ fn playlist() {
     let titles: Vec<_> = l.items().map(|i| (i.title, i.kind, l.groups[i.group].name.as_str())).collect();
     assert_eq!(titles, [("Sample, One: Päivä", "live", "News, 24h"), ("Film (2024)", "mkv", "Movies"), ("Plain", "live", "(no category)")]);
     assert_eq!((l.item(0).logo, l.item(1).logo, l.item(0).guide_id), ("http://h.test/one.png", "", "One.FI"));
-    assert_eq!(data::filter(&l, |_| true, "PÄIVÄ sample"), [0]);
-    assert_eq!(data::filter(&l, |g| g == 1, ""), [1]);
+    assert_eq!(data::filter(&l, Section::All, |_| true, "PÄIVÄ sample"), [0]);
+    assert_eq!(data::filter(&l, Section::Movies, |g| g == 1, ""), [1]);
 }
 
 #[test]
@@ -473,4 +473,28 @@ fn history_follows_renumbered_titles() {
     let new = data::moved(&list(&[("Film", "91"), ("Film", "92"), ("Other", "2"), ("Other", "93")]), "a", known.into_iter());
     assert_eq!(new.into_iter().collect::<Vec<_>>(), [("a/movie/1".to_string(), "a/movie/91".to_string())]);
     assert!(data::moved(&list(&[]), "a", known.into_iter()).is_empty());
+}
+
+#[test]
+fn sections() {
+    use Section::*;
+    let cases = [
+        ("News HD", "http://h.test/u/p/1", Live),
+        ("News", "http://h.test/live/u/p/2.ts", Live),
+        ("Film (2024)", "http://h.test/movie/u/p/3.mkv", Movies),
+        // The address counts more than the title, and an odd file type is no channel.
+        ("S01E02 the film", "http://h.test/movie/u/p/4.wmv", Movies),
+        ("Show", "http://h.test/series/u/p/5.webm", Series),
+        ("Show S01E02", "http://h.test/files/a.mp4", Series),
+        ("Show s1 e12 - Päivä", "http://h.test/files/b.mp4", Series),
+        ("Show 2x05", "http://h.test/files/c.mp4", Series),
+        ("Ocean's 11 1920x1080 É S E3 x", "http://h.test/files/d.mp4", Movies),
+        ("Series 7 S01E02", "http://h.test/u/p/9", Live),
+    ];
+    let l = data::parse_playlist(cases.iter().fold("#EXTM3U\n".into(), |s, (t, u, _)| s + &format!("#EXTINF:-1 group-title=\"G\",{t}\n{u}\n")));
+    for (i, (title, _, section)) in l.items().zip(cases) {
+        assert_eq!((i.section, i.is_live()), (section, section == Live), "{title}");
+    }
+    assert_eq!(l.groups[0].counts, [3, 3, 4, 10]);
+    assert_eq!(data::filter(&l, Series, |_| true, "show"), [4, 5, 6, 7]);
 }

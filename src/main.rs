@@ -16,7 +16,7 @@ mod vlc;
 
 use chrono::{Local, TimeZone};
 use accounts::Account;
-use data::{Guide, Playlist};
+use data::{Guide, Playlist, Section};
 use eframe::egui::{self, Align, Button, Key, Label, Layout, Panel, RichText, Sense, TextEdit, Ui};
 use egui_extras::{Column, TableBuilder};
 use player_page::{Playing, Start};
@@ -59,6 +59,7 @@ enum View {
 
 enum Act {
     Show(View),
+    Section(Section),
     Select(usize),
     Covers(bool),
     Play { row: usize, start: Start },
@@ -436,6 +437,17 @@ impl App {
         }
     }
 
+    /// How many titles a section has, without the hidden categories.
+    fn titles(&self, section: Section) -> usize {
+        self.playlist.groups.iter().zip(&self.hidden).filter(|(_, hidden)| !**hidden).map(|(g, _)| g.count(section)).sum()
+    }
+
+    /// The chosen section, or all if this playlist has nothing in it.
+    fn section(&self) -> Section {
+        let chosen = self.settings.section;
+        if self.playlist.groups.iter().any(|g| g.count(chosen) > 0) { chosen } else { Section::All }
+    }
+
     fn own_picks(&mut self) -> &mut Picks {
         self.picks.0.entry(self.account.id.clone()).or_default()
     }
@@ -494,9 +506,9 @@ impl App {
             self.own_history().filter(|(_, e)| keep(e)).map(|(n, _)| n).collect()
         };
         self.rows = match &self.view {
-            View::All => data::filter(&self.playlist, |g| !self.hidden[g], &self.search),
+            View::All => data::filter(&self.playlist, self.section(), |g| !self.hidden[g], &self.search),
             View::Group(name) => match self.playlist.groups.iter().position(|g| g.name == *name) {
-                Some(g) => data::filter(&self.playlist, |n| n == g, &self.search),
+                Some(g) => data::filter(&self.playlist, self.section(), |n| n == g, &self.search),
                 None => vec![],
             },
             View::Favourites => self.favourites.iter().copied().filter(|n| data::has_words(&self.playlist.item(*n).title.to_lowercase(), &words)).collect(),
@@ -540,6 +552,13 @@ impl App {
         match act {
             Act::Show(view) => {
                 self.view = view;
+                self.scroll_to = Some(0);
+                self.update_rows();
+            }
+            Act::Section(section) => {
+                self.settings.section = section;
+                self.settings.save();
+                self.view = View::All;
                 self.scroll_to = Some(0);
                 self.update_rows();
             }
@@ -733,9 +752,23 @@ impl App {
         entry(ui, View::Favourites, "★ Favourites", self.favourites.len());
         entry(ui, View::Continue, "Continue watching", waiting);
         entry(ui, View::History, "Watch history", watched);
-        let titles = self.playlist.groups.iter().zip(&self.hidden).filter(|(_, hidden)| !**hidden).map(|(g, _)| g.count).sum();
-        entry(ui, View::All, "All titles", titles);
         ui.separator();
+        let section = self.section();
+        let mut chosen = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().button_padding.x = 7.0;
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let browsing = !matches!(self.view, View::Favourites | View::Continue | View::History);
+            for s in Section::EVERY {
+                let any = self.playlist.groups.iter().any(|g| g.count(s) > 0);
+                if ui.add_enabled(any, Button::selectable(browsing && s == section, s.name())).clicked() {
+                    chosen = Some(Act::Section(s));
+                }
+            }
+        });
+        let all = ["All channels", "All movies", "All episodes", "All titles"][section as usize];
+        entry(ui, View::All, all, self.titles(section));
+        acts.extend(chosen);
         ui.horizontal(|ui| {
             let hidden = self.hidden.iter().filter(|h| **h).count();
             let tip = format!("Hide, show and reorder categories ({hidden} hidden)");
@@ -746,7 +779,7 @@ impl App {
         });
         let words = data::words(&self.group_search);
         // Each with its place among all categories.
-        let fits = |g: usize| (self.edit_groups || !self.hidden[g]) && data::has_words(&self.playlist.groups[g].search, &words);
+        let fits = |g: usize| self.playlist.groups[g].count(section) > 0 && (self.edit_groups || !self.hidden[g]) && data::has_words(&self.playlist.groups[g].search, &words);
         let shown: Vec<(usize, usize)> = self.groups.iter().copied().enumerate().filter(|(_, g)| fits(*g)).collect();
         if self.edit_groups {
             ui.horizontal(|ui| {
@@ -759,11 +792,12 @@ impl App {
         }
         let height = ui.spacing().interact_size.y.max(ui.text_style_height(&egui::TextStyle::Button) + 10.0);
         egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, height, shown.len(), |ui, range| {
-            for (place, n) in &shown[range] {
-                let (g, place) = (&self.playlist.groups[*n], *place);
+            for at in range {
+                let (place, n) = shown[at];
+                let g = &self.playlist.groups[n];
                 if !self.edit_groups {
                     let view = View::Group(g.name.clone());
-                    let text = RichText::new(format!("{}  ({})", g.name, g.count));
+                    let text = RichText::new(format!("{}  ({})", g.name, g.count(section)));
                     let button = ui.add(Button::selectable(self.view == view, text).truncate().min_size(egui::vec2(ui.available_width(), 0.0)));
                     if button.clicked() {
                         acts.push(Act::Show(view));
@@ -786,12 +820,13 @@ impl App {
                             acts.push(Act::Categories(Change::Move { from: place, to }));
                         }
                     };
-                    // One step means little while the search leaves some out.
-                    go(ui, words.is_empty() && place + 1 < self.groups.len(), "↓", "Move down", place + 1);
-                    go(ui, words.is_empty() && place > 0, "↑", "Move up", place.saturating_sub(1));
-                    go(ui, place > 0, "Top", "Move to the top", 0);
+                    // A step goes past the next one on screen. Others may lie between them.
+                    let beside = |n: usize| shown.get(n).map_or(place, |s| s.0);
+                    go(ui, at + 1 < shown.len(), "↓", "Move down", beside(at + 1));
+                    go(ui, at > 0, "↑", "Move up", beside(at.wrapping_sub(1)));
+                    go(ui, at > 0 || (!words.is_empty() && place > 0), "Top", "Move to the top", 0);
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        let mut on = !self.hidden[*n];
+                        let mut on = !self.hidden[n];
                         if ui.checkbox(&mut on, "").on_hover_text("Show this category").changed() {
                             acts.push(Act::Categories(Change::Hide(vec![place], !on)));
                         }
@@ -1238,7 +1273,7 @@ impl App {
                 self.details(ui, &mut acts);
             });
             egui::CentralPanel::default().show(ui, |ui| {
-                let hint = if !matches!(self.view, View::Group(_)) { "Search titles" } else { "Search in this category" };
+                let hint = if !matches!(self.view, View::Group(_)) { ["Search channels", "Search movies", "Search series", "Search titles"][if self.view == View::All { self.section() as usize } else { 3 }] } else { "Search in this category" };
                 ui.horizontal(|ui| {
                     for (on, name) in [(false, "List"), (true, "Covers")] {
                         if ui.selectable_label(self.settings.covers == on, name).clicked() {
@@ -1250,6 +1285,15 @@ impl App {
                         self.update_rows();
                     }
                 });
+                let elsewhere = self.rows.is_empty() && !self.search.trim().is_empty() && matches!(self.view, View::All | View::Group(_)) && (self.view != View::All || self.section() != Section::All);
+                if elsewhere {
+                    ui.horizontal(|ui| {
+                        ui.label("Nothing found here.");
+                        if ui.button("Search in everything").clicked() {
+                            acts.push(Act::Section(Section::All));
+                        }
+                    });
+                }
                 if self.settings.covers { self.grid(ui, &mut acts) } else { self.table(ui, &mut acts) }
             });
             let edge = side.response.rect;

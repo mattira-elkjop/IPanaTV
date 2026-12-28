@@ -5,6 +5,70 @@ use std::io::{BufRead, BufReader, Read};
 const VIDEO: [&str; 7] = ["mkv", "mp4", "avi", "m4v", "mov", "mpg", "mpeg"];
 pub const LIVE: &str = "live";
 
+/// What the app keeps apart. `All` is only a choice of what to show, no title is of that kind.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Section {
+    #[default]
+    Live,
+    Movies,
+    Series,
+    All,
+}
+
+impl Section {
+    pub const EVERY: [Section; 4] = [Section::Live, Section::Movies, Section::Series, Section::All];
+    pub fn name(self) -> &'static str {
+        ["Live TV", "Movies", "Series", "All"][self as usize]
+    }
+    pub fn has(self, other: Section) -> bool {
+        self == Section::All || self == other
+    }
+}
+
+/// "S01E02", "S01 E02" or "1x02" somewhere in a title.
+fn is_episode(title: &str) -> bool {
+    let digits = |s: &str, n: std::ops::RangeInclusive<usize>| n.contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit());
+    let mut season = false;
+    let starts = |s: &str, c: u8| s.as_bytes()[0].eq_ignore_ascii_case(&c);
+    for w in title.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()) {
+        if w.split_once(['x', 'X']).is_some_and(|(a, b)| digits(a, 1..=2) && digits(b, 2..=3)) {
+            return true;
+        }
+        if season && starts(w, b'e') && digits(&w[1..], 1..=4) {
+            return true;
+        }
+        season = false;
+        if starts(w, b's') {
+            if w[1..].split_once(['e', 'E']).is_some_and(|(a, b)| digits(a, 1..=4) && digits(b, 1..=4)) {
+                return true;
+            }
+            season = digits(&w[1..], 1..=4);
+        }
+    }
+    false
+}
+
+/// The kind of file and the section. The address decides where it can, as in ".../series/user/password/5.mkv".
+fn sort_out(url: &str, title: &str) -> (&'static str, Section) {
+    let kind = kind_of(url);
+    let path = url.split(['?', '#']).next().unwrap_or("");
+    let named = path.rsplit('/').nth(3).unwrap_or("");
+    let section = if named.eq_ignore_ascii_case("series") {
+        Section::Series
+    } else if named.eq_ignore_ascii_case("movie") {
+        Section::Movies
+    } else if kind == LIVE {
+        Section::Live
+    } else if is_episode(title) {
+        Section::Series
+    } else {
+        Section::Movies
+    };
+    // A film in an unusual format is still a film, with a place to resume.
+    (if kind == LIVE && section != Section::Live { "mp4" } else { kind }, section)
+}
+
 /// A piece of the playlist text. Hundreds of thousands of titles stay cheap this way.
 type Span = (u32, u32);
 
@@ -15,6 +79,7 @@ struct Entry {
     logo: Span,
     group: u32,
     kind: &'static str,
+    section: Section,
 }
 
 #[derive(Clone, Copy)]
@@ -26,6 +91,7 @@ pub struct Item<'a> {
     pub group: usize,
     /// File extension of a film or episode, or `LIVE`.
     pub kind: &'static str,
+    pub section: Section,
 }
 
 impl Item<'_> {
@@ -37,7 +103,14 @@ impl Item<'_> {
 pub struct Group {
     pub name: String,
     pub search: String,
-    pub count: usize,
+    /// How many titles it has in each section, and in all.
+    pub counts: [usize; 4],
+}
+
+impl Group {
+    pub fn count(&self, section: Section) -> usize {
+        self.counts[section as usize]
+    }
 }
 
 #[derive(Default)]
@@ -60,7 +133,7 @@ impl Playlist {
         let e = &self.entries[n];
         let part = |s: Span| &self.text[s.0 as usize..s.1 as usize];
         let title = if e.title.0 == e.title.1 { "(no name)" } else { part(e.title) };
-        Item { title, url: part(e.url), guide_id: part(e.guide_id), logo: part(e.logo), group: e.group as usize, kind: e.kind }
+        Item { title, url: part(e.url), guide_id: part(e.guide_id), logo: part(e.logo), group: e.group as usize, kind: e.kind, section: e.section }
     }
     pub fn items(&self) -> impl Iterator<Item = Item<'_>> {
         (0..self.len()).map(|n| self.item(n))
@@ -137,17 +210,21 @@ fn parse(text: &str) -> Playlist {
             let name = if name.is_empty() { "(no category)" } else { name };
             let groups = &mut list.groups;
             let group = *index.entry(name).or_insert_with(|| {
-                groups.push(Group { name: name.to_string(), search: name.to_lowercase(), count: 0 });
+                groups.push(Group { name: name.to_string(), search: name.to_lowercase(), counts: [0; 4] });
                 groups.len() - 1
             });
-            groups[group].count += 1;
+            let title = title_of(info);
+            let (kind, section) = sort_out(line, title);
+            groups[group].counts[section as usize] += 1;
+            groups[group].counts[Section::All as usize] += 1;
             list.entries.push(Entry {
-                title: span(title_of(info)),
+                title: span(title),
                 url: span(line),
                 guide_id: span(attr(info, "tvg-id=\"")),
                 logo: span(attr(info, "tvg-logo=\"")),
                 group: group as u32,
-                kind: kind_of(line),
+                kind,
+                section,
             });
         }
     }
@@ -162,10 +239,10 @@ pub fn has_words(text: &str, words: &[String]) -> bool {
     words.iter().all(|w| text.contains(w.as_str()))
 }
 
-/// The titles in the groups that `group` accepts, and that contain all words of the search.
-pub fn filter(list: &Playlist, group: impl Fn(usize) -> bool, search: &str) -> Vec<usize> {
+/// The titles of a section in the groups that `group` accepts, and that contain all words of the search.
+pub fn filter(list: &Playlist, section: Section, group: impl Fn(usize) -> bool, search: &str) -> Vec<usize> {
     let words = words(search);
-    let hit = |i: &Item| group(i.group) && (words.is_empty() || has_words(&i.title.to_lowercase(), &words));
+    let hit = |i: &Item| section.has(i.section) && group(i.group) && (words.is_empty() || has_words(&i.title.to_lowercase(), &words));
     list.items().enumerate().filter(|(_, i)| hit(i)).map(|(n, _)| n).collect()
 }
 

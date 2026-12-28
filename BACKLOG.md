@@ -7,7 +7,7 @@ Everything must keep to the rules in `CLAUDE.md`: private, light, and with nothi
 - **Previous channel and channel keys**: switch channels in full screen with the keyboard, and jump back to the last one
 - **Remember the audio language**, as is already done for subtitles
 - **Playback speed, picture shape and sleep timer**
-- **Series by season, with "next episode"**: one entry per series, and the next episode can start by itself
+- **Series by season, with "next episode"** (series already have their own section, but every episode is a separate title): one entry per series, and the next episode can start by itself
 - **TV guide grid**: channels down the side, time across the top
 - **Search the TV guide** across all channels, with an optional reminder
 - **Catch-up**: play programmes that have already aired. First check that the provider keeps recordings (`tv_archive` / `catchup`)

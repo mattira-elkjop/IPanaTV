@@ -1,5 +1,11 @@
 # Changes
 
+## 1.2.0
+
+- **Live TV, Movies and Series** are kept apart, each with its own categories, search and counts. **All** shows everything together, and the app remembers what you chose
+- Moving a category up or down also works while searching
+- Films in less common formats are no longer taken for live channels, so they can be resumed and downloaded
+
 ## 1.1.0
 
 **Favourites and categories**

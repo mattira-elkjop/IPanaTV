@@ -1,5 +1,5 @@
 //! Settings, watch history, favourites and the list of downloads, kept as small files in the user's profile.
-use crate::{accounts::Account, secret};
+use crate::{accounts::Account, data::Section, secret};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -122,6 +122,8 @@ pub struct Settings {
     pub subtitle: Option<String>,
     /// Fetch covers and logos from the servers named in the playlist.
     pub images: bool,
+    /// Live TV, movies, series or all.
+    pub section: Section,
     /// Share of the window's width used by the video and the TV guide.
     pub side: f32,
     /// Seconds of video fetched ahead. More rides out a slow moment, less starts sooner.
@@ -134,7 +136,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { accounts: vec![], active: String::new(), volume: 100, covers: false, subtitle: None, images: true, side: 0.42, live_buffer: 10, film_buffer: 10, update_check: true, update_auto: false }
+        Self { accounts: vec![], active: String::new(), volume: 100, covers: false, subtitle: None, images: true, section: Section::Live, side: 0.42, live_buffer: 10, film_buffer: 10, update_check: true, update_auto: false }
     }
 }
 

@@ -3,7 +3,7 @@
 A light IPTV player for Windows 10 and 11 (64-bit). The VLC engine is included, so nothing else needs to be installed.
 
 - M3U links and files, Xtream logins and TV guides (EPG); several playlists side by side
-- Channels, films and series with logos and covers, categories and fast search
+- Live TV, movies and series kept apart, with logos and covers, categories and fast search
 - The video plays beside the lists, or in full screen
 - Favourites, and categories in your own order or hidden
 - Speed check, other versions of a title, and downloads that start playing as soon as they can be watched without stops
