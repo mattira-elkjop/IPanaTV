@@ -64,21 +64,21 @@ fn pick_subtitle(window: isize) -> Option<std::path::PathBuf> {
 }
 
 pub struct Playing {
-    id: u64,
+    pub(crate) id: u64,
     pub(crate) key: String,
     title: String,
-    live: bool,
+    pub(crate) live: bool,
     guide_id: String,
     origin: Origin,
-    position: i64,
-    length: i64,
+    pub(crate) position: i64,
+    pub(crate) length: i64,
     /// Shown position while the slider is dragged, or until a jump has taken effect.
     target: Option<(i64, Instant)>,
     saved: Instant,
     retries: u32,
     retry_at: Option<Instant>,
     good_since: Option<Instant>,
-    message: Option<String>,
+    pub(crate) message: Option<String>,
     flow: media::Flow,
     /// Copies that need less: key, quality, and full name. Looked up when the stream proves too slow.
     lighter: Option<Vec<(String, String, String)>>,
@@ -87,6 +87,8 @@ pub struct Playing {
     /// The remembered subtitle choice has been applied to this stream.
     subtitle_set: bool,
     subtitle_delay: i64,
+    /// The same for the remembered audio language.
+    audio_set: bool,
     fullscreen: bool,
     mouse: Instant,
     placed: [i32; 4],
@@ -99,6 +101,9 @@ impl App {
             return;
         }
         self.remember(true);
+        if live {
+            self.extras.channel(&key);
+        }
         // A speed check would take part of the connection.
         if let Some(check) = &self.speed {
             check.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -123,7 +128,7 @@ impl App {
             position: resume.unwrap_or(0),
             target: None, saved: time, retries: 0, retry_at: None, good_since: None, message: None,
             flow: media::Flow::new(time), lighter: None,
-            paused_live: false, tracks: false, subtitle_set: false, subtitle_delay: 0, mouse: time, placed: [0; 4],
+            paused_live: false, tracks: false, subtitle_set: false, audio_set: false, subtitle_delay: 0, mouse: time, placed: [0; 4],
         });
         if self.player.is_none() {
             // A plain black child window for VLC to draw in. It is disabled so that mouse and
@@ -156,7 +161,7 @@ impl App {
         self.next_id += 1;
         let Some(p) = &mut self.playing else { return };
         (p.id, p.retry_at, p.good_since, p.paused_live) = (self.next_id, None, None, false);
-        (p.subtitle_set, p.subtitle_delay) = (false, 0);
+        (p.subtitle_set, p.audio_set, p.subtitle_delay) = (false, false, 0);
         let source = match p.origin.clone() {
             Origin::Link(l) => Source::Link(l),
             Origin::File(f) => Source::File(f),
@@ -326,6 +331,14 @@ impl App {
                 if let (Some(id), Some(player)) = (choose, &self.player) {
                     player.send(Command::Subtitle(id));
                 }
+                if !p.audio_set && s.audio.len() > 1 {
+                    p.audio_set = true;
+                    let same = |name: &String| s.audio.iter().find(|(id, n)| *id >= 0 && language(n) == name).map(|(id, _)| *id);
+                    // Changing it takes a moment, so only if another one is playing.
+                    if let (Some(id), Some(player)) = (self.settings.audio.as_ref().and_then(same).filter(|id| *id != s.audio_now), &self.player) {
+                        player.send(Command::Audio(id));
+                    }
+                }
                 if s.length > 0 {
                     p.length = s.length;
                 }
@@ -370,6 +383,7 @@ impl App {
     pub(crate) fn player_status(&mut self) -> Status {
         let s = self.player.as_ref().map(Player::status).unwrap_or_default();
         self.follow(&s);
+        self.after_the_end(&s);
         self.ctx.request_repaint_after(Duration::from_millis(500));
         match &self.playing {
             Some(p) if p.id == s.id => s,
@@ -514,6 +528,17 @@ impl App {
                 self.seek(at + 30_000);
             }
         }
+        if self.playing.as_ref().is_some_and(|p| p.live) {
+            if press(Key::PageUp) {
+                self.step(false);
+            }
+            if press(Key::PageDown) {
+                self.step(true);
+            }
+            if press(Key::L) {
+                self.play_last_channel();
+            }
+        }
         if full && press(Key::ArrowUp) {
             self.change_volume(5);
         }
@@ -550,11 +575,13 @@ impl App {
     }
 
     fn controls(&mut self, ui: &mut Ui, s: &Status) {
+        let sleep = self.sleep_notice();
         let Some(p) = &mut self.playing else { return };
         let (live, at, length) = (p.live, p.target.map_or(p.position, |t| t.0), p.length);
         let mut jump = None;
         let busy = match &p.message {
             Some(m) => m.clone(),
+            None if sleep.is_some() => sleep.unwrap(),
             None if p.paused_live => "Paused. Play continues live.".into(),
             None if s.state == State::Paused => "Paused".into(),
             None if p.good_since.is_none() || p.target.is_some() || p.flow.waiting => "Buffering…".into(),
@@ -652,7 +679,7 @@ impl App {
             if ui.button(if fullscreen { "Exit full screen" } else { "Full screen" }).on_hover_text("F, or double-click the video").clicked() {
                 self.set_fullscreen(!fullscreen);
             }
-            if ui.add_enabled(s.state != State::Opening, Button::selectable(tracks, "Subtitles and audio")).clicked()
+            if ui.add_enabled(s.state != State::Opening, Button::selectable(tracks, "Subtitles, audio, timer")).clicked()
                 && let Some(p) = &mut self.playing
             {
                 p.tracks = !p.tracks;
@@ -706,6 +733,10 @@ impl App {
                             if name == "Subtitles" {
                                 self.settings.subtitle = Some(if *id < 0 { String::new() } else { language(label).to_string() });
                                 self.settings.save();
+                            } else if *id >= 0 && label.contains('[') {
+                                // "Track 2" without a language means something else in every file.
+                                self.settings.audio = Some(language(label).to_string());
+                                self.settings.save();
                             }
                         }
                     }
@@ -731,6 +762,9 @@ impl App {
                     }
                 });
             }
+        }
+        if tracks {
+            self.extra_rows(ui, live);
         }
         ui.add_space(4.0);
         if let Some(ms) = jump {

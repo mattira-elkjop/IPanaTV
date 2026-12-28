@@ -2,6 +2,7 @@
 //! IPanaTV: browse a playlist, watch with the built-in VLC engine, and resume where you stopped.
 mod accounts;
 mod data;
+mod extras;
 mod finder;
 mod images;
 mod media;
@@ -99,6 +100,8 @@ enum Act {
     MoveFavourite { row: usize, to: usize },
     Categories(Change),
     Forget(String),
+    /// Marks playlist items as watched or not.
+    Mark(Vec<usize>, bool),
     ClearHistory,
 }
 
@@ -131,6 +134,7 @@ struct App {
     /// When a series was opened. The second half of a double click must not start an episode.
     entered: Option<Instant>,
     only: Only,
+    extras: extras::Extras,
     /// The addresses have the provider's numbers, which tell what was added last.
     numbered: bool,
     /// By key of the title that is playing, the episode after it.
@@ -263,6 +267,7 @@ impl App {
             season: None,
             entered: None,
             only: Only::Everything,
+            extras: Default::default(),
             numbered: false,
             after: Default::default(),
             rows: vec![],
@@ -423,8 +428,11 @@ impl App {
                     let chosen = self.selected.filter(|_| !self.in_history()).and_then(|row| self.rows.get(row)).map(|r| self.key_of(*r));
                     let show = if let View::Show(n) = self.view { Some(self.key_of(Row::Show(n))) } else { None };
                     let row = self.selected.filter(|_| self.in_history());
+                    self.remember_episodes();
                     self.playlist = list;
                     self.follow_moved();
+                    self.follow_renamed_shows();
+                    self.find_new_episodes();
                     self.arrange();
                     if let Some(key) = show {
                         // The series may have another number now, or be gone.
@@ -646,11 +654,8 @@ impl App {
             let key = data::key(&self.account.id, self.playlist.item(e.item as usize).url);
             seen.extend(watched.get(key.as_str()).map(|w| (*w, e.item as usize)));
         }
-        let next = match seen.iter().max_by_key(|(w, _)| w.last) {
-            Some((w, item)) if w.finished() => show.after(*item).or(Some(*item)),
-            Some((_, item)) => Some(*item),
-            None => show.episodes.first().map(|e| e.item as usize),
-        };
+        let last = seen.iter().max_by_key(|(w, _)| w.last).map(|(_, item)| *item);
+        let next = shows::go_on(show, last, |n| seen.iter().any(|(w, item)| *item == n && w.seen()));
         (next, seen.len())
     }
 
@@ -682,7 +687,7 @@ impl App {
     }
 
     /// Whether a row passes the chosen filter.
-    fn passes(&self, row: Row, watched: &std::collections::HashSet<&str>) -> bool {
+    fn passes(&self, row: Row, watched: &std::collections::HashSet<&str>, seen: &HashMap<String, bool>) -> bool {
         let each = |n: usize| {
             let i = self.playlist.item(n);
             match self.only {
@@ -693,8 +698,10 @@ impl App {
         };
         match row {
             Row::Item(n) => each(n),
-            // A series is new until one of its episodes has been started.
-            Row::Show(n) if self.only == Only::New => self.playlist.shows[n].episodes.iter().all(|e| each(e.item as usize)),
+            // A series is new until one of its episodes has been started, and again when more come after the last.
+            Row::Show(n) if self.only == Only::New => {
+                self.playlist.shows[n].episodes.iter().all(|e| each(e.item as usize)) || self.progress(n, seen).caught_up()
+            }
             Row::Show(n) => self.playlist.shows[n].episodes.iter().any(|e| each(e.item as usize)),
             Row::Past(_) => true,
         }
@@ -724,7 +731,7 @@ impl App {
                 row => order::year(self.title_of(*row)),
             }),
             Sort::Watched => {
-                let last: HashMap<&str, i64> = self.own_history().map(|(_, e)| (e.key.as_str(), e.last)).collect();
+                let last: HashMap<&str, i64> = self.own_history().filter(|(_, e)| !e.marked()).map(|(_, e)| (e.key.as_str(), e.last)).collect();
                 if !last.is_empty() {
                     order::sort(&mut rows, down, |row| best(row, &|n| last.get(data::key(&self.account.id, list.item(n).url).as_str()).map(|t| *t as u64)));
                 }
@@ -759,7 +766,7 @@ impl App {
         self.selected = None;
         let words = data::words(&self.search);
         let history = |unfinished: bool| {
-            let keep = |e: &Watched| (!unfinished || e.resume().is_some()) && data::has_words(&e.title.to_lowercase(), &words);
+            let keep = |e: &Watched| !e.marked() && (!unfinished || e.resume().is_some()) && data::has_words(&e.title.to_lowercase(), &words);
             self.own_history().filter(|(_, e)| keep(e)).map(|(n, _)| Row::Past(n)).collect()
         };
         // Episodes are shown as their series.
@@ -789,7 +796,8 @@ impl App {
         if self.sortable() {
             if self.only != Only::Everything {
                 let watched = self.own_history().map(|(_, e)| e.key.as_str()).collect();
-                self.rows = self.rows.iter().copied().filter(|r| self.passes(*r, &watched)).collect();
+                let seen = self.opened_keys();
+                self.rows = self.rows.iter().copied().filter(|r| self.passes(*r, &watched, &seen)).collect();
             }
             self.sort_rows();
         }
@@ -981,6 +989,7 @@ impl App {
                 self.speed = Some(check);
             }
             Act::DownloadAndPlay(n) => self.download_and_play(n),
+            Act::Mark(items, watched) => self.mark(items, watched),
             Act::Forget(key) => {
                 self.history.entries.retain(|e| e.key != key);
                 self.save_history_after_delete();
@@ -993,6 +1002,9 @@ impl App {
                 let own = format!("{}/", self.account.id);
                 self.history.entries.retain(|e| !e.key.starts_with(&own));
                 self.save_history_after_delete();
+                self.own_picks().series.clear();
+                self.extras.news.clear();
+                self.save_picks();
                 self.update_rows();
             }
         }
@@ -1101,16 +1113,24 @@ impl App {
             (view, _) => view.clone(),
         };
         let waiting = self.own_history().filter(|(_, e)| e.resume().is_some()).count();
-        let watched = self.own_history().count();
+        let watched = self.own_history().filter(|(_, e)| !e.marked()).count();
         let mut entry = |ui: &mut Ui, view: View, name: &str, count: usize| {
             let text = RichText::new(format!("{name}  ({count})"));
-            if ui.add(Button::selectable(here == view, text).truncate().min_size(egui::vec2(ui.available_width(), 0.0))).clicked() {
+            let button = ui.add(Button::selectable(here == view, text).truncate().min_size(egui::vec2(ui.available_width(), 0.0)));
+            if button.clicked() {
                 acts.push(Act::Show(view));
             }
+            button
         };
         entry(ui, View::Favourites, "★ Favourites", self.favourites.len());
         entry(ui, View::Continue, "Continue watching", waiting);
-        entry(ui, View::History, "Watch history", watched);
+        let button = entry(ui, View::History, "Watch history", watched);
+        let news = self.news();
+        if !news.is_empty() {
+            self.news_badge(ui, &button, &news);
+            let names: Vec<String> = news.iter().map(|(n, p)| format!("{}: {} new", self.playlist.shows[*n].name, p.new)).collect();
+            button.on_hover_text(format!("New episodes\n{}", names.join("\n")));
+        }
         ui.separator();
         let section = self.section();
         let mut chosen = None;
@@ -1198,6 +1218,8 @@ impl App {
 
     fn table(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
         let history = self.in_history();
+        let seen = self.opened_keys();
+        let (new, mut on_screen) = (self.new_items(), vec![]);
         let time = now();
         let cell = |ui: &mut Ui, text: &str| {
             ui.add(Label::new(text).selectable(false).truncate());
@@ -1244,7 +1266,7 @@ impl App {
                             }
                             thumb(ui, &mut self.images, self.playlist.show_logo(n), &show.name, || About::show(&show.name));
                         });
-                        row.col(|ui| cell(ui, &show.size()));
+                        row.col(|ui| cell(ui, &self.show_note(n, &seen)));
                         row.col(|ui| cell(ui, &self.playlist.groups[show.group].name));
                     } else if let Row::Item(n) = self.rows[r] {
                         let i = self.playlist.item(n);
@@ -1256,10 +1278,16 @@ impl App {
                             thumb(ui, &mut self.images, i.logo, i.title, || about(&self.playlist, n));
                         });
                         row.col(|ui| {
+                            // Rows at the edge are drawn too, but cannot be read.
+                            if ui.clip_rect().contains(ui.max_rect().center()) {
+                                on_screen.push(n);
+                            }
                             if i.is_live() {
                                 cell(ui, self.guide.on_now(i.guide_id, time).map_or("", |p| &p.title));
                             } else if let Some(e) = self.history.get(&data::key(&self.account.id, i.url)) {
                                 cell(ui, &watched_text(e));
+                            } else if new.contains(&n) {
+                                ui.colored_label(ui.visuals().warn_fg_color, "New");
                             }
                         });
                         row.col(|ui| cell(ui, &self.playlist.groups[i.group].name));
@@ -1273,6 +1301,7 @@ impl App {
                     }
                 });
             });
+        self.extras.on_screen = on_screen;
     }
 
     fn grid(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
@@ -1280,6 +1309,8 @@ impl App {
         let cell = COVER + egui::vec2(0.0, COVER_TEXT);
         self.columns = (((ui.available_width() - 16.0 + gap.x) / (cell.x + gap.x)) as usize).max(1);
         let columns = self.columns;
+        let seen = self.opened_keys();
+        let (new, mut on_screen) = (self.new_items(), vec![]);
         let mut area = egui::ScrollArea::vertical().auto_shrink(false).id_salt("covers");
         if let Some(row) = self.scroll_to.take() {
             let line = (row / columns) as f32 * (cell.y + gap.y);
@@ -1299,11 +1330,16 @@ impl App {
                             }
                             Row::Item(n) => {
                                 let i = list.item(n);
-                                (i.title, i.logo, self.history.get(&data::key(&self.account.id, i.url)).filter(|e| !e.live).map(watched_text).unwrap_or_default())
+                                (i.title, i.logo, self.history.get(&data::key(&self.account.id, i.url)).filter(|e| !e.live).map(watched_text).unwrap_or_else(|| if new.contains(&n) { "New".into() } else { String::new() }))
                             }
-                            Row::Show(n) => (list.shows[n].name.as_str(), list.show_logo(n), list.shows[n].size()),
+                            Row::Show(n) => (list.shows[n].name.as_str(), list.show_logo(n), self.show_note(n, &seen)),
                         };
                         let (rect, response) = ui.allocate_exact_size(cell, Sense::click());
+                        if let Row::Item(n) = self.rows[r]
+                            && ui.clip_rect().contains(rect.center())
+                        {
+                            on_screen.push(n);
+                        }
                         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
                         if self.selected == Some(r) {
                             ui.painter().rect_filled(rect.expand(3.0), 6.0, ui.visuals().selection.bg_fill);
@@ -1337,6 +1373,7 @@ impl App {
             }
         });
         self.grid_top = out.state.clamped_offset().y;
+        self.extras.on_screen = on_screen;
     }
 
     /// What a right click on a title offers.
@@ -1355,9 +1392,10 @@ impl App {
                 acts.extend(favourite(pick));
             }
         }
+        self.watched_menu(ui, row, self.item_at(r), acts);
         // Also from the ordinary lists, where the watched part is shown.
         let key = if let Row::Show(_) = row { None } else { Some(self.key_of(row)) };
-        if let Some(e) = key.and_then(|k| self.history.get(&k)) {
+        if let Some(e) = key.and_then(|k| self.history.get(&k)).filter(|e| !e.marked()) {
             let tip = "Also forgets where you stopped";
             if ui.button("Remove from history").on_hover_text(tip).clicked() {
                 acts.push(Act::Forget(e.key.clone()));
@@ -1391,6 +1429,7 @@ impl App {
 
     fn show_details(&mut self, ui: &mut Ui, n: usize, acts: &mut Vec<Act>) {
         let (next, started) = self.next_up(n);
+        let progress = self.progress(n, &self.opened_keys()).text();
         let show = &self.playlist.shows[n];
         let (width, height) = (ui.available_width(), ui.available_height() - 4.0);
         let size = egui::vec2(width * 0.4, width * 0.6);
@@ -1402,8 +1441,10 @@ impl App {
                 ui.add(Label::new(RichText::new(&show.name).heading()).wrap());
                 ui.weak(&self.playlist.groups[show.group].name);
                 ui.label(show.size());
-                if started > 0 {
-                    ui.label(format!("{started} started or watched"));
+                if let Some(text) = progress {
+                    ui.label(text);
+                } else if started > 0 {
+                    ui.label("Started");
                 }
                 if ui.button("Show the episodes").on_hover_text("Enter").clicked() {
                     acts.push(Act::Open(n));
@@ -1431,12 +1472,17 @@ impl App {
             ui.add(Label::new(RichText::new(&show.name).heading()).truncate()).on_hover_text(show.size());
         });
         let seasons = show.seasons();
+        let news = self.seasons_with_news(n);
         if seasons.len() > 1 {
             ui.horizontal_wrapped(|ui| {
                 let all = std::iter::once(None).chain(seasons.into_iter().map(Some));
                 for s in all {
                     let name = s.map_or("All seasons".to_string(), |s| if s == 0 { "Specials".into() } else { format!("Season {s}") });
-                    if ui.selectable_label(self.season == s && self.search.trim().is_empty(), name).clicked() {
+                    let button = ui.selectable_label(self.season == s && self.search.trim().is_empty(), name);
+                    if s.is_some_and(|s| news.contains(&s)) {
+                        extras::dot(ui, button.rect);
+                    }
+                    if button.clicked() {
                         self.search.clear();
                         acts.push(Act::Season(s));
                     }
@@ -1693,9 +1739,11 @@ impl App {
                     update::Stage::Failed(e) => drop(ui.weak(e)),
                 }
             });
-            if let update::Stage::Downloading(r, got) = self.updates.stage() {
-                update_bar(ui, got, r.size);
+            let stage = self.updates.stage();
+            if let update::Stage::Downloading(r, got) = &stage {
+                update_bar(ui, *got, r.size);
             }
+            ui.horizontal_wrapped(|ui| self.update_buttons(ui, &stage));
             ui.weak("Updates come from the app's page on GitHub. Nothing about you or your playlists is sent.");
             if let [Some(window), list] = self.opened {
                 let list = list.map_or(String::new(), |l| format!(", and your playlist after {l:.1} s"));
@@ -1712,14 +1760,45 @@ impl App {
     }
 
     /// A small message in the corner away from the video. It never takes the keyboard.
+    /// Closes the app when the user has chosen to restart for an update that is ready. It opens again
+    /// by itself. If something started to play meanwhile, it waits for that.
+    fn restart_when_ready(&mut self, ctx: &egui::Context) {
+        self.updates.streaming.store(self.playing.is_some(), std::sync::atomic::Ordering::Relaxed);
+        if self.updates.now && self.playing.is_none() && matches!(self.updates.stage(), update::Stage::Ready(_)) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    /// The choices for a new version: at once with a restart, or after the app has been closed.
+    fn update_buttons(&mut self, ui: &mut Ui, stage: &update::Stage) {
+        use update::Stage;
+        match stage {
+            Stage::Available(r) if update::can_install() => {
+                for (name, now, tip) in [("Update and restart", true, "Downloads it, then closes the app, installs it and opens the app again"), ("When I close the app", false, "Downloads it now and installs it after you close the app")] {
+                    if ui.button(name).on_hover_text(tip).clicked() {
+                        self.updates.now = now;
+                        let ctx = ui.ctx().clone();
+                        self.updates.fetch(r.clone(), move || ctx.request_repaint());
+                    }
+                }
+            }
+            Stage::Available(_) => drop(ui.weak(format!("Get it from {}", update::PAGE))),
+            Stage::Downloading(..) => {
+                ui.checkbox(&mut self.updates.now, "Restart when it is ready").on_hover_text("If something is playing then, it waits until you stop it");
+            }
+            Stage::Ready(_) if ui.button("Restart now").on_hover_text("Installs the update and opens the app again. If something is playing, your place is kept").clicked() => {
+                if self.playing.is_some() {
+                    self.close_player();
+                }
+                self.updates.now = true;
+            }
+            _ => {}
+        }
+    }
+
     fn update_toast(&mut self, ctx: &egui::Context) {
         use update::Stage;
-        self.updates.streaming.store(self.playing.is_some(), std::sync::atomic::Ordering::Relaxed);
         let stage = self.updates.stage();
-        if let (Stage::Ready(_), true, true) = (&stage, self.updates.now, self.playing.is_none()) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            return;
-        }
         if self.updates.dismissed {
             return;
         }
@@ -1737,32 +1816,10 @@ impl App {
                 if let Stage::Downloading(r, got) = &stage {
                     update_bar(ui, *got, r.size);
                 }
-                let mut fetch = None;
-                ui.horizontal(|ui| {
-                    match &stage {
-                        Stage::Available(r) if update::can_install() => {
-                            for (name, now) in [("Update now", true), ("When I close the app", false)] {
-                                if ui.button(name).clicked() {
-                                    fetch = Some((r.clone(), now));
-                                }
-                            }
-                        }
-                        Stage::Available(_) => drop(ui.weak(format!("Get it from {}", update::PAGE))),
-                        Stage::Ready(_) if ui.button("Restart now").clicked() => {
-                            if self.playing.is_some() {
-                                self.close_player();
-                            }
-                            self.updates.now = true;
-                        }
-                        _ => {}
-                    }
+                ui.horizontal_wrapped(|ui| {
+                    self.update_buttons(ui, &stage);
                     self.updates.dismissed = ui.button(if matches!(stage, Stage::Available(_)) { "Later" } else { "OK" }).clicked();
                 });
-                if let Some((release, now)) = fetch {
-                    self.updates.now = now;
-                    let ctx = ctx.clone();
-                    self.updates.fetch(release, move || ctx.request_repaint());
-                }
             });
         });
     }
@@ -1854,6 +1911,9 @@ impl App {
                         }
                     });
                 }
+                if self.view == View::History {
+                    self.news_bar(ui, &mut acts);
+                }
                 if self.settings.covers { self.grid(ui, &mut acts) } else { self.table(ui, &mut acts) }
             });
             let edge = side.response.rect;
@@ -1869,6 +1929,8 @@ impl App {
         acts.into_iter().for_each(|a| self.act(a));
         self.playlists_window(ui.ctx().clone());
         self.settings_window(ui.ctx());
+        self.restart_when_ready(ui.ctx());
+        self.look_at_episodes(ui.ctx(), modal);
         if !modal {
             self.update_toast(ui.ctx());
         }

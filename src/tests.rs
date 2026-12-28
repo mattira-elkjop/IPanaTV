@@ -620,11 +620,16 @@ fn episodes_in_titles() {
         ("Show Episode 8", "Show", 1, 8),
         ("EP03 - Jakten", "", 1, 3),
         ("S01E02", "", 1, 2),
+        // The letter O for a zero.
+        ("Leif Och Billy SO1E06 SE", "Leif Och Billy", 1, 6),
+        ("Leif Och Billy SO1E10 SE", "Leif Och Billy", 1, 10),
+        ("Show SO2 EO7", "Show", 2, 7),
+        ("Show S1OE1O", "Show", 10, 10),
     ] {
         let p = shows::place(title).unwrap_or_else(|| panic!("{title}"));
         assert_eq!((shows::name(title), p.season, p.number), (name, season, number), "{title}");
     }
-    for title in ["Film (2024)", "Ocean's 11", "E3 2024", "1920x1080", "Se7en", "Apollo 13", "S.W.A.T.", "", "É", "Season"] {
+    for title in ["Film (2024)", "Ocean's 11", "E3 2024", "1920x1080", "Se7en", "Apollo 13", "S.W.A.T.", "", "É", "Season", "Sole", "Solo 2", "So1o", "EO", "SOE", "Soe1"] {
         assert_eq!(shows::place(title), None, "{title}");
     }
     assert!(shows::nameless("EP03 - Jakten") && !shows::nameless("Film") && !shows::nameless("Alex S01E01"));
@@ -660,6 +665,20 @@ fn shows_of_a_playlist() {
     assert_eq!((l.show_of(4), l.show_of(9)), (Some(2), None));
     // Every "EP01" would be a copy of every other one.
     assert_eq!((data::versions(&l, 0), data::versions(&l, 6).len()), (vec![0], 3));
+    // One show in four ways of writing, as a real provider has it. The address keeps its codes.
+    let leif = playlist_of(&[
+        ("Nordic", "Leif Och Billy SO1E06 SE", "series/u/p/1.mkv"),
+        ("Nordic", "Leif och Billy S02E01", "series/u/p/2.mkv"),
+        ("Nordic", "Leif & Billy S01E01", "series/u/p/3.mkv"),
+        ("Nordic", "Leif &amp; Billy S01E02", "series/u/p/4.mkv?a=1&amp;b=2"),
+        ("Nordic", "Leif S01E01", "series/u/p/5.mkv"),
+        ("Nordic", "Och Billy S01E01", "series/u/p/6.mkv"),
+    ]);
+    assert_eq!(leif.shows.iter().map(|s| (s.name.as_str(), s.episodes.len())).collect::<Vec<_>>(), [("Leif Och Billy", 4), ("Leif", 1), ("Och Billy", 1)]);
+    assert_eq!((leif.item(3).title, leif.item(3).url), ("Leif & Billy S01E02", "http://h.test/series/u/p/4.mkv?a=1&amp;b=2"));
+    assert_eq!(data::show_key("a", "N", "Leif & Billy"), data::show_key("a", "N", "LEIF OCH BILLY"));
+    // A name without such words keeps the key that earlier versions gave it.
+    assert_eq!(data::show_key("a", "N", "Alex (2017)"), data::old_show_key("a", "N", "Alex (2017)"));
     let gone = data::moved(&l, "a", [("a/series/77", "EP01 - Other"), ("a/series/78", "Alex S02E02")].into_iter());
     assert_eq!(gone.len(), 2);
     let twice = playlist_of(&[("A", "EP01", "series/u/p/1.mkv"), ("B", "EP01", "series/u/p/2.mkv")]);
@@ -707,4 +726,101 @@ fn finding_covers() {
     assert_eq!(read_tmdb(tmdb.as_bytes(), &About::film("Ringen (1995)").unwrap()), None);
     // The two services give different answers, so neither stands in for the other.
     assert!(alex.id("") != alex.id("k") && !About::film("Film").unwrap().possible("") && alex.possible(""));
+}
+
+#[test]
+fn marking_as_watched() {
+    let t = |k: &str| (k.to_string(), format!("Film {k}"));
+    let mut h = History::default();
+    h.record(film("half", 3_600_000));
+    h.record(Watched { live: true, ..film("channel", 0) });
+    h.mark(&[t("half"), t("new"), t("channel")], 50);
+    let get = |h: &History, k: &str| h.get(k).cloned();
+    let (half, new) = (get(&h, "half").unwrap(), get(&h, "new").unwrap());
+    assert!(half.seen() && new.seen() && half.resume().is_none() && !half.marked() && new.marked());
+    assert!(!get(&h, "channel").unwrap().seen());
+    // Marked twice is the same as once, and the real history stays first.
+    h.mark(&[t("new")], 60);
+    assert_eq!(h.entries.iter().map(|e| e.key.as_str()).collect::<Vec<_>>(), ["channel", "half", "new"]);
+    // Watching a marked one makes it part of the history, and it stays watched.
+    h.record(film("new", 600_000));
+    let new = get(&h, "new").unwrap();
+    assert!(new.done && !new.marked() && new.resume().is_some());
+    h.unmark(&[t("new"), t("other")]);
+    assert!(get(&h, "new").is_none() && h.entries.len() == 2);
+    // Survives being saved.
+    let again: History = serde_json::from_slice(&serde_json::to_vec(&h).unwrap()).unwrap();
+    assert!(again.get("half").unwrap().seen());
+}
+
+#[test]
+fn going_on_in_a_series() {
+    let titles: Vec<(String, String)> = (1..=2).flat_map(|s| (1..=3).map(move |e| (format!("Show S0{s}E0{e}"), format!("series/u/p/{s}{e}.mkv")))).collect();
+    let l = playlist_of(&titles.iter().map(|(t, u)| ("G", t.as_str(), u.as_str())).collect::<Vec<_>>());
+    let on = |last, seen: &[usize]| shows::go_on(&l.shows[0], last, |n| seen.contains(&n));
+    assert_eq!((on(None, &[]), on(Some(1), &[0]), on(Some(1), &[0, 1])), (Some(0), Some(1), Some(2)));
+    // Passes over what is already watched, also into the next season, and stays at the last one.
+    assert_eq!((on(Some(0), &[0, 1, 2]), on(Some(5), &[5]), on(None, &[0, 1])), (Some(3), Some(5), Some(2)));
+}
+
+#[test]
+fn at_the_end_of_an_episode() {
+    use crate::extras::{After, Extras, Sleep, after};
+    let later = Sleep::At(std::time::Instant::now());
+    assert_eq!(after(None, true, true, 0), After::Wait);
+    assert_eq!(after(Some(later), true, true, 2), After::Wait);
+    assert_eq!(after(None, true, true, 3), After::Ask);
+    assert_eq!((after(None, false, true, 0), after(None, true, false, 9)), (After::Nothing, After::Nothing));
+    assert_eq!((after(Some(Sleep::End), true, true, 0), after(Some(Sleep::End), false, false, 0)), (After::Stop, After::Stop));
+    let mut x = Extras::default();
+    x.channel("a");
+    assert_eq!(x.last_channel(), None);
+    // The same one again, as after a lost connection, changes nothing.
+    x.channel("b");
+    x.channel("b");
+    assert_eq!(x.last_channel(), Some("a"));
+    x.channel("a");
+    assert_eq!(x.last_channel(), Some("b"));
+}
+
+#[test]
+fn series_with_new_episodes() {
+    use crate::store::Known;
+    // The last one is a second copy of episode 1.
+    let list = |episodes: &[usize]| {
+        let titles: Vec<_> = episodes.iter().map(|e| (format!("Show S01E0{e}"), format!("series/u/p/{e}.mkv"))).chain([("Show S01E01 4K".into(), "series/u/p/90.mkv".into())]).collect();
+        playlist_of(&titles.iter().map(|(t, u)| ("G", t.as_str(), u.as_str())).collect::<Vec<_>>())
+    };
+    let ids = |l: &data::Playlist| l.shows[0].episodes.iter().map(|e| shows::id(e, l.item(e.item as usize).title)).collect::<Vec<_>>();
+    let text = |l: &data::Playlist, k: &Known, seen: &[&str], begun: &[&str]| {
+        let is = |n: usize, of: &[&str]| of.iter().any(|s| l.item(n).url.ends_with(&format!("/{s}.mkv")));
+        let p = shows::progress(&l.shows[0], |n| if is(n, seen) { Some(true) } else { is(n, begun).then_some(false) }, |e| k.new.contains(&shows::id(e, l.item(e.item as usize).title)));
+        (p.text().unwrap_or_default(), p.caught_up())
+    };
+    let (old, new) = (list(&[1, 2, 3]), list(&[1, 2, 3, 4, 5]));
+    let mut k = Known { episodes: ids(&old).into_iter().collect(), ..Default::default() };
+    assert!(!k.meet(ids(&old).into_iter()) && k.unseen.is_empty());
+    assert_eq!((text(&old, &k, &[], &["1"]).0, text(&old, &k, &["2"], &[]).0), ("".into(), "1 of 3 watched".into()));
+    // One copy of an episode is enough.
+    assert_eq!((text(&old, &k, &["1", "2", "3"], &[]).0, text(&old, &k, &["90", "2", "3"], &[]).0), ("Watched".into(), "Watched".into()));
+
+    // Two more arrive. The user may have seen all of the earlier ones, or not.
+    assert!(k.meet(ids(&new).into_iter()) && k.unseen.len() == 2 && k.new.len() == 2);
+    assert_eq!(text(&new, &k, &["1", "2", "3"], &[]), ("2 new episodes".into(), true));
+    assert_eq!(text(&new, &k, &["1", "2", "3", "4"], &[]), ("1 new episode".into(), true));
+    assert_eq!(text(&new, &k, &["1", "2", "3"], &["4", "5"]), ("3 of 5 watched".into(), false));
+    assert_eq!(text(&new, &k, &["1"], &[]), ("2 new, 1 of 5 watched".into(), false));
+    assert_eq!(text(&new, &k, &["1", "2", "3", "4", "5"], &[]).0, "Watched");
+    // An episode that is gone for a while is not new when it comes back.
+    k.unseen.clear();
+    assert!(!k.meet(ids(&list(&[1])).into_iter()) && !k.meet(ids(&new).into_iter()) && k.unseen.is_empty() && k.new.len() == 2);
+
+    // Watching an old episode again does not make it a new one.
+    let mut h = History::default();
+    h.record(film("e", 7_100_000));
+    h.record(film("e", 600_000));
+    assert!(h.get("e").unwrap().ever_seen() && !h.get("e").unwrap().seen());
+    // Favourites saved by an earlier version still open.
+    let picks: Picks = serde_json::from_str(r#"{"favourites":[],"order":["A"],"hidden":[]}"#).unwrap();
+    assert!(picks.order.len() == 1 && picks.series.is_empty());
 }

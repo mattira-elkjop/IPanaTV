@@ -4,12 +4,12 @@ Ideas for IPanaTV that are not built yet. Roughly in the suggested order within 
 Everything must keep to the rules in `CLAUDE.md`: private, light, and with nothing else to install.
 
 ## Everyday use
-- **Previous channel and channel keys**: switch channels in full screen with the keyboard, and jump back to the last one
-- **Remember the audio language**, as is already done for subtitles
-- **Playback speed, picture shape or zoom, and sleep timer** (also "at the end of this episode")
+- **Playback speed, and picture shape or zoom**
 - **Sound and subtitle delay**, when they are out of step with the picture
-- **Play the next episode by itself** when one ends, as a choice
-- **Mark as watched or not**: an episode, everything before it, a season or a whole series
+- **Skip intro** (being built): a button, never skipping by itself. Uses only the stream being watched, because many providers allow one connection. Chapter marks that name the intro come first, and are all that films have. Otherwise by sound:
+  - VLC's own level meter (`audiobargraph_a`, to be added to `tools/vlc-files.txt`) reports the peak of every sound frame and passes the sound on unchanged. Switch it on for series only, by setting `audio-filter` on the player and on its sound output through `Core`, and read `audiobargraph_v-i_values` on the libvlc object. It gives nothing when sound is passed through to a receiver
+  - The levels of an episode's opening minutes are compared with those of the last one. A stretch of 15 seconds to 2.5 minutes that both share is the intro. Where it ends is only known when both have been heard, so the button comes from the third episode of a season
+  - Measured with real music and speech in different codings, volumes and places: found in 112 of 112 pairs, and no false find in 152 pairs without a shared intro. The end was mostly right within 2 seconds, but up to 15 early and 5 late, which needs work
 - **TV guide grid**: channels down the side, time across the top
 - **Descriptions**: one line about the programme, film or episode in the list, and a few more when it is highlighted, before it is played. The TV guide file often holds them for channels, but `data.rs` skips them. Keep them on the disk, not in memory. For films and episodes an Xtream server can be asked (`get_vod_info`, and `get_series` with `get_series_info`): only about the title the user rests on, and keep the answer encrypted
 - **Search the TV guide** across all channels, with an optional reminder
@@ -21,6 +21,7 @@ Everything must keep to the rules in `CLAUDE.md`: private, light, and with nothi
 - **Several channels at once**: needs as many connections as channels, which many providers do not allow
 
 ## Channels and playlists
+- **Series from the provider's own lists** (Xtream), where it has them: seasons, episodes and often descriptions, instead of reading everything out of the titles. First check that the lists are complete and tidier than the playlist. The same source tells real dates of adding
 - **Tidy channel names**: leave out beginnings such as "SE:" and endings such as "| FHD"
 - **Own categories**, and copying channels into them
 - **TV guide per channel**: choose the right one by hand, and shift its times if they are off

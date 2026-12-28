@@ -25,7 +25,7 @@ A light Windows IPTV player in Rust: egui for the window, libVLC (loaded from `v
 
 ## Code
 - `main.rs` window, lists, details, downloads · `player_page.rs` video, controls, resume · `overlay.rs` see-through controls in full screen · `vlc.rs` libVLC on its own thread
-- `playlists.rs` playlist dialog · `accounts.rs` M3U and Xtream logins · `net.rs` fetching and downloads · `data.rs` playlist and guide parsing · `shows.rs` episodes into series · `order.rs` sorting and filters
+- `playlists.rs` playlist dialog · `accounts.rs` M3U and Xtream logins · `net.rs` fetching and downloads · `data.rs` playlist and guide parsing · `shows.rs` episodes into series · `order.rs` sorting and filters · `extras.rs` watched marks, new episodes, next episode, sleep timer, last channel
 - `images.rs` covers and logos · `finder.rs` missing covers from public databases, off by default · `store.rs` settings, history, downloads · `secret.rs` encryption · `media.rs` film length and speed sums · `update.rs` new versions · `tests.rs`
 - VLC draws in its own child window that covers anything egui paints there, so pop-ups must not overlap the video.
 - Saved files have earlier copies (`COPIES` in `store.rs`). After the user deletes something, use the `save_after_delete` functions so that it does not live on in those.
