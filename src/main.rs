@@ -24,7 +24,7 @@ use player_page::{Playing, Start};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, atomic::AtomicBool, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use store::{AllPicks, Downloads, History, Picks, Settings, Watched};
 use vlc::Source;
 
@@ -35,7 +35,8 @@ const COVER: egui::Vec2 = egui::vec2(150.0, 225.0);
 const COVER_TEXT: f32 = 44.0;
 const NOT_SAVED: &str = "Your watch history or favourites could not be saved. Is the disk full? The earlier copy is kept.";
 /// Older copies are refreshed when the app opens.
-const MAX_AGE: Duration = Duration::from_secs(3600);
+/// After a refresh that failed, the next one waits this long.
+const RETRY: Duration = Duration::from_secs(1800);
 
 /// What a background thread brings back, for which playlist, and whether it is the saved copy.
 struct Loaded {
@@ -47,6 +48,8 @@ struct Loaded {
 enum What {
     Playlist(Result<Playlist, String>),
     Guide(Result<Guide, String>),
+    /// When the subscription ends.
+    Expiry(i64),
 }
 
 #[derive(Clone, PartialEq)]
@@ -111,6 +114,10 @@ struct App {
     inbox: mpsc::Receiver<Loaded>,
     outbox: mpsc::Sender<Loaded>,
     loading: [bool; 2],
+    /// When the playlist and the TV guide were last asked for.
+    tried: [Option<Instant>; 2],
+    /// Seconds from the start of the program until the window and until the playlist were there.
+    opened: [Option<f32>; 2],
     view: View,
     /// Item numbers, or history entry numbers in the two history views.
     rows: Vec<usize>,
@@ -180,6 +187,18 @@ fn fonts(ctx: &egui::Context) {
     });
 }
 
+/// How far the download of a new version is.
+fn update_bar(ui: &mut Ui, got: u64, size: u64) {
+    let mb = |b: u64| b as f64 / 1e6;
+    let text = match size {
+        0 => format!("{:.1} MB", mb(got)),
+        s if got >= s => "Unpacking…".to_string(),
+        s => format!("{:.1} of {:.1} MB", mb(got), mb(s)),
+    };
+    let part = if size > 0 { (got as f32 / size as f32).min(1.0) } else { 0.0 };
+    ui.add(egui::ProgressBar::new(part).desired_width(ui.available_width().min(310.0)).text(text));
+}
+
 impl App {
     fn new(cc: &eframe::CreationContext) -> Self {
         fonts(&cc.egui_ctx);
@@ -205,6 +224,8 @@ impl App {
             inbox,
             outbox,
             loading: [false; 2],
+            tried: [None; 2],
+            opened: [None; 2],
             view: View::All,
             rows: vec![],
             found: vec![],
@@ -268,6 +289,7 @@ impl App {
         self.arrange();
         self.update_rows();
         self.loading = [false; 2];
+        self.tried = [None; 2];
         if fetch {
             return self.refresh_both();
         }
@@ -291,7 +313,11 @@ impl App {
     fn refresh_playlist(&mut self) {
         let account = self.account.clone();
         if !account.link.is_empty() && !self.loading[0] {
-            self.background([true, false], move |send| send(false, What::Playlist(net::fetch_playlist(&account))));
+            self.tried[0] = Some(Instant::now());
+            self.background([true, false], move |send| {
+                send(false, What::Playlist(net::fetch_playlist(&account)));
+                tell_expiry(&account, send);
+            });
         }
     }
 
@@ -304,45 +330,86 @@ impl App {
             self.status = "This playlist names no TV guide. You can add a guide link under Playlists.".into();
             return;
         }
+        self.tried[1] = Some(Instant::now());
         self.background([false, true], move |send| send(false, What::Guide(net::fetch_guides(&account, &links))));
     }
 
     /// The playlist first, because it may name the guide.
+    /// Refreshes what has become too old while the app is open. Never during playback, because it
+    /// would take part of the connection, and some providers allow only one at a time.
+    fn refresh_when_due(&mut self) {
+        let hours = self.settings.refresh_hours;
+        let due = |tried: Option<Instant>, file: PathBuf| tried.is_none_or(|t| t.elapsed() > RETRY) && store::refresh_due(hours, age(file), false);
+        if self.playing.is_some() || self.download.is_some() || self.loading != [false; 2] || self.account.link.is_empty() || self.playlists.is_some() {
+            return;
+        }
+        if due(self.tried[0], self.account.playlist_file()) {
+            self.refresh_playlist();
+        } else if due(self.tried[1], self.account.guide_file(0)) && !self.account.guide_links(&self.playlist.guide_link).is_empty() {
+            self.refresh_guide();
+        }
+    }
     fn refresh_both(&mut self) {
+        self.tried = [Some(Instant::now()); 2];
         let account = self.account.clone();
         self.background([true; 2], move |send| {
             let list = net::fetch_playlist(&account);
             let links = account.guide_links(list.as_ref().map_or("", |l| &l.guide_link));
             send(false, What::Playlist(list));
+            tell_expiry(&account, send);
             send(false, What::Guide(net::fetch_guides(&account, &links)));
         });
     }
 
     fn receive(&mut self) {
-        let stale = |f: PathBuf| modified(f).and_then(|t| t.elapsed().ok()).is_none_or(|age| age > MAX_AGE);
+        let hours = self.settings.refresh_hours;
+        let stale = |f: PathBuf| store::refresh_due(hours, age(f), true);
         while let Ok(Loaded { account, saved, what }) = self.inbox.try_recv() {
             // An answer for a playlist that is no longer shown.
             if account != self.account.id {
+                continue;
+            }
+            if let What::Expiry(end) = what {
+                let own = self.settings.accounts.iter_mut().filter(|a| a.id == account);
+                for a in own.chain([&mut self.account]) {
+                    a.expires = Some(end);
+                }
+                self.settings.save();
                 continue;
             }
             let (n, name) = if matches!(what, What::Playlist(_)) { (0, "playlist") } else { (1, "TV guide") };
             self.loading[n] = false;
             let result = match what {
                 What::Playlist(r) => r.map(|list| {
+                    // A refresh may come by itself, so the chosen title stays chosen.
+                    let id = self.account.id.clone();
+                    let chosen = self.selected.filter(|_| !self.in_history()).and_then(|row| self.rows.get(row)).map(|n| data::key(&id, self.playlist.item(*n).url));
+                    let row = self.selected.filter(|_| self.in_history());
                     self.playlist = list;
                     self.follow_moved();
                     self.arrange();
                     self.update_rows();
+                    self.selected = match chosen {
+                        Some(key) => self.rows.iter().position(|n| data::key(&id, self.playlist.item(*n).url) == key),
+                        None => row.filter(|r| *r < self.rows.len()),
+                    };
+                    self.opened[1] = self.opened[1].or_else(running_for);
                 }),
                 What::Guide(r) => r.map(|guide| self.guide = guide),
+                What::Expiry(_) => continue,
             };
             match result {
                 _ if saved => {}
                 Ok(()) => self.status = format!("The {name} is up to date."),
                 Err(e) => self.status = format!("Could not refresh the {name}: {e}. Any earlier copy is kept."),
             }
-            if saved && n == 0 && stale(self.account.playlist_file()) {
-                self.refresh_playlist();
+            if saved && n == 0 {
+                if stale(self.account.playlist_file()) {
+                    self.refresh_playlist();
+                } else if self.account.expires.is_none() {
+                    let account = self.account.clone();
+                    self.background([false; 2], move |send| tell_expiry(&account, send));
+                }
             }
             if !saved && n == 0 && self.guide.is_empty() && !self.loading[1] {
                 self.refresh_guide();
@@ -743,6 +810,16 @@ impl App {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.small(format!("Playlist {}", state(self.loading[0], self.account.playlist_file())));
                 ui.small(format!("TV guide {}{end}", state(self.loading[1], self.account.guide_file(0))));
+            });
+            ui.separator();
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.small(format!("IPanaTV {}", update::VERSION));
+                if let Some(end) = self.account.expires {
+                    let (text, soon) = subscription(end, now());
+                    let text = RichText::new(text).small();
+                    ui.label(if soon { text.color(ui.visuals().warn_fg_color) } else { text });
+                }
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(Local::now().format("%a %d %b %Y  %H:%M").to_string()));
         });
@@ -1154,6 +1231,17 @@ impl App {
             ui.weak("Less starts sooner and changes channels faster. More rides out short slow moments, but not a provider that is always too slow. It applies from the next title you play.");
             ui.add_space(8.0);
             ui.separator();
+            ui.horizontal(|ui| {
+                ui.label("Refresh the playlist and the TV guide");
+                egui::ComboBox::from_id_salt("refresh").width(210.0).selected_text(store::refresh_name(self.settings.refresh_hours)).show_ui(ui, |ui| {
+                    for h in store::REFRESH_HOURS {
+                        ui.selectable_value(&mut self.settings.refresh_hours, h, store::refresh_name(h));
+                    }
+                });
+            });
+            ui.weak("The time counts from the last refresh, also while the app is closed. It waits while something is playing. The buttons at the top refresh at once.");
+            ui.add_space(8.0);
+            ui.separator();
             ui.label(format!("Updates (this is version {})", update::VERSION));
             ui.checkbox(&mut self.settings.update_check, "Look for a new version when the app opens");
             ui.add_enabled(self.settings.update_check, egui::Checkbox::new(&mut self.settings.update_auto, "Update automatically, after I close the app"));
@@ -1166,12 +1254,21 @@ impl App {
                     update::Stage::None => {}
                     update::Stage::UpToDate => drop(ui.weak("You have the latest version.")),
                     update::Stage::Available(r) => drop(ui.label(format!("Version {} is available.", r.version))),
-                    update::Stage::Downloading(r) => drop(ui.label(format!("Downloading version {}…", r.version))),
+                    update::Stage::Downloading(r, _) => drop(ui.label(format!("Downloading version {}…", r.version))),
                     update::Stage::Ready(r) => drop(ui.label(format!("Version {} is installed when you close the app.", r.version))),
                     update::Stage::Failed(e) => drop(ui.weak(e)),
                 }
             });
+            if let update::Stage::Downloading(r, got) = self.updates.stage() {
+                update_bar(ui, got, r.size);
+            }
             ui.weak("Updates come from the app's page on GitHub. Nothing about you or your playlists is sent.");
+            if let [Some(window), list] = self.opened {
+                let list = list.map_or(String::new(), |l| format!(", and your playlist after {l:.1} s"));
+                ui.add_space(8.0);
+                ui.separator();
+                ui.weak(format!("This time the window was ready {window:.1} s after the program started{list}. If it felt longer, the rest was Windows checking the program first."));
+            }
             ui.add_space(8.0);
             if ui.button("Close").clicked() {
                 self.settings_open = false;
@@ -1183,6 +1280,7 @@ impl App {
     /// A small message in the corner away from the video. It never takes the keyboard.
     fn update_toast(&mut self, ctx: &egui::Context) {
         use update::Stage;
+        self.updates.streaming.store(self.playing.is_some(), std::sync::atomic::Ordering::Relaxed);
         let stage = self.updates.stage();
         if let (Stage::Ready(_), true, true) = (&stage, self.updates.now, self.playing.is_none()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1193,7 +1291,7 @@ impl App {
         }
         let text = match &stage {
             Stage::Available(r) => format!("IPanaTV {} is available", r.version),
-            Stage::Downloading(r) => format!("Downloading IPanaTV {}…", r.version),
+            Stage::Downloading(r, _) => format!("Downloading IPanaTV {}…", r.version),
             Stage::Ready(r) => format!("IPanaTV {} is installed when you close the app", r.version),
             Stage::Failed(e) => e.clone(),
             Stage::None | Stage::UpToDate => return,
@@ -1202,6 +1300,9 @@ impl App {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_max_width(330.0);
                 ui.label(text);
+                if let Stage::Downloading(r, got) = &stage {
+                    update_bar(ui, *got, r.size);
+                }
                 let mut fetch = None;
                 ui.horizontal(|ui| {
                     match &stage {
@@ -1368,6 +1469,10 @@ impl eframe::App for App {
             }
         }
         self.receive();
+        self.refresh_when_due();
+        if self.opened[0].is_none() {
+            self.opened[0] = running_for();
+        }
         self.images.enabled = self.settings.images;
         if self.images.account != self.account {
             self.images.account = self.account.clone();
@@ -1390,6 +1495,43 @@ impl eframe::App for App {
         use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
         unsafe { TerminateProcess(GetCurrentProcess(), 0) };
     }
+}
+
+/// How old a saved file is.
+fn age(file: PathBuf) -> Option<Duration> {
+    modified(file)?.elapsed().ok()
+}
+
+fn tell_expiry(account: &Account, send: &dyn Fn(bool, What)) {
+    if let Some(end) = net::fetch_expiry(account) {
+        send(false, What::Expiry(end));
+    }
+}
+
+/// What to say about the end of a subscription, and whether it needs attention.
+pub fn subscription(end: i64, now: i64) -> (String, bool) {
+    const DAY: i64 = 86_400;
+    match end {
+        0 => ("Subscription has no end date".into(), false),
+        e if e <= now => (format!("Subscription ended {}", when(e, "%Y-%m-%d")), true),
+        e if e < now + 14 * DAY => (format!("Subscription ends {} ({} days left)", when(e, "%Y-%m-%d"), (e - now) / DAY), true),
+        e => (format!("Subscription until {}", when(e, "%Y-%m-%d")), false),
+    }
+}
+
+/// Seconds since Windows started this program.
+fn running_for() -> Option<f32> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    let mut t = [FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 }; 4];
+    let [created, ended, kernel, user] = &mut t;
+    if unsafe { GetProcessTimes(GetCurrentProcess(), created, ended, kernel, user) } == 0 {
+        return None;
+    }
+    // Windows counts tenths of microseconds since 1601.
+    let created = (created.dwHighDateTime as u64) << 32 | created.dwLowDateTime as u64;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as u64 / 100 + 116_444_736_000_000_000;
+    Some(now.checked_sub(created)? as f32 / 1e7)
 }
 
 /// False if the app is already open with the same data. Its window is brought to the front.

@@ -129,6 +129,8 @@ pub struct Settings {
     /// Seconds of video fetched ahead. More rides out a slow moment, less starts sooner.
     pub live_buffer: u32,
     pub film_buffer: u32,
+    /// How old the playlist and the TV guide may get. 0 means a refresh at every start.
+    pub refresh_hours: u32,
     /// Look for a new version of the app, and install it without asking when the app closes.
     pub update_check: bool,
     pub update_auto: bool,
@@ -136,7 +138,30 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { accounts: vec![], active: String::new(), volume: 100, covers: false, subtitle: None, images: true, section: Section::Live, side: 0.42, live_buffer: 10, film_buffer: 10, update_check: true, update_auto: false }
+        Self { accounts: vec![], active: String::new(), volume: 100, covers: false, subtitle: None, images: true, section: Section::Live, side: 0.42, live_buffer: 10, film_buffer: 10, refresh_hours: 12, update_check: true, update_auto: false }
+    }
+}
+
+/// Only when the user asks.
+pub const BY_HAND: u32 = u32::MAX;
+pub const REFRESH_HOURS: [u32; 9] = [0, 3, 6, 12, 24, 36, 48, 72, BY_HAND];
+
+pub fn refresh_name(hours: u32) -> String {
+    match hours {
+        0 => "Every time the app opens".into(),
+        BY_HAND => "Only when I press Refresh".into(),
+        h => format!("Every {h} hours"),
+    }
+}
+
+/// Whether something of this age needs a refresh. `starting` is true just after the app has opened.
+pub fn refresh_due(hours: u32, age: Option<std::time::Duration>, starting: bool) -> bool {
+    match (hours, age) {
+        // Nothing has been saved yet, or the clock was changed.
+        (_, None) => true,
+        (0, _) => starting,
+        (BY_HAND, _) => false,
+        (h, Some(age)) => age.as_secs() >= h as u64 * 3600,
     }
 }
 

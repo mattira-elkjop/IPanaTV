@@ -45,6 +45,7 @@ jobs:
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           if gh release view "v$version" >/dev/null 2>&1; then echo "v$version is already released"; exit 0; fi
           awk -v v="## $version" '$0 == v {on=1; next} /^## /{on=0} on' CHANGELOG.md > notes.md
+          printf '\n**"Windows protected your PC"?** The app has no paid signature, so Windows warns the first time. Choose **More info**, then **Run anyway**. To avoid the message, right-click the zip file before unpacking it, choose **Properties** and tick **Unblock**.\n' >> notes.md
           gh release create "v$version" "dist/IPanaTV-$version.zip" --target "$GITHUB_SHA" --title "IPanaTV $version" --notes-file notes.md
   # The same steps as a Claude Code cloud session, so that those keep working.
   cloud:

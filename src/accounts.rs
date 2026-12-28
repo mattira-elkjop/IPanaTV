@@ -24,6 +24,8 @@ pub struct Account {
     pub password: String,
     /// Extra TV guide links, separated by spaces.
     pub guide: String,
+    /// When the subscription ends, in seconds since 1970. 0 means never, and nothing means not known.
+    pub expires: Option<i64>,
 }
 
 fn escape(text: &str) -> String {
@@ -93,6 +95,25 @@ impl Account {
     }
     pub fn api_link(&self, action: &str) -> String {
         format!("{}/player_api.php?{}&action={action}", self.link, self.login())
+    }
+    /// Where the provider tells about the subscription. For an M3U link this is known only if the
+    /// link itself carries an Xtream login. The login goes to the same server as ever.
+    pub fn status_link(&self) -> Option<String> {
+        if self.kind == Kind::Xtream {
+            return Some(format!("{}/player_api.php?{}", self.link, self.login()));
+        }
+        if !is_web_link(&self.link) {
+            return None;
+        }
+        if let Some((server, query)) = self.link.split_once("/get.php?") {
+            let part = |name: &str| query.split(['&', '#']).find_map(|p| p.strip_prefix(name)).filter(|v| !v.is_empty());
+            return Some(format!("{server}/player_api.php?username={}&password={}", part("username=")?, part("password=")?));
+        }
+        // The other common form: http://server/playlist/user/password/m3u_plus
+        let (server, rest) = self.link.split_once("/playlist/")?;
+        let mut parts = rest.split(['/', '?']).filter(|p| !p.is_empty());
+        let (user, password, _) = (parts.next()?, parts.next()?, parts.next()?);
+        Some(format!("{server}/player_api.php?username={user}&password={password}"))
     }
     pub fn stream_link(&self, section: &str, id: &str, ext: &str) -> String {
         format!("{}/{section}/{}/{}/{id}.{ext}", self.link, escape(&self.user), escape(&self.password))

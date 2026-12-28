@@ -12,14 +12,19 @@ A light IPTV player for Windows 10 and 11 (64-bit). The VLC engine is included, 
 - Downloads that continue after an interruption
 
 ## Privacy
-Links and logins are encrypted on your computer and are sent only to your own provider. Covers and logos come from the image servers named in your playlist; you can turn them off under **Playlists…**. To look for a new version the app asks GitHub for the latest release, without sending anything about you; you can turn that off under **Settings…**. Nothing else is sent anywhere.
+Links and logins are encrypted on your computer and are sent only to your own provider. Covers and logos come from the image servers named in your playlist; you can turn them off under **Playlists…**. The end of your subscription is asked from your own provider with the login you already use there. To look for a new version the app asks GitHub for the latest release, without sending anything about you; you can turn that off under **Settings…**. Nothing else is sent anywhere.
 
 ## Install
 Download `IPanaTV-<version>.zip` from the [latest release](https://github.com/mattira-elkjop/IPanaTV/releases/latest), unpack it anywhere and start `IPanaTV.exe`. Keep the `vlc` folder next to it.
 
 The app tells when there is a new version and installs it if you want, also automatically after you close it.
 
-Windows may warn that the publisher is unknown, because the program is not signed. Choose **More info**, then **Run anyway**.
+### "Windows protected your PC"
+Windows shows this the first time you start a downloaded program that has no paid signature. To open it anyway, choose **More info**, then **Run anyway**.
+
+To avoid the message, do this before you unpack the file: right-click the zip file, choose **Properties**, tick **Unblock** and press **OK**.
+
+You can check that the file is the one published here: its SHA-256 checksum is shown next to it on the release page, and `Get-FileHash` in PowerShell gives the one of your copy.
 
 ## Keys
 | Key | |

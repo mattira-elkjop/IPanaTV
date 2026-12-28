@@ -368,6 +368,45 @@ fn speeds_of_a_stream() {
 }
 
 #[test]
+fn subscriptions() {
+    let status = |link: &str| m3u(link).status_link();
+    let api = Some("http://h.test:80/player_api.php?username=a&password=b%2F1".to_string());
+    assert_eq!(status("http://h.test:80/get.php?username=a&password=b%2F1&type=m3u_plus&output=ts"), api);
+    assert_eq!(status("http://h.test:80/get.php?type=m3u&password=b%2F1&username=a"), api);
+    assert_eq!(status("http://h.test:80/playlist/a/b%2F1/m3u_plus?output=hls"), api);
+    for other in ["http://h.test/list.m3u", "http://h.test/get.php?username=a", "http://h.test/get.php?username=&password=", "http://h.test/playlist/list.m3u", "C:\\get.php?username=a&password=b"] {
+        assert_eq!(status(other), None, "{other}");
+    }
+    assert_eq!(xtream("http://h.test").status_link().unwrap(), "http://h.test/player_api.php?username=someone&password=p%26ss%2F9");
+
+    let read = |info: &str| net::read_expiry(format!("{{\"user_info\":{info}}}").as_bytes());
+    assert_eq!(read(r#"{"auth":1,"exp_date":"1800000000"}"#), Some(1_800_000_000));
+    assert_eq!(read(r#"{"exp_date":1800000000}"#), Some(1_800_000_000));
+    assert_eq!((read(r#"{"auth":1,"exp_date":null}"#), read(r#"{"exp_date":""}"#)), (Some(0), Some(0)));
+    // A refused login or another kind of answer is not a subscription without an end.
+    for bad in [r#"{"auth":0,"exp_date":null}"#, r#"{"auth":"0"}"#, "{}", "[]", r#"{"exp_date":"soon"}"#] {
+        assert_eq!(read(bad), None, "{bad}");
+    }
+    assert_eq!(net::read_expiry(b"<html>"), None);
+
+    let day = 86_400;
+    let soon = |end| crate::subscription(end, 1_800_000_000).1;
+    assert!(!soon(0) && !soon(1_800_000_000 + 30 * day) && soon(1_800_000_000 + 3 * day) && soon(1_799_999_999));
+}
+
+#[test]
+fn refreshing_in_time() {
+    use std::time::Duration;
+    let hours = |h: u64| Some(Duration::from_secs(h * 3600));
+    let due = store::refresh_due;
+    assert!(due(24, hours(25), false) && due(24, hours(25), true) && !due(24, hours(23), true));
+    assert!(due(0, hours(0), true) && !due(0, hours(500), false));
+    assert!(!due(store::BY_HAND, hours(9999), true));
+    // A first refresh always happens.
+    assert!(due(store::BY_HAND, None, true) && due(12, None, false));
+}
+
+#[test]
 fn updates() {
     for (a, b, is) in [("1.1.0", "1.0.0", true), ("v1.10.0", "1.9.3", true), ("1.0.0", "1.0.0", false), ("0.9", "1.0.0", false)] {
         assert_eq!(update::newer(a, b), is, "{a} {b}");

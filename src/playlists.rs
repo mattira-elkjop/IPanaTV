@@ -48,6 +48,9 @@ impl App {
                         switch = Some(a.id.clone());
                     }
                     ui.weak(if a.kind == Kind::Xtream { "Xtream login" } else { "M3U" });
+                    if let Some(end) = a.expires {
+                        ui.weak(crate::subscription(end, crate::now()).0);
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let sure = w.remove.as_ref() == Some(&a.id);
                         if ui.button(if sure { "Remove with its watch history?" } else { "Remove" }).clicked() {
@@ -123,6 +126,8 @@ impl App {
                 match a.check() {
                     Err(e) => w.problem = e.into(),
                     Ok(()) => {
+                        // It may be another login now.
+                        a.expires = None;
                         match self.settings.accounts.iter_mut().find(|b| b.id == a.id) {
                             Some(b) => *b = a.clone(),
                             None => self.settings.accounts.push(a.clone()),

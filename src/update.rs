@@ -4,7 +4,7 @@ use crate::{net, secret, store};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const PAGE: &str = "https://github.com/mattira-elkjop/IPanaTV/releases/latest";
 const LATEST: &str = "https://api.github.com/repos/mattira-elkjop/IPanaTV/releases/latest";
@@ -17,6 +17,8 @@ pub struct Release {
     pub version: String,
     link: String,
     sha256: String,
+    /// In bytes, or 0 if not known.
+    pub size: u64,
 }
 
 #[derive(Clone, Default)]
@@ -25,7 +27,8 @@ pub enum Stage {
     None,
     UpToDate,
     Available(Release),
-    Downloading(Release),
+    /// With the number of bytes that have arrived.
+    Downloading(Release, u64),
     /// Unpacked and waiting for the app to close.
     Ready(Release),
     Failed(String),
@@ -35,6 +38,8 @@ pub enum Stage {
 pub struct Updates {
     stage: Arc<Mutex<Stage>>,
     busy: Arc<AtomicBool>,
+    /// Something plays from the net right now. A download slows down meanwhile.
+    pub streaming: Arc<AtomicBool>,
     /// The user has seen the message and put it away.
     pub dismissed: bool,
     /// Open the new version at once when it is ready.
@@ -54,6 +59,7 @@ pub fn read_release(json: &[u8]) -> Option<Release> {
         version: v["tag_name"].as_str()?.trim_start_matches('v').to_string(),
         link: asset["browser_download_url"].as_str().filter(|l| l.starts_with("https://") || cfg!(debug_assertions))?.to_string(),
         sha256: asset["digest"].as_str()?.strip_prefix("sha256:")?.to_lowercase(),
+        size: asset["size"].as_u64().unwrap_or(0),
     })
 }
 
@@ -80,8 +86,9 @@ impl Updates {
         });
     }
 
-    /// Looks for a new version. With `auto` it is also fetched, slowly enough not to disturb a stream.
+    /// Looks for a new version. With `auto` it is also fetched.
     pub fn check(&self, asked: bool, auto: bool, wake: impl Fn() + Send + 'static) {
+        let streaming = self.streaming.clone();
         self.work(wake, move |set| {
             if !asked {
                 std::thread::sleep(PATIENCE);
@@ -90,7 +97,7 @@ impl Updates {
             let release = net::fetch_bytes(&link).and_then(|b| read_release(&b).ok_or("there is no release to download".into()));
             match release {
                 Ok(r) if newer(&r.version, VERSION) => {
-                    if auto { fetch(r, true, set) } else { set(Stage::Available(r)) }
+                    if auto { fetch(r, &streaming, set) } else { set(Stage::Available(r)) }
                 }
                 Ok(_) => set(Stage::UpToDate),
                 // Without a connection there is nothing worth saying, unless the user asked.
@@ -101,7 +108,8 @@ impl Updates {
     }
 
     pub fn fetch(&self, r: Release, wake: impl Fn() + Send + 'static) {
-        self.work(wake, move |set| fetch(r, false, set));
+        let streaming = self.streaming.clone();
+        self.work(wake, move |set| fetch(r, &streaming, set));
     }
 
     /// Hands a waiting update to the new version's own program, which waits until this one has ended.
@@ -122,9 +130,8 @@ pub fn can_install() -> bool {
     ok
 }
 
-fn fetch(r: Release, gently: bool, set: &dyn Fn(Stage)) {
-    set(Stage::Downloading(r.clone()));
-    let result = download(&r, gently).and_then(|zip| {
+fn fetch(r: Release, streaming: &AtomicBool, set: &dyn Fn(Stage)) {
+    let result = download(&r, streaming, set).and_then(|zip| {
         let _ = std::fs::remove_dir_all(folder());
         unzip(&zip, &folder())?;
         let complete = ["IPanaTV.exe", "vlc/libvlc.dll"].iter().all(|f| folder().join(f).is_file());
@@ -136,7 +143,9 @@ fn fetch(r: Release, gently: bool, set: &dyn Fn(Stage)) {
     });
 }
 
-fn download(r: &Release, gently: bool) -> Result<Vec<u8>, String> {
+fn download(r: &Release, streaming: &AtomicBool, set: &dyn Fn(Stage)) -> Result<Vec<u8>, String> {
+    set(Stage::Downloading(r.clone(), 0));
+    let mut shown = Instant::now();
     let mut body = net::source(&r.link)?.take(300_000_000);
     let (mut zip, mut buf) = (vec![], vec![0; 64 * 1024]);
     loop {
@@ -145,11 +154,17 @@ fn download(r: &Release, gently: bool) -> Result<Vec<u8>, String> {
             break;
         }
         zip.extend_from_slice(&buf[..n]);
-        if gently {
-            // At most 1 MB per second.
+        // Each step redraws the window, so not for every piece.
+        if shown.elapsed() > Duration::from_millis(200) {
+            shown = Instant::now();
+            set(Stage::Downloading(r.clone(), zip.len() as u64));
+        }
+        if streaming.load(Ordering::Relaxed) {
+            // At most 1 MB per second, so that the stream has room.
             std::thread::sleep(Duration::from_micros(n as u64));
         }
     }
+    set(Stage::Downloading(r.clone(), zip.len() as u64));
     if secret::sha256(&zip).as_deref() == Some(&r.sha256) { Ok(zip) } else { Err("the download is damaged".into()) }
 }
 

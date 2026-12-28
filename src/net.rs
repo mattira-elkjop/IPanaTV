@@ -99,6 +99,29 @@ pub fn fetch_bytes(link: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// The end of the subscription in an Xtream server's answer: seconds since 1970, or 0 for no end.
+pub fn read_expiry(json: &[u8]) -> Option<i64> {
+    let v: Value = serde_json::from_slice(json).ok()?;
+    let user = v.get("user_info")?.as_object()?;
+    // A refused login has no date, which must not look like a subscription without an end.
+    if user.get("auth").is_some_and(|a| *a == 0 || *a == "0" || *a == false) {
+        return None;
+    }
+    match user.get("exp_date")? {
+        Value::Null => Some(0),
+        Value::Number(n) => n.as_i64(),
+        Value::String(s) if s.trim().is_empty() || s == "null" => Some(0),
+        Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+pub fn fetch_expiry(account: &Account) -> Option<i64> {
+    let mut answer = vec![];
+    source(&account.status_link()?).ok()?.take(1 << 20).read_to_end(&mut answer).ok()?;
+    read_expiry(&answer)
+}
+
 /// Channels and films from the Xtream interface, written as a playlist so that the rest stays the same.
 fn xtream(account: &Account) -> Result<data::Playlist, String> {
     #[derive(serde::Deserialize)]

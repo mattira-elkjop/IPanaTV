@@ -1,5 +1,13 @@
 # Changes
 
+## 1.2.3
+
+- **How often the playlist and TV guide refresh** can be chosen in Settings: at every start, every 3 to 72 hours, or only by hand. The time also counts while the app is closed. It used to be nearly every start; now it is every 12 hours unless you change it. It never happens during playback
+- The app's version and the end of your subscription are shown at the top. The date comes from your provider, for Xtream logins and for M3U links that contain such a login
+- Settings show how long the app took to open
+- A progress bar while a new version is downloaded, both in the small message and in Settings
+- New versions are downloaded at full speed. Only while something is playing does the download slow down, to leave room for the stream
+
 ## 1.2.2
 
 - Waiting after you jump to another place, pause, or start a title no longer counts as the stream stopping. The warning comes only when playback itself stops at least twice within ten minutes
