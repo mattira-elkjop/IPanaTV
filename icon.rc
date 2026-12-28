@@ -1,5 +1,7 @@
 // Icon and version shown by Windows. After a change, make icon.o again:
 //   windres icon.rc -O coff -o icon.o      (x86_64-w64-mingw32-windres on Linux)
+// Drawn in icon.svg. Up to 24 pixels, and in icon.rgba (64 x 64) for the title bar and the taskbar,
+// it is icon-small.svg: larger eyes and no mouth. icon.ico holds 16, 20, 24, 32, 48 and 256 pixels.
 #include <winver.h>
 1 ICON "icon.ico"
 1 VERSIONINFO
