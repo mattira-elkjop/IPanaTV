@@ -32,6 +32,7 @@ import java.util.concurrent.Executors
 
 class App : Application()
 
+private const val BACK = 0xFF14161A.toInt()
 private const val TEXT = 0xFFF3F3F4.toInt()
 private const val MUTED = 0xFFA0A1A3.toInt()
 
@@ -78,11 +79,12 @@ class MainActivity : Activity() {
     }
 
     private fun column() = LinearLayout(this).apply {
+        setBackgroundColor(BACK)
         orientation = LinearLayout.VERTICAL
         setPadding(dp(32), dp(20), dp(32), dp(12))
     }
 
-    private fun message(text: String) = setContentView(label(text, 20f).apply { gravity = Gravity.CENTER })
+    private fun message(text: String) = setContentView(label(text, 20f).apply { gravity = Gravity.CENTER; setBackgroundColor(BACK) })
 
     private fun memory(): String {
         val m = Debug.MemoryInfo()

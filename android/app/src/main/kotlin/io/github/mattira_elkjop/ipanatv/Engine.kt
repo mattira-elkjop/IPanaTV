@@ -61,7 +61,7 @@ class Vlc(context: Context, view: SurfaceView, link: String) : Engine("VLC") {
         val s = player.media?.let { m -> m.stats.also { m.release() } } ?: return ""
         if (s.displayedPictures > 0) picture()
         val v = player.currentVideoTrack
-        return "${s.displayedPictures} pictures, ${s.lostPictures} lost" + if (v != null) ", ${v.width}×${v.height} ${v.codec}" else ""
+        return "${s.displayedPictures} pictures, ${s.lostPictures} lost" + if (v != null) (if (v.width > 0) ", ${v.width}×${v.height}" else "") + ", ${v.codec}" else ""
     }
 
     override fun size(width: Int, height: Int) = player.vlcVout.setWindowSize(width, height)

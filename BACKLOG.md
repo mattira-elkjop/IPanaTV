@@ -6,6 +6,10 @@ Everything must keep to the rules in `CLAUDE.md`: private, light, and with nothi
 ## Everyday use
 - **Playback speed, and picture shape or zoom**
 - **Sound and subtitle delay**, when they are out of step with the picture
+- **Backup in the user's own Google Drive**, to share the watch history, favourites and settings between phone, PC and TV. It uses the encrypted backup file below, and builds on the same merging: entries of all devices are joined, so that none overwrites another's
+  - Off by default. Encrypted with a password of the user's before it leaves the device, and without the playlist login unless the user ticks it
+  - The access to Google is kept only on the device, encrypted like everything else, and never in the repository or in what is released. The app asks for its own hidden folder in the Drive only, not for the user's files. The repository would have no more than the app's public ID at Google, which tells nothing about any user; those who build their own version need their own
+  - Devices without Google services sign in with a code on another device, or use the backup file
 - **Import the watch history from another app's backup file**: resume points, watched titles and favourites, matched to the playlist by the provider's number in the address, then by title. First find out from a real backup what it holds. It contains the login, so never commit one. An import only adds: what this app knows already stays
 - **Skip intro, further**: recaps ("previously on") and end credits. Those have no sound in common between episodes, so only chapter marks could tell
 - **Search the TV guide** across all channels, with an optional reminder
@@ -113,6 +117,8 @@ Getting it to people, which is the hardest part:
 - The window, `vlc.rs`, `secret.rs`, `overlay.rs` and `update.rs` are made anew for each system. Android has its Keystore in place of Windows' DPAPI
 - A TV needs an interface for a remote control: large, and with a clear focus
 - The design is to be as alike as possible on every device: the same sections, rows, colours and way of choosing (first highlight, then play). Differences only where a device needs them
+- With a remote control: larger text, and a highlight that is always easy to find. Holding OK opens one menu at the left, on every screen: at the top what the right click offers on Windows for the highlighted title (favourite, watched, name and join, download), and below it the sections and the settings, so that these are never more than two steps away. A short OK chooses as ever
+- A series has all its seasons in one list, with the seasons beside it, as on Windows
 - On a TV and a phone, films and series are browsed without a small video beside them, and play in full screen. Memory is the tight part there, and many providers allow only one connection
 - The app draws its own icons (`icons.rs`) and works out its colours from two (`look.rs`), so both can be taken along. The text font is still the one of Windows
 - It has to be quick on a slow TV: only the rows on screen are drawn, nothing moves by itself, covers are kept small, and descriptions stay on the disk

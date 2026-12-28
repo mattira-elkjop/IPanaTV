@@ -40,6 +40,8 @@ android {
         isUniversalApk = true
     }
     packaging.jniLibs.useLegacyPackaging = true
+    // The engines bring all kinds along, which would go into the one with both.
+    if (System.getenv("IPANATV_ABIS") == null) packaging.jniLibs.excludes += listOf("lib/x86/**", "lib/x86_64/**")
 }
 
 dependencies {
