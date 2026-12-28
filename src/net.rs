@@ -1,0 +1,340 @@
+//! Fetching the playlist and guide, and resumable downloads.
+use crate::accounts::{Account, Kind};
+use crate::{data, secret, store};
+use serde_json::Value;
+use std::collections::HashMap;
+use flate2::{Compression, read::ZlibDecoder, write::{GzEncoder, ZlibEncoder}};
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, atomic::{AtomicBool, Ordering}};
+use std::time::{Duration, Instant};
+use ureq::http::Response;
+use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+
+static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
+    let tls = TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build();
+    ureq::Agent::config_builder()
+        .tls_config(tls)
+        .http_status_as_error(false)
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_per_read(Some(Duration::from_secs(60)))
+        .user_agent("IPanaTV/1.0")
+        .build()
+        .into()
+});
+
+fn get(url: &str, from: u64) -> Result<Response<ureq::Body>, String> {
+    let mut request = AGENT.get(encode(url));
+    if from > 0 {
+        request = request.header("Range", format!("bytes={from}-"));
+    }
+    request.call().map_err(|e| reason(&e))
+}
+
+/// A cover or logo, if it can be had quickly and is not unreasonably large.
+pub fn image(url: &str) -> Option<Vec<u8>> {
+    let response = AGENT.get(encode(url)).config().timeout_global(Some(Duration::from_secs(12))).build().call().ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let mut bytes = vec![];
+    response.into_body().into_reader().take(8_000_000).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+/// Playlists often contain characters that are not strictly allowed in addresses.
+fn encode(url: &str) -> String {
+    let mut out = String::with_capacity(url.len());
+    for b in url.bytes() {
+        if b.is_ascii_graphic() && !b"\"<>\\^`{|}".contains(&b) { out.push(b as char) } else { out.push_str(&format!("%{b:02X}")) }
+    }
+    out
+}
+
+/// Never includes the address, because it usually contains the login.
+fn reason(e: &ureq::Error) -> String {
+    match e {
+        ureq::Error::Timeout(_) => "the server did not answer in time",
+        ureq::Error::HostNotFound => "server name not found",
+        ureq::Error::ConnectionFailed | ureq::Error::Io(_) => "could not connect",
+        ureq::Error::BadUri(_) | ureq::Error::Http(_) => "the link is not valid",
+        ureq::Error::Tls(_) | ureq::Error::NativeTls(_) => "no secure connection could be made",
+        _ => "network error",
+    }
+    .to_string()
+}
+
+fn source(link: &str) -> Result<Box<dyn Read>, String> {
+    if !data::is_web_link(link) {
+        return Ok(Box::new(File::open(link).map_err(|e| e.to_string())?));
+    }
+    let response = get(link, 0)?;
+    if !response.status().is_success() {
+        return Err(format!("the server refused the link ({})", response.status().as_u16()));
+    }
+    Ok(Box::new(response.into_body().into_reader()))
+}
+
+const LOST: &str = "the connection was lost";
+
+/// The playlist holds the login in every address, so it only ever reaches the disk encrypted.
+pub fn fetch_playlist(account: &Account) -> Result<data::Playlist, String> {
+    let direct = fetch_bytes(&account.playlist_link()).and_then(playlist);
+    let list = match direct {
+        // Some Xtream servers offer no M3U file, only their own interface.
+        Err(why) if account.kind == Kind::Xtream => xtream(account).map_err(|_| why)?,
+        other => other?,
+    };
+    let mut packed = ZlibEncoder::new(vec![], Compression::fast());
+    let packed = packed.write_all(list.text().as_bytes()).and_then(|_| packed.finish()).map_err(|e| e.to_string())?;
+    let sealed = secret::seal(&store::folder(), &packed).ok_or("it could not be encrypted")?;
+    store::write(&account.playlist_file(), &sealed).map_err(|e| e.to_string())?;
+    Ok(list)
+}
+
+fn fetch_bytes(link: &str) -> Result<Vec<u8>, String> {
+    let mut bytes = vec![];
+    source(link)?.read_to_end(&mut bytes).map_err(|_| LOST)?;
+    Ok(bytes)
+}
+
+/// Channels and films from the Xtream interface, written as a playlist so that the rest stays the same.
+fn xtream(account: &Account) -> Result<data::Playlist, String> {
+    #[derive(serde::Deserialize)]
+    #[serde(default)]
+    #[derive(Default)]
+    struct Entry {
+        name: Value,
+        stream_id: Value,
+        category_id: Value,
+        category_name: Value,
+        stream_icon: Value,
+        epg_channel_id: Value,
+        container_extension: Value,
+    }
+    // Servers disagree on whether numbers are written as text.
+    let text = |v: &Value| match v {
+        Value::String(s) => s.replace(['"', '\r', '\n'], " ").trim().to_string(),
+        Value::Number(n) => n.to_string(),
+        _ => String::new(),
+    };
+    let ask = |action: &str| -> Result<Vec<Entry>, String> {
+        serde_json::from_slice(&fetch_bytes(&account.api_link(action))?).map_err(|_| "the server gave an unexpected answer".to_string())
+    };
+    let mut out = String::from("#EXTM3U\n");
+    for (section, categories, streams) in [("live", "get_live_categories", "get_live_streams"), ("movie", "get_vod_categories", "get_vod_streams")] {
+        let names: HashMap<String, String> = ask(categories).unwrap_or_default().iter().map(|c| (text(&c.category_id), text(&c.category_name))).collect();
+        let list = match ask(streams) {
+            Ok(list) => list,
+            Err(e) if section == "live" => return Err(e),
+            Err(_) => continue,
+        };
+        for e in list {
+            let id = text(&e.stream_id);
+            if id.is_empty() {
+                continue;
+            }
+            let group = names.get(&text(&e.category_id)).map_or("", String::as_str);
+            let ext = match section { "live" => "ts".into(), _ => Some(text(&e.container_extension)).filter(|x| !x.is_empty()).unwrap_or("mp4".into()) };
+            out += &format!("#EXTINF:-1 tvg-id=\"{}\" tvg-logo=\"{}\" group-title=\"{group}\",{}\n{}\n", text(&e.epg_channel_id), text(&e.stream_icon), text(&e.name), account.stream_link(section, &id, &ext));
+        }
+    }
+    playlist(out.into_bytes())
+}
+
+pub fn read_playlist(account: &Account) -> Result<data::Playlist, String> {
+    let sealed = std::fs::read(account.playlist_file()).map_err(|e| e.to_string())?;
+    let packed = secret::open(&store::folder(), &sealed).ok_or("it can't be decrypted")?;
+    let mut bytes = vec![];
+    ZlibDecoder::new(&packed[..]).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    playlist(bytes)
+}
+
+fn playlist(bytes: Vec<u8>) -> Result<data::Playlist, String> {
+    let text = String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    let list = data::parse_playlist(text);
+    if list.len() == 0 { Err("there are no titles in it".into()) } else { Ok(list) }
+}
+
+/// Fetches all guides of a playlist. One that fails is replaced by its earlier copy.
+pub fn fetch_guides(account: &Account, links: &[String]) -> Result<data::Guide, String> {
+    let mut all: Option<data::Guide> = None;
+    let mut problem = "the playlist names no guide".to_string();
+    for (n, link) in links.iter().enumerate() {
+        let file = account.guide_file(n);
+        match fetch_guide(link, &file).or_else(|e| { problem = e; read_guide(&file) }) {
+            Ok(g) => match &mut all {
+                Some(a) => a.fill_from(g),
+                None => all = Some(g),
+            },
+            Err(_) => {}
+        }
+    }
+    all.ok_or(problem)
+}
+
+pub fn read_guides(account: &Account) -> Result<data::Guide, String> {
+    let mut all = data::Guide::default();
+    (0..).map(|n| account.guide_file(n)).take_while(|f| f.exists()).filter_map(|f| read_guide(&f).ok()).for_each(|g| all.fill_from(g));
+    if all.is_empty() { Err("there is no saved guide".into()) } else { Ok(all) }
+}
+
+/// The guide holds only programme times and names. It is stored compressed.
+fn fetch_guide(link: &str, target: &Path) -> Result<data::Guide, String> {
+    let io = |e: std::io::Error| e.to_string();
+    std::fs::create_dir_all(store::folder()).map_err(io)?;
+    let new = target.with_extension("new");
+    let result = (|| {
+        let mut out = GzEncoder::new(File::create(&new).map_err(io)?, Compression::fast());
+        std::io::copy(&mut source(link)?, &mut out).map_err(|_| LOST)?;
+        out.finish().map_err(io)?;
+        // Only a usable file replaces the earlier copy.
+        let guide = read_guide(&new)?;
+        std::fs::rename(&new, target).map_err(io)?;
+        Ok(guide)
+    })();
+    let _ = std::fs::remove_file(&new);
+    result
+}
+
+fn read_guide(path: &Path) -> Result<data::Guide, String> {
+    let guide = File::open(path).and_then(data::parse_guide).map_err(|e| e.to_string())?;
+    if guide.is_empty() { Err("there are no programmes in it".into()) } else { Ok(guide) }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum State {
+    Running,
+    Finished,
+    Stopped(String),
+}
+
+#[derive(Clone)]
+pub struct Progress {
+    pub bytes: u64,
+    pub total: u64,
+    /// Bytes per second.
+    pub rate: f64,
+    pub state: State,
+}
+
+pub struct Download {
+    pub key: String,
+    pub title: String,
+    pub path: PathBuf,
+    progress: Arc<Mutex<Progress>>,
+    cancel: Arc<AtomicBool>,
+}
+
+enum Problem {
+    Retry(String),
+    GiveUp(String),
+}
+
+impl Download {
+    /// Continues the file at `path` if it exists, so only pass a path that belongs to this title.
+    pub fn start(url: String, key: String, title: String, path: PathBuf, wake: impl Fn() + Send + 'static) -> Self {
+        let progress = Arc::new(Mutex::new(Progress { bytes: 0, total: 0, rate: 0.0, state: State::Running }));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (p, c, file) = (progress.clone(), cancel.clone(), path.clone());
+        std::thread::spawn(move || {
+            let state = run(&url, &file, &p, &c, &wake);
+            p.lock().unwrap().state = state;
+            wake();
+        });
+        Self { key, title, path, progress, cancel }
+    }
+    pub fn progress(&self) -> Progress {
+        self.progress.lock().unwrap().clone()
+    }
+    pub fn stop(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+fn run(url: &str, path: &Path, progress: &Mutex<Progress>, cancel: &AtomicBool, wake: &dyn Fn()) -> State {
+    let mut failures = 0;
+    loop {
+        let before = size(path);
+        match attempt(url, path, progress, cancel, wake) {
+            Ok(true) => return State::Finished,
+            Ok(false) => return State::Stopped("stopped".into()),
+            Err(Problem::GiveUp(why)) => return State::Stopped(why),
+            Err(Problem::Retry(why)) => {
+                // Dropped connections are common: carry on from where it stopped.
+                failures = if size(path) > before { 1 } else { failures + 1 };
+                if failures > 5 {
+                    return State::Stopped(why);
+                }
+                for _ in 0..failures * 10 {
+                    if cancel.load(Ordering::Relaxed) {
+                        return State::Stopped("stopped".into());
+                    }
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            }
+        }
+    }
+}
+
+fn size(path: &Path) -> u64 {
+    std::fs::metadata(path).map_or(0, |m| m.len())
+}
+
+fn header<'a>(r: &'a Response<ureq::Body>, name: &str) -> &'a str {
+    r.headers().get(name).and_then(|v| v.to_str().ok()).unwrap_or("")
+}
+
+/// Ok(true) when the file is complete, Ok(false) when cancelled.
+fn attempt(url: &str, path: &Path, progress: &Mutex<Progress>, cancel: &AtomicBool, wake: &dyn Fn()) -> Result<bool, Problem> {
+    use Problem::*;
+    let have = size(path);
+    let response = get(url, have).map_err(Retry)?;
+    let length: u64 = header(&response, "content-length").parse().unwrap_or(0);
+    let range = header(&response, "content-range").trim_start_matches("bytes").trim().to_string();
+    let full: u64 = range.rsplit('/').next().and_then(|n| n.parse().ok()).unwrap_or(0);
+    let (mut bytes, total) = match response.status().as_u16() {
+        206 if range.split('-').next().and_then(|n| n.trim().parse().ok()) == Some(have) => (have, if full > 0 { full } else { have + length }),
+        206 => return Err(GiveUp("the server resumed at the wrong place".into())),
+        416 if have > 0 && full == have => return Ok(true),
+        200 if have > 0 && length == have => return Ok(true),
+        200 => (0, length), // no resume support: start over
+        code @ (429 | 500..=599) => return Err(Retry(format!("the server is busy ({code})"))),
+        code => return Err(GiveUp(format!("the server refused it ({code})"))),
+    };
+    let disk = |e: std::io::Error| GiveUp(format!("could not save the file: {e}"));
+    let mut out = OpenOptions::new().create(true).write(true).append(bytes > 0).truncate(bytes == 0).open(path).map_err(disk)?;
+    let mut body = response.into_body().into_reader();
+    let mut buf = vec![0u8; 128 * 1024];
+    let (mut mark, mut mark_bytes) = (Instant::now(), bytes);
+    let mut report = |bytes: u64, force: bool| {
+        let t = mark.elapsed().as_secs_f64();
+        if force || t >= 1.0 {
+            let mut p = progress.lock().unwrap();
+            (p.bytes, p.total) = (bytes, total);
+            if t >= 1.0 {
+                p.rate = (bytes - mark_bytes) as f64 / t;
+                (mark, mark_bytes) = (Instant::now(), bytes);
+            }
+            drop(p);
+            wake();
+        }
+    };
+    report(bytes, true);
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            report(bytes, true);
+            return Ok(false);
+        }
+        let n = body.read(&mut buf).map_err(|_| Retry("the connection was lost".into()))?;
+        if n == 0 {
+            break;
+        }
+        out.write_all(&buf[..n]).map_err(disk)?;
+        bytes += n as u64;
+        report(bytes, false);
+    }
+    report(bytes, true);
+    if total > 0 && bytes < total { Err(Retry("the connection was lost".into())) } else { Ok(true) }
+}

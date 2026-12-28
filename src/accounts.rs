@@ -1,0 +1,131 @@
+//! Playlists the user has added: an M3U link or file, or an Xtream login.
+use crate::data::{self, is_web_link};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Serialize, Deserialize, Clone, Copy, Default, PartialEq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    #[default]
+    M3u,
+    Xtream,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq)]
+#[serde(default)]
+pub struct Account {
+    /// Stays the same when the login changes, so history and downloads are kept.
+    pub id: String,
+    pub name: String,
+    pub kind: Kind,
+    /// The M3U link or file, or the Xtream server.
+    pub link: String,
+    pub user: String,
+    pub password: String,
+    /// Extra TV guide links, separated by spaces.
+    pub guide: String,
+}
+
+fn escape(text: &str) -> String {
+    text.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+impl Account {
+    pub fn new(kind: Kind) -> Self {
+        let id = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        Self { id: format!("{:x}", id as u64), kind, ..Default::default() }
+    }
+
+    pub fn title(&self) -> &str {
+        if self.name.is_empty() { "Playlist" } else { &self.name }
+    }
+
+    pub fn playlist_file(&self) -> PathBuf {
+        crate::store::file(&format!("playlist-{}.dat", self.id))
+    }
+    pub fn guide_file(&self, n: usize) -> PathBuf {
+        crate::store::file(&format!("guide-{}-{n}.xml.gz", self.id))
+    }
+
+    /// Tidies what was typed. Returns what is wrong, if anything.
+    pub fn check(&mut self) -> Result<(), &'static str> {
+        for s in [&mut self.name, &mut self.link, &mut self.user, &mut self.password, &mut self.guide] {
+            *s = s.trim().trim_matches('"').to_string();
+        }
+        if self.kind == Kind::Xtream {
+            if !self.link.is_empty() && !self.link.contains("://") {
+                self.link.insert_str(0, "http://");
+            }
+            for page in ["/get.php", "/player_api.php", "/xmltv.php"] {
+                self.link.truncate(self.link.find(page).unwrap_or(self.link.len()));
+            }
+            self.link.truncate(self.link.trim_end_matches('/').len());
+            if !is_web_link(&self.link) {
+                return Err("The server must be an address such as http://example.com:8080");
+            }
+            if self.user.is_empty() || self.password.is_empty() {
+                return Err("Fill in both the username and the password.");
+            }
+        } else if !is_web_link(&self.link) && !Path::new(&self.link).is_file() {
+            return Err("The playlist must be a link starting with http:// or https://, or an existing file.");
+        }
+        if self.own_guides().iter().any(|g| !is_web_link(g) && !Path::new(g).is_file()) {
+            return Err("Each TV guide must be a link starting with http:// or https://, or an existing file.");
+        }
+        Ok(())
+    }
+
+    fn own_guides(&self) -> Vec<String> {
+        if Path::new(&self.guide).is_file() {
+            return vec![self.guide.clone()];
+        }
+        self.guide.split_whitespace().map(str::to_string).collect()
+    }
+
+    pub fn playlist_link(&self) -> String {
+        match self.kind {
+            Kind::M3u => self.link.clone(),
+            Kind::Xtream => format!("{}/get.php?{}&type=m3u_plus&output=ts", self.link, self.login()),
+        }
+    }
+    fn login(&self) -> String {
+        format!("username={}&password={}", escape(&self.user), escape(&self.password))
+    }
+    pub fn api_link(&self, action: &str) -> String {
+        format!("{}/player_api.php?{}&action={action}", self.link, self.login())
+    }
+    pub fn stream_link(&self, section: &str, id: &str, ext: &str) -> String {
+        format!("{}/{section}/{}/{}/{id}.{ext}", self.link, escape(&self.user), escape(&self.password))
+    }
+
+    /// The user's own guides come first; the provider's fills in the channels they lack.
+    pub fn guide_links(&self, in_playlist: &str) -> Vec<String> {
+        let mut links = self.own_guides();
+        let provider = data::guide_link(in_playlist, &self.playlist_link());
+        if !provider.is_empty() && !links.contains(&provider) {
+            links.push(provider);
+        }
+        links
+    }
+
+    /// True if `link` would hand this login to a server other than the provider's own.
+    pub fn leaks(&self, link: &str) -> bool {
+        let own = self.playlist_link();
+        if data::host(link).eq_ignore_ascii_case(data::host(&own)) {
+            return false;
+        }
+        let query = own.split_once('?').map_or("", |(_, q)| q);
+        let in_link = query.split('&').filter_map(|p| p.strip_prefix("username=").or(p.strip_prefix("password=")));
+        in_link.chain([self.user.as_str(), self.password.as_str()]).any(|s| s.len() > 3 && link.contains(s))
+    }
+
+    /// Removes everything stored for this playlist.
+    pub fn delete_files(&self) {
+        let _ = std::fs::remove_file(self.playlist_file());
+        for n in 0.. {
+            if std::fs::remove_file(self.guide_file(n)).is_err() {
+                break;
+            }
+        }
+    }
+}

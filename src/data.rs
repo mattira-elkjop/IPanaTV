@@ -1,0 +1,330 @@
+//! Reading playlists and TV guides, and the pure helpers around them.
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read};
+
+const VIDEO: [&str; 7] = ["mkv", "mp4", "avi", "m4v", "mov", "mpg", "mpeg"];
+pub const LIVE: &str = "live";
+
+/// A piece of the playlist text. Hundreds of thousands of titles stay cheap this way.
+type Span = (u32, u32);
+
+struct Entry {
+    title: Span,
+    url: Span,
+    guide_id: Span,
+    logo: Span,
+    group: u32,
+    kind: &'static str,
+}
+
+#[derive(Clone, Copy)]
+pub struct Item<'a> {
+    pub title: &'a str,
+    pub url: &'a str,
+    pub guide_id: &'a str,
+    pub logo: &'a str,
+    pub group: usize,
+    /// File extension of a film or episode, or `LIVE`.
+    pub kind: &'static str,
+}
+
+impl Item<'_> {
+    pub fn is_live(&self) -> bool {
+        self.kind == LIVE
+    }
+}
+
+pub struct Group {
+    pub name: String,
+    pub search: String,
+    pub count: usize,
+}
+
+#[derive(Default)]
+pub struct Playlist {
+    text: String,
+    entries: Vec<Entry>,
+    pub groups: Vec<Group>,
+    /// Guide address named in the playlist header, if any.
+    pub guide_link: String,
+}
+
+impl Playlist {
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+    pub fn item(&self, n: usize) -> Item<'_> {
+        let e = &self.entries[n];
+        let part = |s: Span| &self.text[s.0 as usize..s.1 as usize];
+        let title = if e.title.0 == e.title.1 { "(no name)" } else { part(e.title) };
+        Item { title, url: part(e.url), guide_id: part(e.guide_id), logo: part(e.logo), group: e.group as usize, kind: e.kind }
+    }
+    pub fn items(&self) -> impl Iterator<Item = Item<'_>> {
+        (0..self.len()).map(|n| self.item(n))
+    }
+}
+
+fn attr<'a>(line: &'a str, key: &str) -> &'a str {
+    // `key` includes the trailing `="`.
+    let Some(start) = line.find(key).map(|p| p + key.len()) else { return "" };
+    line[start..].find('"').map_or("", |end| line[start..start + end].trim())
+}
+
+fn title_of(line: &str) -> &str {
+    let mut quoted = false;
+    for (i, b) in line.bytes().enumerate() {
+        match b {
+            b'"' => quoted = !quoted,
+            b',' if !quoted => return line[i + 1..].trim(),
+            _ => {}
+        }
+    }
+    line.rfind("\",").map_or("", |p| line[p + 2..].trim())
+}
+
+fn kind_of(url: &str) -> &'static str {
+    let path = url.split(['?', '#']).next().unwrap_or("");
+    let file = path.rsplit('/').next().unwrap_or("");
+    let ext = file.rsplit_once('.').map_or("", |(_, e)| e);
+    VIDEO.iter().find(|v| v.eq_ignore_ascii_case(ext)).copied().unwrap_or(LIVE)
+}
+
+pub fn is_web_link(s: &str) -> bool {
+    let has = |p: &str| s.len() > p.len() && s.is_char_boundary(p.len()) && s[..p.len()].eq_ignore_ascii_case(p);
+    (has("http://") || has("https://")) && !s.contains(|c: char| c.is_whitespace() || c.is_control() || c == '"')
+}
+
+pub fn parse_playlist(text: String) -> Playlist {
+    let mut list = parse(&text);
+    list.text = text;
+    list.entries.shrink_to_fit();
+    list
+}
+
+fn parse(text: &str) -> Playlist {
+    if text.len() > u32::MAX as usize {
+        return Playlist::default();
+    }
+    let span = |part: &str| {
+        // Every part is a slice of `text`, except the empty ones.
+        if part.is_empty() { return (0, 0) }
+        let start = part.as_ptr() as usize - text.as_ptr() as usize;
+        (start as u32, (start + part.len()) as u32)
+    };
+    let mut list = Playlist::default();
+    let mut index: HashMap<&str, usize> = HashMap::new();
+    let mut entry: Option<&str> = None;
+    for (n, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
+        let line = line.trim();
+        if n == 0 && line.starts_with("#EXTM3U") {
+            // Covers both url-tvg and x-tvg-url. Some playlists list several addresses.
+            let link = [attr(line, "url-tvg=\""), attr(line, "tvg-url=\"")].into_iter().find(|l| !l.is_empty());
+            let link = link.unwrap_or("").split(',').next().unwrap_or("").trim();
+            if is_web_link(link) {
+                list.guide_link = link.to_string();
+            }
+        } else if line.starts_with("#EXTINF") {
+            entry = Some(line);
+        } else if !line.is_empty() && !line.starts_with('#') {
+            let Some(info) = entry.take() else { continue };
+            if !is_web_link(line) {
+                continue;
+            }
+            let name = attr(info, "group-title=\"");
+            let name = if name.is_empty() { "(no category)" } else { name };
+            let groups = &mut list.groups;
+            let group = *index.entry(name).or_insert_with(|| {
+                groups.push(Group { name: name.to_string(), search: name.to_lowercase(), count: 0 });
+                groups.len() - 1
+            });
+            groups[group].count += 1;
+            list.entries.push(Entry {
+                title: span(title_of(info)),
+                url: span(line),
+                guide_id: span(attr(info, "tvg-id=\"")),
+                logo: span(attr(info, "tvg-logo=\"")),
+                group: group as u32,
+                kind: kind_of(line),
+            });
+        }
+    }
+    list
+}
+
+pub fn words(text: &str) -> Vec<String> {
+    text.to_lowercase().split_whitespace().map(str::to_string).collect()
+}
+
+pub fn has_words(text: &str, words: &[String]) -> bool {
+    words.iter().all(|w| text.contains(w.as_str()))
+}
+
+pub fn filter(list: &Playlist, group: Option<usize>, search: &str) -> Vec<usize> {
+    let words = words(search);
+    let hit = |i: &Item| group.is_none_or(|g| g == i.group) && (words.is_empty() || has_words(&i.title.to_lowercase(), &words));
+    list.items().enumerate().filter(|(_, i)| hit(i)).map(|(n, _)| n).collect()
+}
+
+/// The guide named in the playlist, or the usual address for "get.php" playlists.
+pub fn guide_link(in_playlist: &str, playlist_link: &str) -> String {
+    if !in_playlist.is_empty() {
+        return in_playlist.to_string();
+    }
+    if let Some((base, query)) = playlist_link.split_once("/get.php?") {
+        let login: Vec<_> = query.split('&').filter(|p| p.starts_with("username=") || p.starts_with("password=")).collect();
+        if !login.is_empty() {
+            return format!("{base}/xmltv.php?{}", login.join("&"));
+        }
+    }
+    String::new()
+}
+
+pub fn host(link: &str) -> &str {
+    let rest = link.split_once("://").map_or("", |(_, r)| r);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host.rsplit('@').next().unwrap_or("");
+    host.split(':').next().unwrap_or("")
+}
+
+pub fn safe_file_name(title: &str, ext: &str) -> String {
+    let clean: String = title.chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c }).take(120).collect();
+    let mut clean = clean.trim_matches([' ', '.']).to_string();
+    let stem = clean.split('.').next().unwrap_or("").trim().to_uppercase();
+    let numbered = |p: &str| stem.strip_prefix(p).is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit());
+    if clean.is_empty() || ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str()) || numbered("COM") || numbered("LPT") {
+        clean = format!("video {clean}").trim().to_string();
+    }
+    format!("{clean}.{ext}")
+}
+
+pub struct Programme {
+    pub start: i64,
+    pub stop: i64,
+    pub title: String,
+}
+
+#[derive(Default)]
+pub struct Guide {
+    channels: HashMap<String, Vec<Programme>>,
+    pub end: i64,
+}
+
+impl Guide {
+    pub fn is_empty(&self) -> bool {
+        self.channels.is_empty()
+    }
+    /// Adds the channels that are missing here.
+    pub fn fill_from(&mut self, other: Guide) {
+        for (id, list) in other.channels {
+            self.channels.entry(id).or_insert(list);
+        }
+        self.end = self.end.max(other.end);
+    }
+    pub fn upcoming(&self, id: &str, now: i64) -> impl Iterator<Item = &Programme> {
+        self.channels.get(&id.to_lowercase()).into_iter().flatten().filter(move |p| p.stop > now)
+    }
+    pub fn on_now(&self, id: &str, now: i64) -> Option<&Programme> {
+        self.upcoming(id, now).find(|p| p.start <= now)
+    }
+}
+
+/// XMLTV time such as "20261228093000 +0100", as a Unix timestamp.
+fn guide_time(text: &str) -> Option<i64> {
+    let (digits, zone) = text.trim().split_once(' ').unwrap_or((text.trim(), ""));
+    let digits = if digits.len() == 12 { format!("{digits}00") } else { digits.to_string() };
+    let time = chrono::NaiveDateTime::parse_from_str(&digits, "%Y%m%d%H%M%S").ok()?.and_utc().timestamp();
+    let zone = zone.trim();
+    let offset = match zone.as_bytes().first() {
+        Some(s @ (b'+' | b'-')) if zone.len() == 5 => {
+            let n: i64 = zone[1..].parse().ok()?;
+            (n / 100 * 3600 + n % 100 * 60) * if *s == b'-' { -1 } else { 1 }
+        }
+        _ => 0,
+    };
+    Some(time - offset)
+}
+
+pub fn parse_guide(source: impl Read + 'static) -> std::io::Result<Guide> {
+    let mut source: Box<dyn BufRead> = Box::new(BufReader::with_capacity(1 << 16, source));
+    // Stored compressed, and the original may have been a compressed file as well.
+    for _ in 0..2 {
+        if source.fill_buf()?.starts_with(&[0x1f, 0x8b]) {
+            source = Box::new(BufReader::with_capacity(1 << 16, flate2::bufread::MultiGzDecoder::new(source)));
+        }
+    }
+    Ok(read_guide(source))
+}
+
+fn read_guide(source: impl BufRead) -> Guide {
+    use quick_xml::events::Event;
+    let mut xml = quick_xml::Reader::from_reader(source);
+    let mut guide = Guide::default();
+    let mut buf = Vec::new();
+    let mut current: Option<(String, Programme)> = None;
+    let mut in_title = false;
+    // A damaged file ends the loop early; whatever was readable is kept.
+    while let Ok(event) = xml.read_event_into(&mut buf) {
+        match event {
+            Event::Start(e) if e.name().0 == "programme" => {
+                let get = |key: &str| e.try_get_attribute(key).ok().flatten().and_then(|a| a.normalized_value(quick_xml::XmlVersion::Implicit1_0).ok().map(|v| v.trim().to_string()));
+                let times = get("start").and_then(|s| guide_time(&s)).zip(get("stop").and_then(|s| guide_time(&s)));
+                current = get("channel").zip(times).map(|(id, (start, stop))| (id.to_lowercase(), Programme { start, stop, title: String::new() }));
+            }
+            Event::Start(e) if e.name().0 == "title" => in_title = current.as_ref().is_some_and(|(_, p)| p.title.is_empty()),
+            Event::End(e) if e.name().0 == "title" => in_title = false,
+            Event::End(e) if e.name().0 == "programme" => {
+                if let Some((id, mut p)) = current.take() {
+                    p.title = p.title.trim().to_string();
+                    guide.end = guide.end.max(p.stop);
+                    guide.channels.entry(id).or_default().push(p);
+                }
+            }
+            Event::Eof => break,
+            _ if !in_title => {}
+            event => {
+                let Some((_, p)) = &mut current else { continue };
+                match event {
+                    Event::Text(t) => p.title.push_str(&t.xml10_content()),
+                    Event::CData(t) => p.title.push_str(&t.xml10_content()),
+                    Event::GeneralRef(r) => match r.resolve_char_ref() {
+                        Ok(Some(c)) => p.title.push(c),
+                        _ => p.title.push_str(quick_xml::escape::resolve_predefined_entity(&r).unwrap_or("")),
+                    },
+                    _ => {}
+                }
+            }
+        }
+        buf.clear();
+    }
+    for list in guide.channels.values_mut() {
+        list.sort_by_key(|p| p.start);
+    }
+    guide
+}
+
+/// Identifies a title in the watch history. It survives playlist refreshes and never contains the login:
+/// for ".../movie/user/password/123.mkv" it is "movie/123", for anything else a hash of the address.
+/// The account keeps equal numbers from different playlists apart.
+pub fn key(account: &str, url: &str) -> String {
+    let path = url.split(['?', '#']).next().unwrap_or("");
+    let parts: Vec<&str> = path.split('/').skip(3).collect();
+    let id = parts.last().map_or("", |f| f.split('.').next().unwrap_or(""));
+    if parts.len() >= 3 && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) {
+        let section = if parts.len() > 3 { parts[parts.len() - 4] } else { LIVE };
+        return format!("{account}/{section}/{id}");
+    }
+    format!("{account}/link/{:016x}", hash(url))
+}
+
+pub fn hash(text: &str) -> u64 {
+    text.bytes().fold(0xcbf29ce484222325, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3))
+}
+
+/// Playback position as "1:02:03" or "2:03".
+pub fn clock(ms: i64) -> String {
+    let s = ms.max(0) / 1000;
+    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
+}

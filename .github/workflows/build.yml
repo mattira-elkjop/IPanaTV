@@ -1,0 +1,32 @@
+name: Build
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo test --locked --target x86_64-pc-windows-gnu
+      - run: ./tools/package.ps1 -Target x86_64-pc-windows-gnu
+      - uses: actions/upload-artifact@v7
+        with:
+          name: IPanaTV
+          path: dist/IPanaTV
+          retention-days: 14
+  # The same steps as a Claude Code cloud session, so that those keep working.
+  cloud:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash tools/cloud-setup.sh
+        env:
+          CLAUDE_CODE_REMOTE: "true"
+      - run: cargo build --locked --target x86_64-pc-windows-gnu

@@ -1,0 +1,10 @@
+/target
+/dist
+/vlc
+# Never commit playlists or settings: they contain logins.
+*.m3u
+*.m3u8
+*.dat
+*.xml
+*.gz
+/settings.json

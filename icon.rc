@@ -1,0 +1,17 @@
+// Icon and version shown by Windows. After a change, make icon.o again:
+//   windres icon.rc -O coff -o icon.o      (x86_64-w64-mingw32-windres on Linux)
+#include <winver.h>
+1 ICON "icon.ico"
+1 VERSIONINFO
+FILEVERSION 1,0,0,0
+PRODUCTVERSION 1,0,0,0
+FILETYPE VFT_APP
+{
+  BLOCK "StringFileInfo" { BLOCK "040904B0" {
+    VALUE "FileDescription", "IPanaTV"
+    VALUE "ProductName", "IPanaTV"
+    VALUE "FileVersion", "1.0.0"
+    VALUE "ProductVersion", "1.0.0"
+  } }
+  BLOCK "VarFileInfo" { VALUE "Translation", 0x409, 1200 }
+}
