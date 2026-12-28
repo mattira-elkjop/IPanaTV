@@ -41,9 +41,9 @@ These would send something to an outside service, or fit a TV better than a comp
 - **Licences of the Rust libraries** in the package, as one file
 
 ## Other devices
-Possible ports, not decided. Android has a plan:
+Possible ports, not decided. Android has a plan. Tizen has been looked into, and comes after Android if at all:
 - **Android**: first of all what plugs into a TV and can install an Android app: Chromecast with Google TV, Google TV Streamer, Nvidia Shield, and boxes and sticks with Android. Then phones and tablets
-- **Tizen**: Samsung TVs
+- **Tizen**: Samsung TVs. An Android stick in the TV gives the whole app without this work
 
 ### Plan for Android
 One repository with a shared core in Rust and two front ends: the Windows app as it is, and one in Kotlin for TV and phone. What is added to one app comes to the other too, wherever the system allows it.
@@ -79,9 +79,30 @@ To remember:
 - **Developer verification**: Google extends it to apps from outside its store worldwide in 2027. Even the free account (up to 50 devices) needs a legal name and address, which has to be weighed against staying unnamed. Installing with ADB is exempt. Outside the store it covers only phones and tablets for now. See <https://developer.android.com/developer-verification>
 - All in Rust with egui on Android was considered: closest to one app, but its keyboard on Android is unreliable ([issue](https://github.com/emilk/egui/issues/5590)) and a TV needs a layout of its own anyway
 
+### Findings on Tizen
+From Samsung's own pages (<https://developer.samsung.com/smarttv/develop>) and a trial of the core, in December 2026. Nothing has run on a TV.
+
+What it takes:
+- A web app: the screens made again, and Samsung's player (AVPlay) instead of VLC. LG's TVs run web apps too, so the screens might serve both
+- `data.rs`, `shows.rs`, `order.rs`, `media.rs` and `intro.rs` compile to WebAssembly as they are, over a third of the core. The rest stops at random numbers, and then needs another way for files, network and threads
+- A made-up playlist of 300,000 titles was read in about a second on a computer, with up to 133 MB in use, part of it for making the list. A TV is much slower
+- WebAssembly works from the models of 2020 (Tizen 5.5). Their web engine is Chromium 69, that of 2026 is 130. Try the oldest first, because Rust builds for newer engines
+- Web storage holds only 5 MB, so the playlist and the guide go into files. Everything saved is deleted if the app is uninstalled
+
+What AVPlay can and cannot do:
+- Can: choose sound and subtitle tracks, resume, load a subtitle file saved on the TV, move subtitles in time, set the User-Agent, and play MKV, MP4 and TS with AC3 and DD+
+- **No DTS sound** on any model from 2019 to 2026, so a film with only that would be silent
+- A buffer set in seconds is at least 4, so channels probably change more slowly than with the 0.5 to 2 seconds on Windows
+- **Skip intro** by sound is doubtful: AVPlay can report the sound's spectrum, but Samsung has marked that as deprecated since Tizen 2.4
+- Speed goes only in whole steps: 1x, 2x, 4x and so on
+
+Getting it to people, which is the hardest part:
+- Samsung's store: a new seller can publish only in the United States. Other countries need a partnership, approved by a content manager at Samsung
+- Outside the store: developer mode, a computer in the same network, a Samsung account, and a certificate that names each TV by its ID. The app's package cannot be installed from a USB stick
+- As on Android, an update needs the same author certificate as the first version
+
 ### To think through first
 - The window, `vlc.rs`, `secret.rs`, `overlay.rs` and `update.rs` are made anew for each system. Android has its Keystore in place of Windows' DPAPI
-- Tizen TV apps are web apps that use Samsung's own player (AVPlay), so the core would have to run as WebAssembly or be written again. Installing outside Samsung's store needs developer mode on the TV
 - A TV needs an interface for a remote control: large, and with a clear focus
 - The design is to be as alike as possible on every device: the same sections, rows, colours and way of choosing (first highlight, then play). Differences only where a device needs them
 - On a TV and a phone, films and series are browsed without a small video beside them, and play in full screen. Memory is the tight part there, and many providers allow only one connection
