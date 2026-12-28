@@ -35,6 +35,19 @@ impl Show {
     }
 }
 
+/// Where to go on in a series. `last` is the episode watched last, `seen` tells what is finished.
+pub fn go_on(show: &Show, last: Option<usize>, seen: impl Fn(usize) -> bool) -> Option<usize> {
+    let first = show.episodes.first()?.item as usize;
+    let mut at = last.unwrap_or(first);
+    while seen(at) {
+        match show.after(at) {
+            Some(next) => at = next,
+            None => break,
+        }
+    }
+    Some(at)
+}
+
 /// Where a title tells its place in a series.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Place {

@@ -4,12 +4,9 @@ Ideas for IPanaTV that are not built yet. Roughly in the suggested order within 
 Everything must keep to the rules in `CLAUDE.md`: private, light, and with nothing else to install.
 
 ## Everyday use
-- **Previous channel and channel keys**: switch channels in full screen with the keyboard, and jump back to the last one
-- **Remember the audio language**, as is already done for subtitles
-- **Playback speed, picture shape or zoom, and sleep timer** (also "at the end of this episode")
+- **Playback speed, and picture shape or zoom**
 - **Sound and subtitle delay**, when they are out of step with the picture
-- **Play the next episode by itself** when one ends, as a choice
-- **Mark as watched or not**: an episode, everything before it, a season or a whole series
+- **Skip intro**: a button, never skipping by itself. Uses only the stream being watched, because many providers allow one connection. Chapter marks that name the intro come first. Otherwise a small sound fingerprint of the opening minutes is kept on the computer while an episode is watched, and recognised in the next one, so it works from the second episode. First test whether libVLC lets the app read the sound during playback without harming it. Films only have chapter marks
 - **TV guide grid**: channels down the side, time across the top
 - **Search the TV guide** across all channels, with an optional reminder
 - **Catch-up**: play programmes that have already aired. First check that the provider keeps recordings (`tv_archive` / `catchup`)

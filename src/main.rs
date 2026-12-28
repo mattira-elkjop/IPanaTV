@@ -2,6 +2,7 @@
 //! IPanaTV: browse a playlist, watch with the built-in VLC engine, and resume where you stopped.
 mod accounts;
 mod data;
+mod extras;
 mod finder;
 mod images;
 mod media;
@@ -99,6 +100,8 @@ enum Act {
     MoveFavourite { row: usize, to: usize },
     Categories(Change),
     Forget(String),
+    /// Marks playlist items as watched or not.
+    Mark(Vec<usize>, bool),
     ClearHistory,
 }
 
@@ -131,6 +134,7 @@ struct App {
     /// When a series was opened. The second half of a double click must not start an episode.
     entered: Option<Instant>,
     only: Only,
+    extras: extras::Extras,
     /// The addresses have the provider's numbers, which tell what was added last.
     numbered: bool,
     /// By key of the title that is playing, the episode after it.
@@ -263,6 +267,7 @@ impl App {
             season: None,
             entered: None,
             only: Only::Everything,
+            extras: Default::default(),
             numbered: false,
             after: Default::default(),
             rows: vec![],
@@ -646,11 +651,8 @@ impl App {
             let key = data::key(&self.account.id, self.playlist.item(e.item as usize).url);
             seen.extend(watched.get(key.as_str()).map(|w| (*w, e.item as usize)));
         }
-        let next = match seen.iter().max_by_key(|(w, _)| w.last) {
-            Some((w, item)) if w.finished() => show.after(*item).or(Some(*item)),
-            Some((_, item)) => Some(*item),
-            None => show.episodes.first().map(|e| e.item as usize),
-        };
+        let last = seen.iter().max_by_key(|(w, _)| w.last).map(|(_, item)| *item);
+        let next = shows::go_on(show, last, |n| seen.iter().any(|(w, item)| *item == n && w.seen()));
         (next, seen.len())
     }
 
@@ -724,7 +726,7 @@ impl App {
                 row => order::year(self.title_of(*row)),
             }),
             Sort::Watched => {
-                let last: HashMap<&str, i64> = self.own_history().map(|(_, e)| (e.key.as_str(), e.last)).collect();
+                let last: HashMap<&str, i64> = self.own_history().filter(|(_, e)| !e.marked()).map(|(_, e)| (e.key.as_str(), e.last)).collect();
                 if !last.is_empty() {
                     order::sort(&mut rows, down, |row| best(row, &|n| last.get(data::key(&self.account.id, list.item(n).url).as_str()).map(|t| *t as u64)));
                 }
@@ -759,7 +761,7 @@ impl App {
         self.selected = None;
         let words = data::words(&self.search);
         let history = |unfinished: bool| {
-            let keep = |e: &Watched| (!unfinished || e.resume().is_some()) && data::has_words(&e.title.to_lowercase(), &words);
+            let keep = |e: &Watched| !e.marked() && (!unfinished || e.resume().is_some()) && data::has_words(&e.title.to_lowercase(), &words);
             self.own_history().filter(|(_, e)| keep(e)).map(|(n, _)| Row::Past(n)).collect()
         };
         // Episodes are shown as their series.
@@ -981,6 +983,7 @@ impl App {
                 self.speed = Some(check);
             }
             Act::DownloadAndPlay(n) => self.download_and_play(n),
+            Act::Mark(items, watched) => self.mark(items, watched),
             Act::Forget(key) => {
                 self.history.entries.retain(|e| e.key != key);
                 self.save_history_after_delete();
@@ -1101,7 +1104,7 @@ impl App {
             (view, _) => view.clone(),
         };
         let waiting = self.own_history().filter(|(_, e)| e.resume().is_some()).count();
-        let watched = self.own_history().count();
+        let watched = self.own_history().filter(|(_, e)| !e.marked()).count();
         let mut entry = |ui: &mut Ui, view: View, name: &str, count: usize| {
             let text = RichText::new(format!("{name}  ({count})"));
             if ui.add(Button::selectable(here == view, text).truncate().min_size(egui::vec2(ui.available_width(), 0.0))).clicked() {
@@ -1355,9 +1358,10 @@ impl App {
                 acts.extend(favourite(pick));
             }
         }
+        self.watched_menu(ui, row, self.item_at(r), acts);
         // Also from the ordinary lists, where the watched part is shown.
         let key = if let Row::Show(_) = row { None } else { Some(self.key_of(row)) };
-        if let Some(e) = key.and_then(|k| self.history.get(&k)) {
+        if let Some(e) = key.and_then(|k| self.history.get(&k)).filter(|e| !e.marked()) {
             let tip = "Also forgets where you stopped";
             if ui.button("Remove from history").on_hover_text(tip).clicked() {
                 acts.push(Act::Forget(e.key.clone()));

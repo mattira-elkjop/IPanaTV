@@ -708,3 +708,58 @@ fn finding_covers() {
     // The two services give different answers, so neither stands in for the other.
     assert!(alex.id("") != alex.id("k") && !About::film("Film").unwrap().possible("") && alex.possible(""));
 }
+
+#[test]
+fn marking_as_watched() {
+    let t = |k: &str| (k.to_string(), format!("Film {k}"));
+    let mut h = History::default();
+    h.record(film("half", 3_600_000));
+    h.record(Watched { live: true, ..film("channel", 0) });
+    h.mark(&[t("half"), t("new"), t("channel")], 50);
+    let get = |h: &History, k: &str| h.get(k).cloned();
+    let (half, new) = (get(&h, "half").unwrap(), get(&h, "new").unwrap());
+    assert!(half.seen() && new.seen() && half.resume().is_none() && !half.marked() && new.marked());
+    assert!(!get(&h, "channel").unwrap().seen());
+    // Marked twice is the same as once, and the real history stays first.
+    h.mark(&[t("new")], 60);
+    assert_eq!(h.entries.iter().map(|e| e.key.as_str()).collect::<Vec<_>>(), ["channel", "half", "new"]);
+    // Watching a marked one makes it part of the history, and it stays watched.
+    h.record(film("new", 600_000));
+    let new = get(&h, "new").unwrap();
+    assert!(new.done && !new.marked() && new.resume().is_some());
+    h.unmark(&[t("new"), t("other")]);
+    assert!(get(&h, "new").is_none() && h.entries.len() == 2);
+    // Survives being saved.
+    let again: History = serde_json::from_slice(&serde_json::to_vec(&h).unwrap()).unwrap();
+    assert!(again.get("half").unwrap().seen());
+}
+
+#[test]
+fn going_on_in_a_series() {
+    let titles: Vec<(String, String)> = (1..=2).flat_map(|s| (1..=3).map(move |e| (format!("Show S0{s}E0{e}"), format!("series/u/p/{s}{e}.mkv")))).collect();
+    let l = playlist_of(&titles.iter().map(|(t, u)| ("G", t.as_str(), u.as_str())).collect::<Vec<_>>());
+    let on = |last, seen: &[usize]| shows::go_on(&l.shows[0], last, |n| seen.contains(&n));
+    assert_eq!((on(None, &[]), on(Some(1), &[0]), on(Some(1), &[0, 1])), (Some(0), Some(1), Some(2)));
+    // Passes over what is already watched, also into the next season, and stays at the last one.
+    assert_eq!((on(Some(0), &[0, 1, 2]), on(Some(5), &[5]), on(None, &[0, 1])), (Some(3), Some(5), Some(2)));
+}
+
+#[test]
+fn at_the_end_of_an_episode() {
+    use crate::extras::{After, Extras, Sleep, after};
+    let later = Sleep::At(std::time::Instant::now());
+    assert_eq!(after(None, true, true, 0), After::Wait);
+    assert_eq!(after(Some(later), true, true, 2), After::Wait);
+    assert_eq!(after(None, true, true, 3), After::Ask);
+    assert_eq!((after(None, false, true, 0), after(None, true, false, 9)), (After::Nothing, After::Nothing));
+    assert_eq!((after(Some(Sleep::End), true, true, 0), after(Some(Sleep::End), false, false, 0)), (After::Stop, After::Stop));
+    let mut x = Extras::default();
+    x.channel("a");
+    assert_eq!(x.last_channel(), None);
+    // The same one again, as after a lost connection, changes nothing.
+    x.channel("b");
+    x.channel("b");
+    assert_eq!(x.last_channel(), Some("a"));
+    x.channel("a");
+    assert_eq!(x.last_channel(), Some("b"));
+}

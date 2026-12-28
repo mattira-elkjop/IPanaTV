@@ -1,5 +1,15 @@
 # Changes
 
+## 1.4.0
+
+- **Mark as watched or not**, with a right click: an episode or film, everything before it, a season or a whole series. Marked titles don't fill the watch history
+- **Play the next episode by itself**, as a choice under **Subtitles, audio, timer** in the player. There are 8 seconds to stop it, and after three episodes without a sign of you it asks whether you are still watching
+- **Sleep timer** in the same place: 15 to 90 minutes, or when the film or episode ends. Your place is kept
+- **Channel keys**: Page Up and Page Down change the channel, and L goes back to the last one
+- The audio language you choose is remembered, as subtitles already were
+- A series now opens at the first episode you have not finished, also when you have watched further ahead or out of order
+- The watch history is read even more carefully before a file is judged to be damaged
+
 ## 1.3.0
 
 - **Series are shown as one title each.** Open one to choose the season and episode. It opens where you left off, or at the next episode if you finished the last one. Your watch history is unchanged

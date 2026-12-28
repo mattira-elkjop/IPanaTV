@@ -6,7 +6,9 @@ A light IPTV player for Windows 10 and 11 (64-bit). The VLC engine is included, 
 
 - M3U links and files, Xtream logins and TV guides (EPG); several playlists side by side
 - Live TV, movies and series kept apart, with logos and covers, categories and fast search
-- Series open into seasons and episodes, and go on with the next one
+- Series open into seasons and episodes, and go on with the next one, also by themselves if you want
+- Mark episodes, seasons or whole series as watched
+- Sleep timer
 - Sorting by name, what was added last, year and what you watched last
 - The video plays beside the lists, or in full screen
 - Favourites, and categories in your own order or hidden
@@ -41,6 +43,8 @@ You can check that the file is the one published here: its SHA-256 checksum is s
 | ← → | Back 10 s, forward 30 s |
 | F or double-click | Full screen |
 | ↑ ↓ in full screen | Volume |
+| Page Up, Page Down | Previous and next channel |
+| L | Back to the last channel, and again to return |
 | Esc | Leave full screen, stop |
 | Backspace | Leave a series |
 

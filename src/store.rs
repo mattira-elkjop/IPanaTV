@@ -66,6 +66,16 @@ fn load<T: DeserializeOwned + Default>(name: &str) -> T {
     };
     for copy in COPIES {
         if let Some(value) = read(copy) {
+            // Look again before calling it damaged: it may just have been replaced by a newer one.
+            for _ in 0..3 {
+                if copy == "dat" || !path.exists() {
+                    break;
+                }
+                if let Some(value) = read("dat") {
+                    return value;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
             if copy != "dat" && path.exists() {
                 let _ = std::fs::rename(&path, path.with_extension("damaged"));
             }
@@ -131,6 +141,10 @@ pub struct Settings {
     pub film_buffer: u32,
     /// How old the playlist and the TV guide may get. 0 means a refresh at every start.
     pub refresh_hours: u32,
+    /// Start the next episode when one ends.
+    pub next_episode: bool,
+    /// Name of the last chosen audio track, like `subtitle`.
+    pub audio: Option<String>,
     pub sort: Sort,
     pub descending: bool,
     /// Look for missing covers in public databases, which tells them the names of titles.
@@ -144,7 +158,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { accounts: vec![], active: String::new(), volume: 100, covers: false, subtitle: None, images: true, section: Section::Live, side: 0.42, live_buffer: 10, film_buffer: 10, refresh_hours: 12, sort: Sort::Playlist, descending: false, find_covers: false, tmdb_key: String::new(), update_check: true, update_auto: false }
+        Self { accounts: vec![], active: String::new(), volume: 100, covers: false, subtitle: None, images: true, section: Section::Live, side: 0.42, live_buffer: 10, film_buffer: 10, refresh_hours: 12, next_episode: false, audio: None, sort: Sort::Playlist, descending: false, find_covers: false, tmdb_key: String::new(), update_check: true, update_auto: false }
     }
 }
 
@@ -215,6 +229,14 @@ impl Watched {
     pub fn finished(&self) -> bool {
         self.length > 0 && self.position >= self.length / 100 * 95
     }
+    /// Watched to the end, or marked so, and not begun again.
+    pub fn seen(&self) -> bool {
+        !self.live && (self.finished() || self.done && self.resume().is_none())
+    }
+    /// Only marked as watched. It was never played, so it is no part of the watch history.
+    pub fn marked(&self) -> bool {
+        !self.live && self.done && self.position == 0 && self.length == 0
+    }
     /// Where to continue: a few seconds early, to pick up the thread. Live channels never resume.
     pub fn resume(&self) -> Option<i64> {
         (!self.live && !self.finished() && self.position >= 30_000).then(|| self.position - 5_000)
@@ -249,6 +271,25 @@ impl History {
     }
     pub fn get(&self, key: &str) -> Option<&Watched> {
         self.entries.iter().find(|e| e.key == key)
+    }
+    /// Marks titles, given by key and name, as watched. What is known about them stays.
+    pub fn mark(&mut self, titles: &[(String, String)], now: i64) {
+        let mut left: HashMap<&str, &str> = titles.iter().map(|(k, t)| (k.as_str(), t.as_str())).collect();
+        for e in &mut self.entries {
+            if left.remove(e.key.as_str()).is_some() && !e.live {
+                (e.done, e.position) = (true, e.length);
+            }
+        }
+        // In the order given, after everything that was really watched.
+        for (key, title) in titles {
+            if left.remove(key.as_str()).is_some() {
+                self.entries.push(Watched { key: key.clone(), title: title.clone(), last: now, done: true, ..Default::default() });
+            }
+        }
+    }
+    pub fn unmark(&mut self, titles: &[(String, String)]) {
+        let gone: std::collections::HashSet<&str> = titles.iter().map(|(k, _)| k.as_str()).collect();
+        self.entries.retain(|e| !gone.contains(e.key.as_str()));
     }
     pub fn record(&mut self, mut entry: Watched) {
         if let Some(old) = self.get(&entry.key) {
