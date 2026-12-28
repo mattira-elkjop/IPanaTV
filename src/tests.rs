@@ -763,3 +763,45 @@ fn at_the_end_of_an_episode() {
     x.channel("a");
     assert_eq!(x.last_channel(), Some("b"));
 }
+
+#[test]
+fn series_with_new_episodes() {
+    use crate::store::Known;
+    // The last one is a second copy of episode 1.
+    let list = |episodes: &[usize]| {
+        let titles: Vec<_> = episodes.iter().map(|e| (format!("Show S01E0{e}"), format!("series/u/p/{e}.mkv"))).chain([("Show S01E01 4K".into(), "series/u/p/90.mkv".into())]).collect();
+        playlist_of(&titles.iter().map(|(t, u)| ("G", t.as_str(), u.as_str())).collect::<Vec<_>>())
+    };
+    let ids = |l: &data::Playlist| l.shows[0].episodes.iter().map(|e| shows::id(e, l.item(e.item as usize).title)).collect::<Vec<_>>();
+    let text = |l: &data::Playlist, k: &Known, seen: &[&str], begun: &[&str]| {
+        let is = |n: usize, of: &[&str]| of.iter().any(|s| l.item(n).url.ends_with(&format!("/{s}.mkv")));
+        let p = shows::progress(&l.shows[0], |n| if is(n, seen) { Some(true) } else { is(n, begun).then_some(false) }, |e| k.new.contains(&shows::id(e, l.item(e.item as usize).title)));
+        (p.text().unwrap_or_default(), p.caught_up())
+    };
+    let (old, new) = (list(&[1, 2, 3]), list(&[1, 2, 3, 4, 5]));
+    let mut k = Known { episodes: ids(&old).into_iter().collect(), ..Default::default() };
+    assert!(!k.meet(ids(&old).into_iter()) && k.unseen.is_empty());
+    assert_eq!((text(&old, &k, &[], &["1"]).0, text(&old, &k, &["2"], &[]).0), ("".into(), "1 of 3 watched".into()));
+    // One copy of an episode is enough.
+    assert_eq!((text(&old, &k, &["1", "2", "3"], &[]).0, text(&old, &k, &["90", "2", "3"], &[]).0), ("Watched".into(), "Watched".into()));
+
+    // Two more arrive. The user may have seen all of the earlier ones, or not.
+    assert!(k.meet(ids(&new).into_iter()) && k.unseen.len() == 2 && k.new.len() == 2);
+    assert_eq!(text(&new, &k, &["1", "2", "3"], &[]), ("2 new episodes".into(), true));
+    assert_eq!(text(&new, &k, &["1", "2", "3", "4"], &[]), ("1 new episode".into(), true));
+    assert_eq!(text(&new, &k, &["1", "2", "3"], &["4", "5"]), ("3 of 5 watched".into(), false));
+    assert_eq!(text(&new, &k, &["1"], &[]), ("2 new, 1 of 5 watched".into(), false));
+    assert_eq!(text(&new, &k, &["1", "2", "3", "4", "5"], &[]).0, "Watched");
+    // An episode that is gone for a while is not new when it comes back.
+    k.unseen.clear();
+    assert!(!k.meet(ids(&list(&[1])).into_iter()) && !k.meet(ids(&new).into_iter()) && k.unseen.is_empty() && k.new.len() == 2);
+
+    // Watching an old episode again does not make it a new one.
+    let mut h = History::default();
+    h.record(film("e", 7_100_000));
+    h.record(film("e", 600_000));
+    assert!(h.get("e").unwrap().ever_seen() && !h.get("e").unwrap().seen());
+    // Favourites saved by an earlier version still open.
+    let picks: Picks = serde_json::from_str(r#"{"favourites":[],"order":["A"],"hidden":[]}"#).unwrap();
+    assert!(picks.order.len() == 1 && picks.series.is_empty());
+}

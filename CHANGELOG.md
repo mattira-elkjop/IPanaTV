@@ -1,5 +1,11 @@
 # Changes
 
+## 1.4.1
+
+- **Update and restart**: one button downloads the new version, installs it and opens the app again. It is in Settings too, and so is **Restart now** for an update that is already downloaded. While it downloads you can still change your mind
+- **Series tell how far you are**: "3 of 16 watched", or "Watched" by itself once you have finished every episode
+- **New episodes of your series**: when a refresh brings new episodes of a series you have started, a small mark appears on **Watch history**. A full mark means that you had watched every episode and the series goes on, a hollow one that you were still in the middle of it. The watch history names those series at the top, and the new episodes say **New** in the list. The mark stays until each new episode has been on screen in the list of its series, so that nobody misses it when several people share the app. This is worked out on your computer, and nothing is sent
+
 ## 1.4.0
 
 - **Mark as watched or not**, with a right click: an episode or film, everything before it, a season or a whole series. Marked titles don't fill the watch history

@@ -35,6 +35,50 @@ impl Show {
     }
 }
 
+/// What an episode is remembered by. A provider may give it another link, and add copies of it.
+pub fn id(e: &Episode, title: &str) -> String {
+    if e.number > 0 { format!("{}x{}", e.season, e.number) } else { title.to_string() }
+}
+
+/// How far a series has been watched. Copies of an episode count as one.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Progress {
+    pub all: usize,
+    pub done: usize,
+    /// Came with a refresh after the series had been started, and not opened yet.
+    pub new: usize,
+}
+
+impl Progress {
+    /// Everything but the new episodes has been watched.
+    pub fn caught_up(self) -> bool {
+        self.new > 0 && self.done > 0 && self.done + self.new == self.all
+    }
+    pub fn text(self) -> Option<String> {
+        match self {
+            Progress { new: 1, .. } if self.caught_up() => Some("1 new episode".into()),
+            Progress { new, .. } if self.caught_up() => Some(format!("{new} new episodes")),
+            Progress { all, done, new } if new > 0 => Some(format!("{new} new, {done} of {all} watched")),
+            Progress { done: 0, .. } => None,
+            Progress { all, done, .. } if all == done => Some("Watched".into()),
+            Progress { all, done, .. } => Some(format!("{done} of {all} watched")),
+        }
+    }
+}
+
+/// `seen` tells of an item that has been opened whether it was watched to its end.
+pub fn progress(show: &Show, seen: impl Fn(usize) -> Option<bool>, new: impl Fn(&Episode) -> bool) -> Progress {
+    let mut p = Progress::default();
+    // An episode without a number is one of its own.
+    for copies in show.episodes.chunk_by(|a, b| a.number > 0 && (a.season, a.number) == (b.season, b.number)) {
+        let best = copies.iter().filter_map(|e| seen(e.item as usize)).max();
+        p.all += 1;
+        p.done += (best == Some(true)) as usize;
+        p.new += (best.is_none() && new(&copies[0])) as usize;
+    }
+    p
+}
+
 /// Where to go on in a series. `last` is the episode watched last, `seen` tells what is finished.
 pub fn go_on(show: &Show, last: Option<usize>, seen: impl Fn(usize) -> bool) -> Option<usize> {
     let first = show.episodes.first()?.item as usize;

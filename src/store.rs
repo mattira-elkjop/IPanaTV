@@ -233,6 +233,10 @@ impl Watched {
     pub fn seen(&self) -> bool {
         !self.live && (self.finished() || self.done && self.resume().is_none())
     }
+    /// Watched to the end at some time, also if it is being watched again now.
+    pub fn ever_seen(&self) -> bool {
+        !self.live && (self.done || self.finished())
+    }
     /// Only marked as watched. It was never played, so it is no part of the watch history.
     pub fn marked(&self) -> bool {
         !self.live && self.done && self.position == 0 && self.length == 0
@@ -324,6 +328,32 @@ pub struct Picks {
     /// Names of the categories that come first, in this order. The others follow as in the playlist.
     pub order: Vec<String>,
     pub hidden: BTreeSet<String>,
+    /// By the key of a series that has been started: what is known of its episodes.
+    pub series: std::collections::BTreeMap<String, Known>,
+}
+
+/// The episodes of a series, to tell when it goes on.
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Known {
+    /// Every episode that was ever in the playlist. One that is gone for a while is not new again.
+    pub episodes: BTreeSet<String>,
+    /// Those that came with a refresh.
+    pub new: BTreeSet<String>,
+    /// Those of them that have not been on screen in the list of episodes.
+    pub unseen: BTreeSet<String>,
+}
+
+impl Known {
+    /// Takes in the episodes of a newer playlist. Returns whether there was a new one.
+    pub fn meet(&mut self, now: impl Iterator<Item = String>) -> bool {
+        let new: Vec<String> = now.filter(|id| !self.episodes.contains(id)).collect();
+        self.episodes.extend(new.iter().cloned());
+        let any = !new.is_empty();
+        self.unseen.extend(new.iter().cloned());
+        self.new.extend(new);
+        any
+    }
 }
 
 impl Picks {

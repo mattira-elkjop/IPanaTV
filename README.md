@@ -8,6 +8,7 @@ A light IPTV player for Windows 10 and 11 (64-bit). The VLC engine is included, 
 - Live TV, movies and series kept apart, with logos and covers, categories and fast search
 - Series open into seasons and episodes, and go on with the next one, also by themselves if you want
 - Mark episodes, seasons or whole series as watched
+- A quiet mark when a series you have watched goes on with new episodes
 - Sleep timer
 - Sorting by name, what was added last, year and what you watched last
 - The video plays beside the lists, or in full screen
