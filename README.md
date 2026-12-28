@@ -13,6 +13,7 @@ A light IPTV player for Windows 10 and 11 (64-bit). The VLC engine is included, 
 - Name a series yourself, or join two that are one, with a right click
 - Mark episodes, seasons or whole series as watched
 - A quiet mark when a series you have watched goes on with new episodes
+- A button that skips the intro of a series, learned from its sound while you watch
 - Sleep timer
 - Sorting by name, what was added last, year and what you watched last
 - The video plays beside the lists, or in full screen with the list over it
@@ -47,6 +48,7 @@ You can check that the file is the one published here: its SHA-256 checksum is s
 | Ctrl+K | Search |
 | Space | Pause |
 | S | Add to or remove from favourites |
+| I | Skip the intro, while the button for it is there |
 | ← → elsewhere | Back 10 s, forward 30 s |
 | F or double-click | Full screen |
 | ↑ ↓ in full screen | Volume |

@@ -10,6 +10,7 @@ mod guide;
 mod icons;
 mod images;
 mod info;
+mod intro;
 mod look;
 mod media;
 mod net;
@@ -21,6 +22,7 @@ mod secret;
 mod series;
 mod settings;
 mod shows;
+mod skip;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -216,6 +218,7 @@ struct App {
     /// What the provider's lists tell about series without a name, and a search for that.
     names: series::Names,
     naming: series::Naming,
+    skip: skip::Skip,
     download: Option<net::Download>,
     /// Play the download as soon as it can be watched without stops.
     play_when_ready: bool,
@@ -228,6 +231,7 @@ struct App {
     overlay: Option<overlay::Overlay>,
     /// The same for the list over the picture.
     list_overlay: Option<overlay::Overlay>,
+    skip_overlay: Option<overlay::Overlay>,
     lifted: i32,
     /// What is drawn over the picture that has to show through it, if copying does not work.
     holes: Vec<egui::Rect>,
@@ -343,6 +347,7 @@ impl App {
             dialog: None,
             names: Default::default(),
             naming: Default::default(),
+            skip: Default::default(),
             download: None,
             play_when_ready: false,
             updates: Default::default(),
@@ -351,6 +356,7 @@ impl App {
             video: 0,
             overlay: None,
             list_overlay: None,
+            skip_overlay: None,
             lifted: 0,
             holes: vec![],
             copied: false,
@@ -390,6 +396,7 @@ impl App {
             self.settings.active = account.id.clone();
             self.settings.save();
         }
+        self.listened();
         self.account = account.clone();
         self.names = series::Names::load(&account);
         self.naming.stop();
@@ -635,6 +642,7 @@ impl App {
         if !self.history.save_after_delete() {
             self.status = NOT_SAVED.into();
         }
+        self.forget_heard();
     }
 
     pub(crate) fn save_picks(&mut self) {
@@ -1264,6 +1272,7 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.remember(true);
+        self.listened();
         self.settings.save();
         self.updates.install(self.updates.now);
         // Everything is saved. Leave at once rather than wait for a slow stream to close.

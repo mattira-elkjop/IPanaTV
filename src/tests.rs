@@ -1,5 +1,5 @@
 use crate::accounts::{Account, Kind};
-use crate::{data::{self, Section}, guide, media::{self, Length}, order, overlay, net, shows, store::{self, History, Picks, Watched}, update, vlc::Meter};
+use crate::{data::{self, Section}, guide, intro, media::{self, Length}, order, overlay, net, shows, skip, store::{self, History, Picks, Watched}, update, vlc::{self, Meter}};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
@@ -208,6 +208,8 @@ fn storage_is_encrypted() {
     let dir = std::env::temp_dir().join(format!("iptv-store-{}", std::process::id()));
     // Only this test uses the data folder.
     unsafe { std::env::set_var("IPANATV_DATA", &dir) };
+    // A test that was stopped may have left it, because process numbers come back.
+    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let (url, _) = server(LIST.replace("pass", "SECRETPW").into_bytes(), 0, true);
     assert_eq!(net::fetch_playlist(&m3u(&url)).unwrap().len(), 3);
@@ -234,6 +236,7 @@ fn storage_is_encrypted() {
     tv_guide(&dir);
     saved_guides();
     descriptions_from_the_provider();
+    names_from_the_provider();
     // Tampering is noticed.
     let file = m3u("").playlist_file();
     let mut b = std::fs::read(&file).unwrap();
@@ -389,8 +392,9 @@ fn waits_that_count() {
 #[test]
 fn larger_buffers() {
     let s = |live_buffer, film_buffer| store::Settings { live_buffer, film_buffer, ..Default::default() };
-    assert_eq!((s(10, 10).larger_buffer(true), s(10, 30).larger_buffer(false)), (Some(20), Some(60)));
-    assert_eq!((s(30, 60).larger_buffer(true), s(30, 60).larger_buffer(false)), (None, None));
+    assert_eq!((s(10.0, 10.0).larger_buffer(true), s(10.0, 30.0).larger_buffer(false)), (Some(20.0), Some(60.0)));
+    assert_eq!((s(0.5, 10.0).larger_buffer(true), s(1.0, 10.0).larger_buffer(true)), (Some(1.0), Some(2.0)));
+    assert_eq!((s(30.0, 60.0).larger_buffer(true), s(30.0, 60.0).larger_buffer(false)), (None, None));
 }
 
 #[test]
@@ -534,17 +538,33 @@ fn history_survives(dir: &std::path::Path) {
     // The app is killed again and again while it saves.
     let mut best = 0;
     for n in 0..12 {
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap()).args(["--ignored", "--exact", "tests::saves_until_killed"]).env("IPANATV_DATA", dir).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap()).args(["--ignored", "--exact", "tests::saves_until_killed"]).env("IPANATV_DATA", dir).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let mut child = Killed(child);
         let from = std::time::Instant::now();
         while History::load().entries.first().map_or(0, |e| e.position) <= best && from.elapsed().as_secs() < 20 {
             std::thread::sleep(std::time::Duration::from_millis(20 + n * 7));
         }
-        child.kill().unwrap();
-        child.wait().unwrap();
+        // Reading while it saves never finds nothing, nor calls a good file damaged.
+        let _ = std::fs::remove_file(at("damaged"));
+        for _ in 0..40 {
+            assert_eq!(History::load().entries.len(), 300, "round {n}");
+        }
+        assert!(!at("damaged").exists(), "round {n}");
+        child.0.kill().unwrap();
+        child.0.wait().unwrap();
         let h = History::load();
         assert_eq!(h.entries.len(), 300, "round {n}");
         assert!(h.entries[0].position > best, "round {n}");
         best = h.entries[0].position;
+    }
+}
+
+/// Does not outlive a test that fails.
+struct Killed(std::process::Child);
+
+impl Drop for Killed {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
     }
 }
 
@@ -1041,7 +1061,7 @@ fn names_and_joins_by_the_user() {
     assert_eq!(sorted(&l), [is("Helikopterrånet", &[0]), is("(no series name) x", &[1])]);
 }
 
-#[test]
+/// Part of the storage test, because only that one uses the data folder and its key.
 fn names_from_the_provider() {
     use crate::series::{Names, search};
     use std::sync::atomic::AtomicBool;
@@ -1170,7 +1190,7 @@ fn settings_of_earlier_versions() {
     // From 1.4.2, with a field that is gone. What is new gets its usual value.
     let old = r#"{"accounts":[{"id":"a","name":"Home","kind":"m3u","link":"http://example.com/list.m3u"}],"active":"a","volume":70,"covers":true,"side":0.5,"live_buffer":20,"sort":"name"}"#;
     let s: crate::store::Settings = serde_json::from_str(old).unwrap();
-    assert_eq!((s.accounts.len(), s.active.as_str(), s.volume, s.live_buffer, s.side), (1, "a", 70, 20, 0.5));
+    assert_eq!((s.accounts.len(), s.active.as_str(), s.volume, s.live_buffer, s.side), (1, "a", 70, 20.0, 0.5));
     assert_eq!((s.background, s.accent), (crate::look::THEMES[0].1, crate::look::THEMES[0].2));
     assert!(!s.compact && !s.film_list && !s.guide_view && s.descriptions && !s.find_covers);
     // And there and back.
@@ -1186,4 +1206,102 @@ fn titles_without_their_year() {
     assert_eq!([short("Film (2019)"), short("2024"), short("(2024)"), short("Film (2024) 4K")], ["Film (2019)", "2024", "(2024)", "Film (2024) 4K"]);
     assert_eq!([crate::look::count(7), crate::look::count(999), crate::look::count(1000), crate::look::count(1_234_567)], ["7", "999", "1,000", "1,234,567"]);
     assert_eq!([crate::browse::left(60_001), crate::browse::left(3_600_000), crate::browse::length(59), crate::browse::length(7080)], ["2 min left", "1 h 0 min left", "1 min", "1 h 58 min"]);
+}
+
+/// Made-up sound: a level for every bit of 1024 samples at 48,000 per second.
+fn loudness(seed: u64, seconds: f64) -> Vec<f32> {
+    let mut x = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    let mut level = 0.2f32;
+    (0..(seconds * 1000.0 / BIT) as usize)
+        .map(|n| {
+            if n % 9 == 0 {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                level = 0.02 + (x % 1000) as f32 / 1100.0;
+            }
+            level
+        })
+        .collect()
+}
+const BIT: f64 = 1024.0 / 48.0;
+
+fn record(parts: &[&[f32]], loud: f32) -> intro::Recorder {
+    let mut r = intro::Recorder::default();
+    parts.iter().flat_map(|p| p.iter()).enumerate().for_each(|(n, v)| r.add((n as f64 * BIT) as i64, v * loud));
+    r
+}
+
+#[test]
+fn intros_by_their_sound() {
+    let song = loudness(1, 40.0);
+    let first = record(&[&loudness(2, 30.0), &song, &loudness(3, 200.0)], 1.0).levels();
+    let second = record(&[&loudness(4, 95.0), &song, &loudness(5, 150.0)], 0.6).levels();
+    let s = intro::shared(&first, &second).unwrap();
+    let near = |steps: usize, seconds: f64| (steps as f64 * 0.05 - seconds).abs() < 0.6;
+    assert!(near(s.a, 30.0) && near(s.b, 95.0) && near(s.length, 40.0), "{s:?}");
+    // Nothing in common, or the same episode twice.
+    let other = record(&[&loudness(6, 250.0)], 1.0).levels();
+    assert_eq!(intro::shared(&first, &other), None);
+    let mut series = intro::Series::default();
+    series.add("1", first.clone());
+    assert!(!series.learn());
+    series.add("1 in 4K", first.clone());
+    assert!(!series.learn());
+    series.add("2", other);
+    assert!(!series.learn());
+    series.add("3", second);
+    assert!(series.learn());
+    assert!(series.heard.is_empty() && series.intros.len() == 1);
+    // It is kept as text, and comes back the same.
+    let again: intro::Series = serde_json::from_str(&serde_json::to_string(&series).unwrap()).unwrap();
+    assert!(again == series);
+    // While the next one plays.
+    let sample = again.intros[0].sample();
+    let third = record(&[&loudness(7, 60.0), &song, &loudness(8, 60.0)], 0.8);
+    let end = |at: i64| sample.left(&third, at).map(|left| at + left);
+    assert!(end(75_000).is_some_and(|e| (e - 100_000).abs() < 600), "{:?}", end(75_000));
+    assert!(end(95_000).is_some_and(|e| (e - 100_000).abs() < 600));
+    assert_eq!((end(5_000), end(40_000), end(62_000), end(130_000)), (None, None, None, None));
+    // A jump over a part of it leaves a gap, which is no sound.
+    let mut gap = intro::Recorder::default();
+    gap.add(1_000, 0.5);
+    gap.add(700_000, 0.5);
+    assert_eq!((gap.heard(), sample.left(&gap, 700_000), sample.left(&gap, i64::MAX)), (0, None, None));
+    gap.add(i64::MAX, 0.5);
+    gap.add(-5, 0.5);
+    assert_eq!(intro::Recorder::again(&gap.levels()).levels(), gap.levels());
+}
+
+#[test]
+fn places_of_levels() {
+    // Two seconds at once, then one every second, as VLC does it. The clock goes in steps.
+    let mut places = vlc::Places::default();
+    let play = |places: &mut vlc::Places, from: i64, seconds: i64| {
+        let mut told = places.add(vec![0.5; 94], 0, 48_000);
+        let mut given = 94;
+        for s in 1..seconds {
+            let want = (((s + 2) * 1000) as f64 / BIT) as usize;
+            told.extend(places.add(vec![0.5; want - given], from + s * 1000 - s * 37 % 250, 48_000));
+            given = want;
+        }
+        told
+    };
+    places.open(0);
+    let told = play(&mut places, 0, 60);
+    let wrong = |told: &[(i64, f32)], from: f64| told.iter().enumerate().map(|(n, t)| (t.0 as f64 - from - n as f64 * BIT).abs()).fold(0.0, f64::max);
+    assert!(told.len() > 2_500 && wrong(&told, 0.0) < 300.0, "{} {}", told.len(), wrong(&told, 0.0));
+    // After a jump, and in another film that goes on in the middle.
+    places.jump();
+    assert!(wrong(&play(&mut places, 500_000, 30), 500_000.0) < 500.0);
+    places.open(90_000);
+    assert!(wrong(&play(&mut places, 90_000, 30), 90_000.0) < 500.0);
+}
+
+#[test]
+fn chapters_that_are_intros() {
+    let is = |name| skip::is_intro(name, 60_000, 95_000);
+    assert!(["Intro", "OP", "Opening", "opening credits", "Main Titles", "Title Sequence", "Opening 1"].into_iter().all(is));
+    assert!(!["Chapter 1", "Introduction", "Opening scene", "Prologue", "", "Operation", "Part 2", "End titles"].into_iter().any(is));
+    assert!(!skip::is_intro("Intro", 0, 2_000) && !skip::is_intro("Opening", 0, 900_000));
 }

@@ -60,36 +60,38 @@ fn load<T: DeserializeOwned + Default>(name: &str) -> T {
         return T::default();
     }
     let path = file(&format!("{name}.dat"));
-    let read = |copy: &str| {
-        let sealed = read(&path.with_extension(copy)).ok()?;
-        // Encrypted data that was changed in any way does not open, so what opens is whole.
-        serde_json::from_slice(&secret::open(&folder(), &sealed)?).ok()
-    };
-    for copy in COPIES {
-        if let Some(value) = read(copy) {
-            // Look again before calling it damaged: it may just have been replaced by a newer one.
-            for _ in 0..3 {
-                if copy == "dat" || !path.exists() {
-                    break;
-                }
-                if let Some(value) = read("dat") {
-                    return value;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            if copy != "dat" && path.exists() {
-                let _ = std::fs::rename(&path, path.with_extension("damaged"));
-            }
-            if copy != "opened" {
-                let _ = std::fs::copy(path.with_extension(copy), path.with_extension("opened"));
-            }
-            return value;
+    // Encrypted data that was changed in any way does not open, so what opens is whole.
+    let whole = |sealed: Vec<u8>| serde_json::from_slice(&secret::open(&folder(), &sealed)?).ok();
+    let read = |copy: &str| whole(read(&path.with_extension(copy)).ok()?);
+    // Look again before settling for an older copy, or for none: the files may just have changed
+    // their places while one after the other was looked at.
+    let mut found: Option<(&str, T)> = None;
+    for n in 0..4 {
+        if n > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        found = COPIES.into_iter().find_map(|copy| Some((copy, read(copy)?)));
+        if found.as_ref().is_some_and(|f| f.0 == "dat") || !COPIES.iter().any(|copy| path.with_extension(copy).exists()) {
+            break;
         }
     }
-    if path.exists() {
-        // Keep an unreadable file for rescue instead of overwriting it.
-        let _ = std::fs::rename(&path, path.with_extension("damaged"));
-        return T::default();
+    if found.as_ref().is_none_or(|f| f.0 != "dat") {
+        // Only a file that can be read and is not whole is damaged. It is kept for rescue.
+        if let Ok(sealed) = self::read(&path) {
+            if let Some(value) = whole(sealed) {
+                return value;
+            }
+            let _ = std::fs::rename(&path, path.with_extension("damaged"));
+            if found.is_none() {
+                return T::default();
+            }
+        }
+    }
+    if let Some((copy, value)) = found {
+        if copy != "opened" {
+            let _ = std::fs::copy(path.with_extension(copy), path.with_extension("opened"));
+        }
+        return value;
     }
     // A plain file placed here by hand is taken over: encrypted, and the readable copy removed.
     let plain = file(&format!("{name}.json"));
@@ -145,12 +147,14 @@ pub struct Settings {
     /// Share of the window's width used by the video and the TV guide.
     pub side: f32,
     /// Seconds of video fetched ahead. More rides out a slow moment, less starts sooner.
-    pub live_buffer: u32,
-    pub film_buffer: u32,
+    pub live_buffer: f32,
+    pub film_buffer: f32,
     /// How old the playlist and the TV guide may get. 0 means a refresh at every start.
     pub refresh_hours: u32,
     /// Start the next episode when one ends.
     pub next_episode: bool,
+    /// Offer to skip the intro.
+    pub skip_intro: bool,
     /// Name of the last chosen audio track, like `subtitle`.
     pub audio: Option<String>,
     pub sort: Sort,
@@ -168,7 +172,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { accounts: vec![], active: String::new(), volume: 100, background: THEMES[0].1, accent: THEMES[0].2, compact: false, film_list: false, guide_view: false, subtitle: None, images: true, section: Section::Live, side: 0.42, live_buffer: 10, film_buffer: 10, refresh_hours: 12, next_episode: false, audio: None, sort: Sort::Playlist, descending: false, find_covers: false, descriptions: true, tmdb_key: String::new(), update_check: true, update_auto: false }
+        Self { accounts: vec![], active: String::new(), volume: 100, background: THEMES[0].1, accent: THEMES[0].2, compact: false, film_list: false, guide_view: false, subtitle: None, images: true, section: Section::Live, side: 0.42, live_buffer: 10.0, film_buffer: 10.0, refresh_hours: 12, next_episode: false, skip_intro: true, audio: None, sort: Sort::Playlist, descending: false, find_covers: false, descriptions: true, tmdb_key: String::new(), update_check: true, update_auto: false }
     }
 }
 
@@ -195,14 +199,14 @@ pub fn refresh_due(hours: u32, age: Option<std::time::Duration>, starting: bool)
     }
 }
 
-pub const LIVE_BUFFERS: [u32; 5] = [2, 5, 10, 20, 30];
-pub const FILM_BUFFERS: [u32; 5] = [5, 10, 20, 30, 60];
+pub const LIVE_BUFFERS: &[f32] = &[0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 30.0];
+pub const FILM_BUFFERS: &[f32] = &[5.0, 10.0, 20.0, 30.0, 60.0];
 
 impl Settings {
     /// The next larger buffer, unless it is the largest already.
-    pub fn larger_buffer(&self, live: bool) -> Option<u32> {
+    pub fn larger_buffer(&self, live: bool) -> Option<f32> {
         let (now, all) = if live { (self.live_buffer, LIVE_BUFFERS) } else { (self.film_buffer, FILM_BUFFERS) };
-        all.into_iter().find(|s| *s > now)
+        all.iter().copied().find(|s| *s > now)
     }
     pub fn load() -> Self {
         let s: Self = load("settings");

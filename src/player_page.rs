@@ -25,6 +25,8 @@ pub enum Start {
     At(i64),
 }
 
+const SKIP: &str = "Skip intro (I)";
+
 /// The width of the list over the picture.
 const LIST: f32 = 440.0;
 
@@ -78,7 +80,7 @@ pub struct Playing {
     pub(crate) position: i64,
     pub(crate) length: i64,
     /// Shown position while the slider is dragged, or until a jump has taken effect.
-    target: Option<(i64, Instant)>,
+    pub(crate) target: Option<(i64, Instant)>,
     saved: Instant,
     retries: u32,
     retry_at: Option<Instant>,
@@ -108,6 +110,7 @@ impl App {
             return;
         }
         self.remember(true);
+        self.listened();
         if live {
             self.extras.channel(&key);
         }
@@ -154,6 +157,10 @@ impl App {
             self.player = Some(Player::new(self.video, move || ctx.request_repaint()));
         }
         self.send(Command::Volume(self.settings.volume));
+        let key = self.playing.as_ref().filter(|p| !p.live).map(|p| p.key.clone());
+        if let Some(key) = key {
+            self.listen_to(&key);
+        }
         self.open();
     }
 
@@ -177,7 +184,8 @@ impl App {
         p.flow.interrupted(Instant::now());
         let id = p.id;
         let buffer = if p.live { self.settings.live_buffer } else { self.settings.film_buffer };
-        self.send(Command::Play { id, source, start, buffer });
+        let listen = !p.live && self.settings.skip_intro;
+        self.send(Command::Play { id, source, start, buffer, listen });
     }
 
     /// Stores the current position in the history.
@@ -221,6 +229,7 @@ impl App {
 
     pub(crate) fn close_player(&mut self) {
         self.remember(true);
+        self.listened();
         self.controls_gone();
         self.cut_video(vec![]);
         self.send(Command::Stop);
@@ -233,7 +242,7 @@ impl App {
         self.keep_selection(|_| ());
     }
 
-    fn seek(&mut self, ms: i64) {
+    pub(crate) fn seek(&mut self, ms: i64) {
         // Not past what has been downloaded.
         let there = self.growing().filter(|g| g.total > 0).map_or(1.0, |g| g.bytes as f64 / g.total as f64);
         let Some(p) = &mut self.playing else { return };
@@ -392,6 +401,7 @@ impl App {
         let s = self.player.as_ref().map(Player::status).unwrap_or_default();
         self.follow(&s);
         self.after_the_end(&s);
+        self.look_for_intro(&s);
         self.ctx.request_repaint_after(Duration::from_millis(500));
         match &self.playing {
             Some(p) if p.id == s.id => s,
@@ -416,8 +426,12 @@ impl App {
             self.controls_on_top(&ctx, s);
         } else {
             ctx.set_cursor_icon(egui::CursorIcon::None);
-            self.controls_gone();
-            self.cut_video(vec![]);
+            self.lift_subtitles(0);
+            let button = if self.skip_is_new() { self.skip_button(&ctx) } else { None };
+            self.on_top(&ctx, [None, None, button]);
+            if self.holes.is_empty() {
+                self.cut_video(vec![]);
+            }
         }
         self.player_keys(&ctx, s, true);
         if self.fullscreen() {
@@ -462,21 +476,26 @@ impl App {
             self.controls_gone();
             return;
         }
-        let window = self.window;
+        let skip = self.skip_button(ctx);
         self.lift_subtitles((bottom.height() * ctx.pixels_per_point()).round() as i32);
-        let above = self.overlay.get_or_insert_with(|| overlay::Overlay::new(window, overlay::SOLID)).clone();
-        let beside = self.list_overlay.get_or_insert_with(|| overlay::Overlay::new(window, overlay::SOLID_LIST)).clone();
-        self.copied = above.works() && beside.works();
-        if list.is_none() {
-            beside.hide();
+        self.on_top(ctx, [Some(bottom), list, skip]);
+    }
+
+    /// Puts what the app has drawn at these places over the picture: the controls, the list and the
+    /// button for the intro.
+    fn on_top(&mut self, ctx: &egui::Context, rects: [Option<egui::Rect>; 3]) {
+        let window = self.window;
+        let overlays = [(&mut self.overlay, overlay::SOLID), (&mut self.list_overlay, overlay::SOLID_LIST), (&mut self.skip_overlay, overlay::SOLID)]
+            .map(|(o, solid)| o.get_or_insert_with(|| overlay::Overlay::new(window, solid)).clone());
+        self.copied = overlays.iter().all(|o| o.works());
+        for (overlay, _) in overlays.iter().zip(rects).filter(|(_, rect)| !self.copied || rect.is_none()) {
+            overlay.hide();
         }
+        self.holes = if self.copied { vec![] } else { rects.into_iter().flatten().collect() };
         if !self.copied {
-            above.hide();
-            beside.hide();
-            self.holes = [Some(bottom), list].into_iter().flatten().collect();
             return;
         }
-        for (overlay, rect) in [(above, Some(bottom)), (beside, list)] {
+        for (overlay, rect) in overlays.into_iter().zip(rects) {
             let Some(rect) = rect else { continue };
             if overlay.want() {
                 ctx.request_repaint();
@@ -490,6 +509,24 @@ impl App {
             let last = egui::LayerId::new(egui::Order::Debug, egui::Id::unique("copy"));
             ctx.layer_painter(last).add(egui::PaintCallback { rect, callback: std::sync::Arc::new(copy) });
         }
+    }
+
+    /// Skips the intro, at the right above the place of the controls, so that it stays where it is
+    /// when they come.
+    fn skip_button(&mut self, ctx: &egui::Context) -> Option<egui::Rect> {
+        if !self.can_skip() {
+            return None;
+        }
+        let over = self.over;
+        let button = egui::Area::new(egui::Id::unique("skip")).anchor(egui::Align2::RIGHT_BOTTOM, [-28.0, -132.0]).fade_in(false).show(ctx, |ui| {
+            *ui.visuals_mut() = over.visuals();
+            egui::Frame::NONE.fill(over.bg).inner_margin(Margin::same(10)).show(ui, |ui| look::button(ui, &over, Some(Icon::Forward), SKIP, true).clicked()).inner
+        });
+        if button.inner {
+            self.skip_intro();
+            return None;
+        }
+        Some(button.response.rect)
     }
 
     /// The channels, or the episodes, at the left of the picture.
@@ -565,7 +602,7 @@ impl App {
 
     /// Full screen without controls, or no full screen.
     fn controls_gone(&mut self) {
-        for o in [&self.overlay, &self.list_overlay].into_iter().flatten() {
+        for o in [&self.overlay, &self.list_overlay, &self.skip_overlay].into_iter().flatten() {
             o.hide();
         }
         self.holes.clear();
@@ -676,6 +713,9 @@ impl App {
                 self.seek(at + 30_000);
             }
         }
+        if press(Key::I) {
+            self.skip_intro();
+        }
         if self.playing.as_ref().is_some_and(|p| p.live) {
             if press(Key::PageUp) {
                 self.step(false);
@@ -749,6 +789,7 @@ impl App {
     fn controls(&mut self, ui: &mut Ui, s: &Status) {
         let sleep = self.sleep_notice();
         let has_list = self.has_list();
+        let can_skip = self.can_skip();
         let Some(p) = &mut self.playing else { return };
         let look = if p.fullscreen { self.over } else { self.look };
         let time = now();
@@ -835,7 +876,7 @@ impl App {
                 }
                 if let Some(seconds) = self.settings.larger_buffer(live) {
                     let tip = if short { "Helps only if the slow moment passes. The picture starts again" } else { "The picture starts again, and stops less often" };
-                    if look::small_button(ui, &look, &format!("Fetch {seconds} seconds ahead")).on_hover_text(tip).clicked() {
+                    if look::small_button(ui, &look, &format!("Fetch {seconds} s ahead")).on_hover_text(tip).clicked() {
                         buffer = Some(seconds);
                     }
                 }
@@ -930,6 +971,10 @@ impl App {
         }
         if let Some(ms) = jump {
             self.seek(ms);
+        }
+        // Below the others, so that they stay where they are when it comes.
+        if !fullscreen && can_skip && look::button(ui, &look, Some(Icon::Forward), SKIP, true).clicked() {
+            self.skip_intro();
         }
     }
 

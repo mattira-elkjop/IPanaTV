@@ -11,6 +11,7 @@ plugins/access/librtp_plugin.dll
 plugins/access/libtcp_plugin.dll
 plugins/access/libudp_plugin.dll
 plugins/audio_filter/libaudio_format_plugin.dll
+plugins/audio_filter/libaudiobargraph_a_plugin.dll
 plugins/audio_filter/libdolby_surround_decoder_plugin.dll
 plugins/audio_filter/libheadphone_channel_mixer_plugin.dll
 plugins/audio_filter/libmad_plugin.dll

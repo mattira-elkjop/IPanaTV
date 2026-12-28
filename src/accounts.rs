@@ -52,6 +52,10 @@ impl Account {
     pub fn names_file(&self) -> PathBuf {
         crate::store::file(&format!("names-{}.dat", self.id))
     }
+    /// How the intros of series sound.
+    pub fn intros_file(&self) -> PathBuf {
+        crate::store::file(&format!("intros-{}.dat", self.id))
+    }
     /// As versions before 1.5.0 kept it.
     pub fn old_guide_file(&self, n: usize) -> PathBuf {
         crate::store::file(&format!("guide-{}-{n}.xml.gz", self.id))
@@ -152,6 +156,7 @@ impl Account {
     pub fn delete_files(&self) {
         let _ = std::fs::remove_file(self.playlist_file());
         let _ = std::fs::remove_file(self.names_file());
+        let _ = std::fs::remove_file(self.intros_file());
         for n in 0.. {
             let gone = [self.guide_file(n), self.old_guide_file(n)].map(|f| std::fs::remove_file(f).is_ok());
             if gone == [false; 2] {

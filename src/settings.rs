@@ -200,16 +200,19 @@ impl App {
         for (name, value, choices) in [("Live channels", &mut settings.live_buffer, store::LIVE_BUFFERS), ("Films and episodes", &mut settings.film_buffer, store::FILM_BUFFERS)] {
             ui.horizontal_wrapped(|ui| {
                 look::label(ui, name, Some(150.0), 28.0);
-                for s in choices {
+                for &s in choices {
                     if look::chip(ui, &look, &format!("{s} s"), *value == s).clicked() {
                         *value = s;
                     }
                 }
             });
         }
-        note(ui, "Less starts sooner and changes channels faster. More rides out short slow moments, but not a provider that is always too slow. It applies from the next title you play.");
+        note(ui, "Less starts sooner and changes channels faster: 1 s suits a fast and steady connection, and 0.5 s may stop now and then. More rides out short slow moments, but not a provider that is always too slow. It applies from the next title you play.");
         title(ui, &look, "Series");
         ui.checkbox(&mut self.settings.next_episode, "Play the next episode by itself");
+        title(ui, &look, "Intros");
+        ui.checkbox(&mut self.settings.skip_intro, "Show a Skip intro button");
+        note(ui, "The app learns the intro of a series from its sound, while you watch two episodes in which it plays through. The button then comes from the third one on, and nothing is ever skipped by itself. What it keeps is only how loud the intro is, encrypted on this computer. Where a file marks its intro as a chapter, films too, the button is there at once.");
     }
 
     fn pictures(&mut self, ui: &mut Ui) {

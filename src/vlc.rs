@@ -1,6 +1,6 @@
 //! The built-in VLC engine (libVLC 3). It runs on its own thread, because stopping a stream can
 //! block until the window thread has responded. The window only sends commands and reads `Status`.
-use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::ffi::{CStr, CString, c_char, c_float, c_int, c_void};
 use std::path::Path;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -23,6 +23,24 @@ struct Stats {
     _read_rate: f32,
     demuxed: u32,
     _rest: [u32; 12],
+}
+
+/// libvlc_media_track_t. For sound, `more` points to the number of channels and the rate.
+#[repr(C)]
+struct Part {
+    _codec: [u32; 2],
+    id: c_int,
+    kind: c_int,
+    _level: [c_int; 2],
+    more: *const [u32; 2],
+}
+
+/// libvlc_chapter_description_t, in milliseconds
+#[repr(C)]
+struct Mark {
+    start: i64,
+    length: i64,
+    name: *const c_char,
 }
 
 macro_rules! api {
@@ -66,6 +84,10 @@ api! {
     video_set_spu(Ptr, c_int) -> c_int;
     video_get_spu_description(Ptr) -> *mut Track;
     video_set_spu_delay(Ptr, i64) -> c_int;
+    media_tracks_get(Ptr, *mut *mut *mut Part) -> u32;
+    media_tracks_release(*mut *mut Part, u32);
+    media_player_get_full_chapter_descriptions(Ptr, c_int, *mut *mut *mut Mark) -> c_int;
+    chapter_descriptions_release(*mut *mut Mark, u32);
     media_player_add_slave(Ptr, c_int, *const c_char, bool) -> c_int;
     track_description_list_release(*mut Track);
 }
@@ -85,6 +107,32 @@ struct Core {
     release: unsafe extern "C" fn(*mut List),
     kind: unsafe extern "C" fn(Ptr, *const c_char) -> c_int,
     set: unsafe extern "C" fn(Ptr, *const c_char, c_int, i64) -> c_int,
+    create: unsafe extern "C" fn(Ptr, *const c_char, c_int) -> c_int,
+    follow: unsafe extern "C" fn(Ptr, *const c_char, Changed, Ptr) -> c_int,
+}
+
+/// vlc_callback_t. The values are unions of eight bytes, which hold a pointer to the text here.
+type Changed = unsafe extern "C" fn(Ptr, *const c_char, *const c_char, *const c_char, Ptr) -> c_int;
+
+const TEXT: c_int = 0x40;
+const METER: &CStr = c"audiobargraph_a";
+const LEVELS: *const c_char = c"audiobargraph_v-i_values".as_ptr();
+
+/// What the level meter has told since it was last asked.
+static HEARD: Mutex<Vec<f32>> = Mutex::new(Vec::new());
+
+/// Called on VLC's sound thread for every bit of sound, with the peak of each channel: "0.1:0.2:".
+unsafe extern "C" fn heard(_: Ptr, _: *const c_char, _: *const c_char, now: *const c_char, _: Ptr) -> c_int {
+    if !now.is_null() {
+        let text = unsafe { CStr::from_ptr(now) }.to_bytes();
+        let peak = text.split(|b| *b == b':').filter_map(|v| std::str::from_utf8(v).ok()?.parse::<c_float>().ok()).fold(0.0, f32::max);
+        if let Ok(mut all) = HEARD.lock()
+            && all.len() < 10_000
+        {
+            all.push(peak);
+        }
+    }
+    0
 }
 
 impl Core {
@@ -101,7 +149,29 @@ impl Core {
                 release: std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "C" fn(*mut List)>(get(c"vlc_list_release")?),
                 kind: std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "C" fn(Ptr, *const c_char) -> c_int>(get(c"var_Type")?),
                 set: std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "C" fn(Ptr, *const c_char, c_int, i64) -> c_int>(get(c"var_SetChecked")?),
+                create: std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "C" fn(Ptr, *const c_char, c_int) -> c_int>(get(c"var_Create")?),
+                follow: std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "C" fn(Ptr, *const c_char, Changed, Ptr) -> c_int>(get(c"var_AddCallback")?),
             })
+        }
+    }
+    /// Switches the level meter on or off for what is opened next. It passes the sound on unchanged.
+    unsafe fn meter(&self, player: Ptr, on: bool) {
+        const NAME: *const c_char = c"audio-filter".as_ptr();
+        let value = if on { METER.as_ptr() } else { c"".as_ptr() } as i64;
+        unsafe {
+            (self.set)(player, NAME, TEXT, value);
+            // The sound output is there from the beginning, and has its own.
+            let list = (self.children)(player);
+            if list.is_null() {
+                return;
+            }
+            for i in 0..(*list).count.max(0) as usize {
+                let child = *(*list).items.add(i);
+                if (self.kind)(child, NAME) & 0xf0 == TEXT {
+                    (self.set)(child, NAME, TEXT, value);
+                }
+            }
+            (self.release)(list);
         }
     }
     /// Sets the distance on the picture outputs below this object. True if there was one.
@@ -133,7 +203,8 @@ pub enum Source {
 
 pub enum Command {
     /// `start` in milliseconds, `buffer` in seconds. `id` comes back in `Status`, to tell old and new streams apart.
-    Play { id: u64, source: Source, start: i64, buffer: u32 },
+    /// `listen` turns the level meter on.
+    Play { id: u64, source: Source, start: i64, buffer: f32, listen: bool },
     Pause(bool),
     Seek(i64),
     Volume(i32),
@@ -168,6 +239,8 @@ pub struct Status {
     pub audio_now: i32,
     pub subtitles: Vec<(i32, String)>,
     pub subtitle_now: i32,
+    /// Name, start and end of each chapter.
+    pub chapters: Vec<(String, i64, i64)>,
     /// Bytes per second that arrive now, and that the stream has used on average. Zero if not known.
     pub arriving: f64,
     pub needed: f64,
@@ -209,7 +282,79 @@ impl Meter {
     }
 }
 
+/// Works out which place in the film each level belongs to. They come in bursts and some time before
+/// they are heard, but each of them stands for a bit of sound of the same length.
+pub struct Places {
+    /// Levels since `reset`, and the first moment: the place that was heard then, and how many there were.
+    count: usize,
+    first: Option<(i64, usize)>,
+    /// Kept until the length of a bit is known.
+    waiting: Vec<f32>,
+    /// The length of a bit, and the place of the next one, in milliseconds.
+    length: Option<f64>,
+    next: Option<f64>,
+    /// How far the sound is ahead of what is heard.
+    ahead: f64,
+    from_start: bool,
+}
+
+impl Default for Places {
+    fn default() -> Self {
+        // VLC prepares two seconds of sound.
+        Self { count: 0, first: None, waiting: vec![], length: None, next: None, ahead: 2_000.0, from_start: false }
+    }
+}
+
+impl Places {
+    /// Another film. How far the sound is ahead stays the same.
+    pub fn open(&mut self, start: i64) {
+        *self = Self { ahead: self.ahead, from_start: start == 0, ..Default::default() };
+    }
+    /// After a jump.
+    pub fn jump(&mut self) {
+        (self.count, self.first, self.next, self.from_start) = (0, None, None, false);
+        self.waiting.clear();
+    }
+    /// `time` is the place that is heard now, 0 if it is not known yet. `rate` is the number of
+    /// samples per second, or 0.
+    pub fn add(&mut self, levels: Vec<f32>, time: i64, rate: u32) -> Vec<(i64, f32)> {
+        if levels.is_empty() {
+            return vec![];
+        }
+        self.count += levels.len();
+        self.waiting.extend(levels);
+        if time <= 0 {
+            return vec![];
+        }
+        let (since, before) = *self.first.get_or_insert((time, self.count));
+        if time - since >= 8_000 && self.count > before {
+            let length = bit((time - since) as f64 / (self.count - before) as f64, rate);
+            if self.length.is_none() && self.from_start {
+                let ahead = self.count as f64 * length - time as f64;
+                if (0.0..4_000.0).contains(&ahead) {
+                    self.ahead = ahead;
+                }
+            }
+            self.length = Some(length);
+        }
+        let Some(length) = self.length else { return vec![] };
+        let end = time as f64 + self.ahead;
+        let mut at = self.next.unwrap_or(end - self.waiting.len() as f64 * length);
+        let out = self.waiting.drain(..).map(|v| { at += length; ((at - length) as i64, v) }).collect();
+        // What is reported goes in steps, so small differences only count a little.
+        self.next = Some(if (end - at).abs() > 700.0 { end } else { at + (end - at) / 16.0 });
+        out
+    }
+}
+
+/// The length of a bit of sound in milliseconds, from a rough measure. Most formats have fixed ones.
+fn bit(about: f64, rate: u32) -> f64 {
+    let exact = [256, 480, 512, 576, 960, 1024, 1152, 1536, 1920, 2048, 4096].map(|n| n as f64 * 1000.0 / rate.max(1) as f64);
+    exact.into_iter().find(|e| (about / e - 1.0).abs() < 0.035).unwrap_or(about)
+}
+
 pub struct Player {
+    levels: Arc<Mutex<(u64, Vec<(i64, f32)>)>>,
     commands: mpsc::Sender<Command>,
     status: Arc<Mutex<Status>>,
 }
@@ -219,18 +364,25 @@ impl Player {
         let (commands, inbox) = mpsc::channel();
         let status = Arc::new(Mutex::new(Status::default()));
         let shared = status.clone();
+        let levels = Arc::new(Mutex::new((0, vec![])));
+        let told = levels.clone();
         std::thread::spawn(move || {
-            if let Err(e) = work(window, inbox, &shared, &wake) {
+            if let Err(e) = work(window, inbox, &shared, &told, &wake) {
                 let mut s = shared.lock().unwrap();
                 (s.error, s.state) = (Some(e), State::Failed);
                 drop(s);
                 wake();
             }
         });
-        Self { commands, status }
+        Self { levels, commands, status }
     }
     pub fn send(&self, command: Command) {
         let _ = self.commands.send(command);
+    }
+    /// How loud this stream has been since the last call: the place in milliseconds, and the peak.
+    pub fn levels(&self, id: u64) -> Vec<(i64, f32)> {
+        let mut told = self.levels.lock().unwrap();
+        if told.0 == id { std::mem::take(&mut told.1) } else { vec![] }
     }
     pub fn status(&self) -> Status {
         self.status.lock().unwrap().clone()
@@ -250,6 +402,26 @@ fn load() -> Result<Api, String> {
     unsafe { Api::load(LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH)) }.ok_or(missing.into())
 }
 
+/// Samples per second of the sound that is playing, or 0.
+unsafe fn sound_rate(api: &Api, player: Ptr) -> u32 {
+    unsafe {
+        let media = (api.media_player_get_media)(player);
+        if media.is_null() {
+            return 0;
+        }
+        let mut parts: *mut *mut Part = std::ptr::null_mut();
+        let count = (api.media_tracks_get)(media, &mut parts);
+        let now = (api.audio_get_track)(player);
+        let sounds = (0..count as usize).map(|n| &**parts.add(n)).filter(|p| p.kind == 0 && !p.more.is_null());
+        let rate = sounds.min_by_key(|p| p.id != now).map_or(0, |p| (*p.more)[1]);
+        if count > 0 {
+            (api.media_tracks_release)(parts, count);
+        }
+        (api.media_release)(media);
+        rate
+    }
+}
+
 fn text(s: &str) -> CString {
     CString::new(s.replace('\0', "")).unwrap_or_default()
 }
@@ -262,10 +434,15 @@ pub fn file_link(path: &Path) -> String {
     out
 }
 
-fn work(window: isize, inbox: mpsc::Receiver<Command>, shared: &Mutex<Status>, wake: &dyn Fn()) -> Result<(), String> {
+fn work(window: isize, inbox: mpsc::Receiver<Command>, shared: &Mutex<Status>, levels: &Mutex<(u64, Vec<(i64, f32)>)>, wake: &dyn Fn()) -> Result<(), String> {
     let api = load()?;
     let core = Core::load();
-    let args: Vec<CString> = ["--quiet", "--no-video-title-show", "--no-osd"].map(text).into();
+    let mut args: Vec<CString> = ["--quiet", "--no-video-title-show", "--no-osd"].map(text).into();
+    let meter_there = std::env::current_exe().is_ok_and(|e| e.with_file_name("vlc").join("plugins/audio_filter/libaudiobargraph_a_plugin.dll").exists());
+    if meter_there {
+        // Every value, and no alarm when it is silent.
+        args.extend(["--audiobargraph_a-silence=0", "--audiobargraph_a-bargraph_repetition=-1"].map(text));
+    }
     let args: Vec<_> = args.iter().map(|a| a.as_ptr()).collect();
     unsafe {
         let vlc = (api.new)(args.len() as c_int, args.as_ptr());
@@ -273,6 +450,14 @@ fn work(window: isize, inbox: mpsc::Receiver<Command>, shared: &Mutex<Status>, w
             return Err("The built-in player could not start.".into());
         }
         let player = (api.media_player_new)(vlc);
+        let ear = core.as_ref().filter(|_| meter_there);
+        if let Some(c) = ear {
+            // The first thing in libvlc_instance_t is the object that the meter reports to.
+            let object = *(vlc as *const Ptr);
+            (c.create)(object, LEVELS, TEXT);
+            (c.follow)(object, LEVELS, heard, std::ptr::null_mut());
+        }
+        let mut places = Places::default();
         (api.media_player_set_hwnd)(player, window as Ptr);
         // Mouse and keyboard go to the app's own window.
         (api.video_set_mouse_input)(player, 0);
@@ -284,6 +469,7 @@ fn work(window: isize, inbox: mpsc::Receiver<Command>, shared: &Mutex<Status>, w
         let mut was_playing = false;
         let mut tracks_at = Instant::now();
         let mut meter = Meter::default();
+        let mut rate = 0;
         let (mut lift, mut lifted) = (0, 0);
         loop {
             let first = match inbox.recv_timeout(Duration::from_millis(if active { 200 } else { 60_000 })) {
@@ -293,7 +479,7 @@ fn work(window: isize, inbox: mpsc::Receiver<Command>, shared: &Mutex<Status>, w
             };
             for command in first.into_iter().chain(inbox.try_iter()) {
                 match command {
-                    Command::Play { id: new, source, start, buffer } => {
+                    Command::Play { id: new, source, start, buffer, listen } => {
                         id = new;
                         let media = match &source {
                             Source::Link(l) => (api.media_new_location)(vlc, text(l).as_ptr()),
@@ -312,22 +498,36 @@ fn work(window: isize, inbox: mpsc::Receiver<Command>, shared: &Mutex<Status>, w
                         if start > 0 {
                             (api.media_add_option)(media, text(&format!(":start-time={}", start / 1000)).as_ptr());
                         }
-                        (api.media_add_option)(media, text(&format!(":network-caching={}", buffer.clamp(1, 60) * 1000)).as_ptr());
+                        (api.media_add_option)(media, text(&format!(":network-caching={}", (buffer.clamp(0.3, 60.0) * 1000.0) as u32)).as_ptr());
                         (api.media_player_stop)(player);
+                        if let Some(c) = ear {
+                            c.meter(player, listen);
+                            HEARD.lock().unwrap().clear();
+                            *levels.lock().unwrap() = (id, vec![]);
+                            places.open(start);
+                        }
                         (api.media_player_set_media)(player, media);
                         (api.media_release)(media);
                         (api.media_player_play)(player);
-                        (active, was_playing, meter) = (true, false, Meter::default());
+                        (active, was_playing, meter, rate) = (true, false, Meter::default(), 0);
                         // The new picture starts with the subtitles in their usual place.
                         lifted = 0;
                     }
                     Command::Pause(on) => (api.media_player_set_pause)(player, on as c_int),
-                    Command::Seek(ms) => (api.media_player_set_time)(player, ms),
+                    Command::Seek(ms) => {
+                        (api.media_player_set_time)(player, ms);
+                        HEARD.lock().unwrap().clear();
+                        places.jump();
+                    }
                     Command::Volume(v) => {
                         volume = v;
                         (api.audio_set_volume)(player, v);
                     }
-                    Command::Audio(t) => { (api.audio_set_track)(player, t); tracks_at = Instant::now() }
+                    Command::Audio(t) => {
+                        (api.audio_set_track)(player, t);
+                        places.open(1);
+                        (tracks_at, rate) = (Instant::now(), 0);
+                    }
                     Command::Subtitle(t) => { (api.video_set_spu)(player, t); tracks_at = Instant::now() }
                     Command::SubtitleFile(f) => {
                         (api.media_player_add_slave)(player, 0, text(&file_link(&f)).as_ptr(), true);
@@ -353,6 +553,14 @@ fn work(window: isize, inbox: mpsc::Receiver<Command>, shared: &Mutex<Status>, w
                 _ => State::Opening,
             };
             let (time, length) = ((api.media_player_get_time)(player), (api.media_player_get_length)(player));
+            let told = std::mem::take(&mut *HEARD.lock().unwrap());
+            if !told.is_empty() {
+                if rate == 0 {
+                    rate = sound_rate(&api, player);
+                }
+                let told = places.add(told, time, rate);
+                levels.lock().unwrap().1.extend(told);
+            }
             if state == State::Playing && !was_playing {
                 // The sound output exists only now, so earlier volume changes had no effect.
                 (api.audio_set_volume)(player, volume);
@@ -376,6 +584,17 @@ fn work(window: isize, inbox: mpsc::Receiver<Command>, shared: &Mutex<Status>, w
             let tracks = (was_playing && Instant::now() >= tracks_at).then(|| {
                 tracks_at = Instant::now() + Duration::from_secs(2);
                 (api.audio_set_volume)(player, volume);
+                let mut marks: *mut *mut Mark = std::ptr::null_mut();
+                let count = (api.media_player_get_full_chapter_descriptions)(player, -1, &mut marks);
+                let mut chapters = vec![];
+                for m in (0..count.max(0) as usize).map(|n| &**marks.add(n)) {
+                    let name = if m.name.is_null() { String::new() } else { CStr::from_ptr(m.name).to_string_lossy().into_owned() };
+                    chapters.push((name, m.start, m.start + m.length));
+                }
+                if count > 0 {
+                    (api.chapter_descriptions_release)(marks, count as u32);
+                }
+                shared.lock().unwrap().chapters = chapters;
                 (list((api.audio_get_track_description)(player)), (api.audio_get_track)(player), list((api.video_get_spu_description)(player)), (api.video_get_spu)(player))
             });
             let media = (api.media_player_get_media)(player);

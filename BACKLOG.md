@@ -6,10 +6,7 @@ Everything must keep to the rules in `CLAUDE.md`: private, light, and with nothi
 ## Everyday use
 - **Playback speed, and picture shape or zoom**
 - **Sound and subtitle delay**, when they are out of step with the picture
-- **Skip intro** (being built): a button, never skipping by itself. Uses only the stream being watched, because many providers allow one connection. Chapter marks that name the intro come first, and are all that films have. Otherwise by sound:
-  - VLC's own level meter (`audiobargraph_a`, to be added to `tools/vlc-files.txt`) reports the peak of every sound frame and passes the sound on unchanged. Switch it on for series only, by setting `audio-filter` on the player and on its sound output through `Core`, and read `audiobargraph_v-i_values` on the libvlc object. It gives nothing when sound is passed through to a receiver
-  - The levels of an episode's opening minutes are compared with those of the last one. A stretch of 15 seconds to 2.5 minutes that both share is the intro. Where it ends is only known when both have been heard, so the button comes from the third episode of a season
-  - Measured with real music and speech in different codings, volumes and places: found in 112 of 112 pairs, and no false find in 152 pairs without a shared intro. The end was mostly right within 2 seconds, but up to 15 early and 5 late, which needs work
+- **Skip intro, further**: recaps ("previously on") and end credits. Those have no sound in common between episodes, so only chapter marks could tell
 - **Search the TV guide** across all channels, with an optional reminder
 - **Catch-up**: play programmes that have already aired. First check that the provider keeps recordings (`tv_archive` / `catchup`)
 - **Mini player**: a small video window that stays on top

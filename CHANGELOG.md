@@ -1,5 +1,15 @@
 # Changes
 
+## 1.7.0
+
+- **Skip intro.** While the intro of a series plays, a button offers to skip it, over the picture in full screen and with the controls otherwise. The I key does the same. Nothing is ever skipped by itself
+  - The app learns an intro by its sound, from two episodes in which it plays through. The button comes from the third one on, about eight seconds into the intro. It uses only the stream you are watching, so it takes no extra connection
+  - What it keeps is how loud the intro is over time, no sound, encrypted on your computer. It goes away with the watch history or the playlist
+  - Where the file marks its intro as a chapter, the button is there at once, also in films
+  - It can't learn when the sound is passed through to a receiver undecoded, or when an intro is different every time. You can turn it off in Settings, **Playback**
+- **Faster channel changes for fast connections**: live channels can start with only 0.5 or 1 second fetched ahead (Settings, **Playback**). In a test the picture came after 1.0 and 1.6 seconds, against 3.0 with 2 seconds ahead. The lower it is, the sooner a short slow moment stops the picture
+- Saved files such as the watch history are read more carefully: a whole file could be put aside as damaged if it was being replaced at that very moment. The app runs only once at a time, so nobody should have met this
+
 ## 1.6.0
 
 - **Series are grouped much better.** Names with and without å, ä, ö, ø, ü, ñ, é and similar letters are one series, shown with the right letters: "Gasmamman" is "Gåsmamman". So are names that are given twice, such as "Pørni - Pörni", and names with the letters written out, such as "paa" for "på"
