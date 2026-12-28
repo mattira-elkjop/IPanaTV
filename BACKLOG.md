@@ -54,5 +54,6 @@ To think through first:
 - Tizen TV apps are web apps that use Samsung's own player (AVPlay), so the core would have to run as WebAssembly or be written again. Installing outside Samsung's store needs developer mode on the TV
 - A TV needs an interface for a remote control: large, and with a clear focus
 - The design is to be as alike as possible on every device: the same sections, rows, colours and way of choosing (first highlight, then play). Differences only where a device needs them
+- On a TV and a phone, films and series are browsed without a small video beside them, and play in full screen. Memory is the tight part there, and many providers allow only one connection
 - Windows' own fonts for icons and numbers are not on Android or Tizen, so the app needs icons of its own
 - Moving history and favourites between devices without a server of our own: see the backup file above
