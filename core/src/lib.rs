@@ -6,6 +6,7 @@ pub mod finder;
 pub mod guide;
 pub mod info;
 pub mod intro;
+pub mod library;
 pub mod media;
 pub mod names;
 pub mod net;

@@ -1,8 +1,8 @@
 //! Naming and joining series by the user, and when to look for names in the provider's lists.
 use crate::data;
-use crate::names::{Own, Wanted, apply, search};
+pub use crate::library::Undo;
+use crate::names::{Wanted, search};
 use crate::look::{self, Look, bold};
-use crate::store::Favourite;
 use crate::{Act, App, Row, What, info, shows};
 use eframe::egui::{self, Key, RichText, TextEdit, Ui, vec2};
 use std::collections::{HashMap, HashSet};
@@ -39,31 +39,7 @@ pub enum Dialog {
     Join(String, String),
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum Undo {
-    Name,
-    Join,
-}
-
 impl App {
-    /// Call it after the playlist was sorted into series by its titles.
-    pub(crate) fn sort_into_series(&mut self) {
-        let mut own = self.picks.0.get_mut(&self.account.id).map(|p| std::mem::take(&mut p.own)).unwrap_or_default();
-        let changed = apply(&mut self.playlist, &self.account.id, &self.names, &mut own);
-        if !own.is_empty() {
-            self.own_picks().own = own;
-        }
-        if changed {
-            self.save_picks();
-        }
-    }
-
-    /// The series with this key, or the one that it was joined with.
-    pub(crate) fn find_show(&self, key: &str) -> Option<usize> {
-        let shows = &self.playlist.shows;
-        let was = |n: &usize| shows[*n].also.iter().any(|b| data::show_key(&self.account.id, &self.playlist.groups[shows[*n].group].name, b) == key);
-        (0..shows.len()).find(|n| self.key_of(Row::Show(*n)) == key).or_else(|| (0..shows.len()).find(was))
-    }
 
     /// Looks for the names of series whose titles have none. Never during playback, because it would
     /// take part of the connection.
@@ -126,100 +102,23 @@ impl App {
         });
     }
 
-    /// The user's own entry about a series, made if there is none.
-    fn own_of(&mut self, n: usize) -> &mut Own {
-        let (key, show) = (self.key_of(Row::Show(n)), &self.playlist.shows[n]);
-        let mut new = Own { show: key.clone(), base: show.base.clone(), ..Default::default() };
-        if show.nameless() {
-            new.episodes = show.episodes.iter().map(|e| self.key_of(Row::Item(e.item as usize))).collect();
-        }
-        let own = &mut self.own_picks().own;
-        let at = own.iter().position(|o| o.show == key).unwrap_or_else(|| {
-            own.push(new);
-            own.len() - 1
-        });
-        &mut own[at]
-    }
-
     fn name_series(&mut self, key: &str, name: &str) {
-        let Some(n) = self.find_show(key) else { return };
-        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-        if name == self.playlist.shows[n].name {
-            return;
+        if self.lib.name_series(key, name) {
+            self.take_playlist(None);
         }
-        let same = name == self.playlist.shows[n].base;
-        self.own_of(n).name = if same { String::new() } else { name };
-        self.naming_changed();
     }
 
     fn join_series(&mut self, key: &str, with: &str) {
-        let (Some(mut n), Some(mut to)) = (self.find_show(key), self.find_show(with)) else { return };
-        // The one with a name gives it to both.
-        let bare = |n: usize| self.playlist.shows[n].name.starts_with(shows::NAMELESS);
-        if bare(to) && !bare(n) {
-            (n, to) = (to, n);
+        if let Some(name) = self.lib.join_series(key, with) {
+            self.take_playlist(None);
+            self.status = format!("Joined as \"{name}\". A right click on it can undo this.");
         }
-        if n == to {
-            return;
-        }
-        let (from, target) = (self.key_of(Row::Show(n)), self.key_of(Row::Show(to)));
-        let name = self.playlist.shows[to].name.clone();
-        let (favourite, other) = (self.is_favourite(Row::Show(n)), self.is_favourite(Row::Show(to)));
-        if self.playlist.shows[to].nameless() {
-            self.own_of(to);
-        }
-        let own = self.own_of(n);
-        (own.join, own.favourite, own.lent) = (target.clone(), favourite, favourite && !other);
-        debug_assert_ne!(from, target);
-        self.naming_changed();
-        self.status = format!("Joined as \"{name}\". A right click on it can undo this.");
     }
 
     pub(crate) fn undo_naming(&mut self, key: &str, what: Undo) {
-        let own = &mut self.own_picks().own;
-        let Some(o) = own.iter_mut().find(|o| o.show == key) else { return };
-        match what {
-            Undo::Name => o.name.clear(),
-            Undo::Join => {
-                let (was, join) = (o.clone(), std::mem::take(&mut o.join));
-                (o.favourite, o.lent) = (false, false);
-                let picks = self.own_picks();
-                // Each takes along the marks of its own new episodes.
-                if let Some(known) = picks.series.get(&join).cloned() {
-                    picks.series.entry(key.into()).or_insert(known);
-                }
-                if was.lent {
-                    picks.favourites.retain(|f| f.key != join);
-                }
-                if was.favourite && !picks.has(key) {
-                    picks.favourites.push(Favourite { key: key.into(), title: if was.name.is_empty() { was.base } else { was.name } });
-                }
-            }
+        if self.lib.undo_naming(key, what) {
+            self.take_playlist(None);
         }
-        self.naming_changed();
-    }
-
-    fn naming_changed(&mut self) {
-        // What says nothing any more goes, except as the other half of a pair.
-        let own = &mut self.own_picks().own;
-        let pairs: HashSet<String> = own.iter().map(|o| o.join.clone()).collect();
-        own.retain(|o| !o.name.is_empty() || !o.join.is_empty() || !o.episodes.is_empty() && pairs.contains(&o.show));
-        self.take_playlist(None);
-        self.save_picks();
-    }
-
-    /// The series of the same category, those with a similar name first.
-    fn partners(&self, n: usize, search: &str) -> Vec<usize> {
-        let words = data::words(&shows::unmarked(search));
-        let shows = &self.playlist.shows;
-        let plain = |n: usize| shows::unmarked(&shows[n].name);
-        let own: Vec<String> = shows::plain(&plain(n)).split(' ').filter(|w| w.chars().count() > 2).map(str::to_string).collect();
-        let mut all: Vec<(usize, String, usize)> = (0..shows.len()).filter(|o| *o != n && shows[*o].group == shows[n].group).map(|o| (plain(o), o)).filter(|(name, _)| data::has_words(name, &words)).map(|(name, o)| {
-            let alike = own.iter().filter(|w| name.contains(w.as_str())).count();
-            (usize::MAX - alike, name, o)
-        }).collect();
-        all.sort();
-        all.into_iter().map(|(_, _, o)| o).collect()
     }
 
     pub(crate) fn series_dialog(&mut self, ctx: &egui::Context) {

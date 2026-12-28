@@ -49,7 +49,7 @@ impl App {
         };
         let key = self.info_key(row);
         let ask = if self.infos.knows(&key) { None } else { self.ask_of(row) };
-        self.infos.saved(&self.account, &key, || ask)
+        self.infos.saved(&self.lib.account, &key, || ask)
     }
 
     /// Asks the provider about the chosen title, once the user has stayed on it for a moment.
@@ -69,8 +69,8 @@ impl App {
             Some(left) if !left.is_zero() => self.ctx.request_repaint_after(left),
             _ => {
                 if let Some(ask) = self.ask_of(row) {
-                    let find = self.settings.find_covers.then_some(self.settings.tmdb_key.trim());
-                    self.infos.rest_on(&self.account, ask, self.playing.is_some(), find);
+                    let find = self.lib.settings.find_covers.then_some(self.lib.settings.tmdb_key.trim());
+                    self.infos.rest_on(&self.lib.account, ask, self.playing.is_some(), find);
                 }
             }
         }
@@ -193,7 +193,7 @@ impl App {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 14.0;
             let (rect, _) = ui.allocate_exact_size(vec2(width, width * 1.5), Sense::hover());
-            let list = &self.playlist;
+            let list = &self.lib.playlist;
             self.images.paint(ui, &look, rect, logo, title, || match row {
                 Row::Show(n) => crate::finder::About::show(&list.shows[n].name),
                 Row::Item(n) => about(list, n),

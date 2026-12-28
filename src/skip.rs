@@ -79,7 +79,7 @@ impl App {
         }
         let Some(show) = self.find(key).and_then(|n| self.playlist.show_of(n)) else { return };
         let series = self.key_of(Row::Show(show));
-        self.skip.load(&self.account);
+        self.skip.load(&self.lib.account);
         let mut known = self.skip.series.get(&series).cloned().unwrap_or_default();
         // It goes on where the same episode was left.
         let heard = known.heard.iter().find(|h| h.0 == key).map(|h| Recorder::again(&h.1)).unwrap_or_default();
@@ -111,7 +111,7 @@ impl App {
         if !e.known && e.heard.heard() >= WORTH {
             series.add(&e.key, e.heard.levels());
         }
-        self.skip.save(&self.account);
+        self.skip.save(&self.lib.account);
     }
 
     fn take_learned(&mut self) {
@@ -122,15 +122,15 @@ impl App {
         }
         if self.skip.account == self.account.id {
             self.skip.series.insert(key, Series { last: now(), ..series });
-            self.skip.save(&self.account);
+            self.skip.save(&self.lib.account);
         }
     }
 
     /// What was watched must not live on here when it is deleted from the history.
     pub(crate) fn forget_heard(&mut self) {
-        self.skip.load(&self.account);
+        self.skip.load(&self.lib.account);
         let own = format!("{}/", self.account.id);
-        let watched: std::collections::HashSet<&str> = self.history.entries.iter().map(|e| e.key.as_str()).collect();
+        let watched: std::collections::HashSet<&str> = self.lib.history.entries.iter().map(|e| e.key.as_str()).collect();
         let before = self.skip.series.len();
         self.skip.series.values_mut().for_each(|s| s.heard.retain(|h| watched.contains(h.0.as_str())));
         if !watched.iter().any(|k| k.starts_with(&own)) {
@@ -138,7 +138,7 @@ impl App {
         }
         self.skip.series.retain(|_, s| !s.heard.is_empty() || !s.intros.is_empty());
         if before > 0 {
-            self.skip.save(&self.account);
+            self.skip.save(&self.lib.account);
         }
     }
 

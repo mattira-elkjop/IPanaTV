@@ -183,8 +183,8 @@ impl App {
         let start = if p.live { 0 } else { p.position };
         p.flow.interrupted(Instant::now());
         let id = p.id;
-        let buffer = if p.live { self.settings.live_buffer } else { self.settings.film_buffer };
-        let listen = !p.live && self.settings.skip_intro;
+        let buffer = if p.live { self.lib.settings.live_buffer } else { self.lib.settings.film_buffer };
+        let listen = !p.live && self.lib.settings.skip_intro;
         self.send(Command::Play { id, source, start, buffer, listen });
     }
 
@@ -339,7 +339,7 @@ impl App {
                 let mut choose = None;
                 if !p.subtitle_set && s.subtitles.len() > 1 {
                     p.subtitle_set = true;
-                    choose = match self.settings.subtitle.as_deref() {
+                    choose = match self.lib.settings.subtitle.as_deref() {
                         Some("") => Some(-1),
                         Some(name) => s.subtitles.iter().find(|(_, n)| language(n) == name).map(|(id, _)| *id),
                         None => None,
@@ -352,7 +352,7 @@ impl App {
                     p.audio_set = true;
                     let same = |name: &String| s.audio.iter().find(|(id, n)| *id >= 0 && language(n) == name).map(|(id, _)| *id);
                     // Changing it takes a moment, so only if another one is playing.
-                    if let (Some(id), Some(player)) = (self.settings.audio.as_ref().and_then(same).filter(|id| *id != s.audio_now), &self.player) {
+                    if let (Some(id), Some(player)) = (self.lib.settings.audio.as_ref().and_then(same).filter(|id| *id != s.audio_now), &self.player) {
                         player.send(Command::Audio(id));
                     }
                 }
@@ -862,7 +862,7 @@ impl App {
         let (mut stop, mut download, mut buffer, mut lighter) = (false, false, None, None);
         if slow {
             if p.lighter.is_none() {
-                p.lighter = Some(lighter_copies(&self.playlist, &self.account.id, &p.key));
+                p.lighter = Some(lighter_copies(&self.lib.playlist, &self.lib.account.id, &p.key));
             }
             ui.add(Label::new(RichText::new(notice).color(look.alert)).wrap());
             // What can be done about it, each as a button that does it.
@@ -875,7 +875,7 @@ impl App {
                 if !live {
                     download = look::small_button(ui, &look, "Download and play when ready").on_hover_text("Stops now, and goes on from here once enough is there").clicked();
                 }
-                if let Some(seconds) = self.settings.larger_buffer(live) {
+                if let Some(seconds) = self.lib.settings.larger_buffer(live) {
                     let tip = if short { "Helps only if the slow moment passes. The picture starts again" } else { "The picture starts again, and stops less often" };
                     if look::small_button(ui, &look, &format!("Fetch {seconds} s ahead")).on_hover_text(tip).clicked() {
                         buffer = Some(seconds);

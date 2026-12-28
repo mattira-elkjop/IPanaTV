@@ -48,7 +48,7 @@ fn of(rgb: Rgb) -> Color32 {
 impl App {
     /// Gives everything the chosen colours.
     pub(crate) fn dress(&mut self) {
-        let s = &self.settings;
+        let s = &self.lib.settings;
         self.look = look::Look::new(s.background, s.accent);
         self.over = look::Look::over_video(s.accent);
         let visuals = self.look.visuals();
@@ -159,7 +159,7 @@ impl App {
             }
         });
         title(ui, &look, "Your own colours");
-        for (name, colour) in [("Background", &mut self.settings.background), ("Accent", &mut self.settings.accent)] {
+        for (name, colour) in [("Background", &mut self.lib.settings.background), ("Accent", &mut self.lib.settings.accent)] {
             ui.horizontal(|ui| {
                 look::label(ui, name, Some(110.0), 28.0);
                 ui.color_edit_button_srgb(colour);

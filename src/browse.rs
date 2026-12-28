@@ -754,15 +754,6 @@ impl App {
 
     // --- the list ---
 
-    /// Which part of the playlist a row belongs to.
-    pub(crate) fn section_of(&self, row: Row) -> Section {
-        match row {
-            Row::Item(n) => self.playlist.item(n).section,
-            Row::Show(_) => Section::Series,
-            Row::Past(_) | Row::File(_) | Row::Season(_) => Section::All,
-        }
-    }
-
     fn line_of(&mut self, r: usize, time: i64, seen: &OnceCell<HashMap<String, bool>>, new: &[usize]) -> Line {
         let row = self.rows[r];
         let playing = |key: &str| self.playing.as_ref().is_some_and(|p| p.key == key);
@@ -946,7 +937,7 @@ impl App {
         if let Some(logo) = &line.logo {
             let size = if compact { vec2(46.0, 30.0) } else { LOGO };
             let at = Rect::from_min_size(pos2(x, mid - size.y / 2.0), size);
-            let (rows, found, list) = (&self.rows, &self.found, &self.playlist);
+            let (rows, found, list) = (&self.lib.rows, &self.lib.found, &self.lib.playlist);
             self.images.paint(ui, look, at, logo, &line.title, || match rows[r] {
                 Row::Show(n) => crate::finder::About::show(&list.shows[n].name),
                 Row::Item(n) => about(list, n),
@@ -1031,7 +1022,7 @@ impl App {
                         let on = self.selected == Some(r);
                         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &what.title));
                         let at = Rect::from_min_size(rect.min, cover).shrink(3.0);
-                        let (rows, found, list) = (&self.rows, &self.found, &self.playlist);
+                        let (rows, found, list) = (&self.lib.rows, &self.lib.found, &self.lib.playlist);
                         self.images.paint(ui, &look, at, what.logo.as_deref().unwrap_or(""), &what.title, || match rows[r] {
                             Row::Show(n) => crate::finder::About::show(&list.shows[n].name),
                             Row::Item(n) => about(list, n),
@@ -1112,10 +1103,6 @@ impl App {
                 acts.push(Act::Forget(e.key.clone()));
             }
         }
-    }
-
-    pub(crate) fn can_move_favourites(&self) -> bool {
-        self.view == View::Favourites && self.settings.sort == Sort::Playlist && !self.settings.descending && self.only == Only::Everything && self.search.trim().is_empty()
     }
 
     // --- the bottom ---

@@ -101,7 +101,7 @@ impl App {
             for r in range {
                 let (rect, response) = ui.allocate_exact_size(vec2(width, HEIGHT), Sense::click());
                 let Row::Item(n) = self.rows[r] else { continue };
-                let item = self.playlist.item(n);
+                let item = self.lib.playlist.item(n);
                 let on = self.selected == Some(r);
                 let playing = self.playing.as_ref().is_some_and(|p| p.key == crate::data::key(&self.account.id, item.url));
                 response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, item.title));

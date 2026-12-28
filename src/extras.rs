@@ -4,8 +4,7 @@ use crate::look::{self, Look};
 use crate::player_page::Playing;
 use crate::vlc::{State, Status};
 use crate::shows::{self, Progress};
-use crate::store::Known;
-use crate::{Act, App, Row, View, data, now};
+use crate::{Act, App, Row, View, data};
 use eframe::egui::{self, Ui};
 use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant};
@@ -25,8 +24,6 @@ pub enum Sleep {
 
 #[derive(Default)]
 pub struct Extras {
-    /// Series in this playlist with new episodes that nobody has seen in the list yet.
-    pub news: Vec<usize>,
     /// Episodes that are on screen in the open series.
     pub on_screen: Vec<usize>,
     /// Since when the new ones among them have been there.
@@ -173,131 +170,9 @@ impl App {
 
     /// Marks playlist items as watched, or forgets that they were.
     pub(crate) fn mark(&mut self, items: Vec<usize>, watched: bool) {
-        let titles: Vec<(String, String)> = items.into_iter().map(|n| (self.key_of(Row::Item(n)), self.title_of(Row::Item(n)).to_string())).collect();
-        self.keep_selection(|app| if watched { app.history.mark(&titles, now()) } else { app.history.unmark(&titles) });
-        if watched {
-            self.save_history();
-        } else {
-            self.save_history_after_delete();
-        }
-    }
-
-    fn episode_ids(&self, show: usize) -> impl Iterator<Item = String> {
-        self.playlist.shows[show].episodes.iter().map(|e| shows::id(e, self.playlist.item(e.item as usize).title))
-    }
-
-    /// Call it before a newer playlist takes the place of this one: remembers the episodes of every
-    /// series that has been started, and forgets series that are no longer in the history.
-    pub(crate) fn remember_episodes(&mut self) {
-        let opened = self.opened_keys();
-        let mut started = BTreeSet::new();
-        for (n, show) in self.playlist.shows.iter().enumerate() {
-            if !opened.is_empty() && show.episodes.iter().any(|e| opened.contains_key(&self.key_of(Row::Item(e.item as usize)))) {
-                started.insert(n);
-            }
-        }
-        let mut changed = false;
-        if self.picks.0.get(&self.account.id).is_some_and(|p| !p.series.is_empty()) {
-            let gone: Vec<String> = (0..self.playlist.shows.len()).filter(|n| !started.contains(n)).map(|n| self.key_of(Row::Show(n))).collect();
-            let series = &mut self.own_picks().series;
-            for key in gone {
-                changed |= series.remove(&key).is_some();
-            }
-        }
-        if !started.is_empty() && self.own_picks().series.is_empty() {
-            self.own_picks().rules = shows::RULES;
-        }
-        for n in started {
-            let (key, ids) = (self.key_of(Row::Show(n)), self.episode_ids(n).collect::<Vec<_>>());
-            let known = self.own_picks().series.entry(key).or_default();
-            let before = known.episodes.len();
-            known.episodes.extend(ids);
-            changed |= known.episodes.len() != before;
-        }
-        if changed {
-            self.save_picks();
-        }
-    }
-
-    /// Call it after the playlist has changed: finds the series that go on.
-    /// `regrouped` tells that only the sorting into series has changed, so that nothing is new.
-    pub(crate) fn find_new_episodes(&mut self, regrouped: bool) {
-        self.extras.news.clear();
-        if self.picks.0.get(&self.account.id).is_none_or(|p| p.series.is_empty()) {
-            return;
-        }
-        // After an update of the app, a show may have got episodes that were there all the time.
-        let regrouped = regrouped || !self.playlist.shows.is_empty() && self.own_picks().rules != shows::RULES;
-        let mut changed = regrouped;
-        if regrouped {
-            self.own_picks().rules = shows::RULES;
-        }
-        for n in 0..self.playlist.shows.len() {
-            let key = self.key_of(Row::Show(n));
-            if !self.own_picks().series.contains_key(&key) {
-                continue;
-            }
-            let ids: Vec<String> = self.episode_ids(n).collect();
-            let Some(known) = self.own_picks().series.get_mut(&key) else { continue };
-            if regrouped {
-                // What was joined with this series may have been taken out again.
-                known.unseen.retain(|id| ids.contains(id));
-                known.new.retain(|id| ids.contains(id));
-                known.episodes.extend(ids);
-            } else {
-                changed |= known.meet(ids.into_iter());
-            }
-            if !known.unseen.is_empty() {
-                self.extras.news.push(n);
-            }
-        }
-        if changed {
-            self.save_picks();
-        }
-    }
-
-    /// Favourite and started shows that were saved under another key: by an earlier version, or before
-    /// shows were joined.
-    pub(crate) fn follow_renamed_shows(&mut self) {
-        let Some(picks) = self.picks.0.get(&self.account.id) else { return };
-        let mut left: BTreeSet<&str> = picks.favourites.iter().map(|f| f.key.as_str()).filter(|k| k.contains("/show/")).chain(picks.series.keys().map(String::as_str)).collect();
-        if left.is_empty() {
-            return;
-        }
-        for n in 0..self.playlist.shows.len() {
-            left.remove(self.key_of(Row::Show(n)).as_str());
-        }
-        if left.is_empty() {
-            return;
-        }
-        let mut new: HashMap<String, String> = HashMap::new();
-        for (n, show) in self.playlist.shows.iter().enumerate() {
-            let group = &self.playlist.groups[show.group].name;
-            let own = show.also.iter().chain([&show.base]).map(String::as_str);
-            let names: BTreeSet<&str> = show.episodes.iter().flat_map(|e| { let t = self.playlist.item(e.item as usize).title; [shows::name(t), t] }).chain(own).collect();
-            for name in names {
-                for old in data::old_show_keys(&self.account.id, group, name).into_iter().chain([data::show_key(&self.account.id, group, name)]) {
-                    if left.contains(old.as_str()) {
-                        new.insert(old, self.key_of(Row::Show(n)));
-                    }
-                }
-            }
-        }
-        if !new.is_empty() {
-            let mut had = BTreeSet::new();
-            let picks = self.own_picks();
-            for f in picks.favourites.iter_mut() {
-                if let Some(key) = new.get(&f.key) {
-                    f.key = key.clone();
-                }
-            }
-            picks.favourites.retain(|f| had.insert(f.key.clone()));
-            for (old, key) in new {
-                if let Some(known) = picks.series.remove(&old) {
-                    picks.series.entry(key).or_default().add(known);
-                }
-            }
-            self.save_picks();
+        self.keep_selection(|app| app.lib.mark(&items, watched));
+        if !watched {
+            self.forget_heard();
         }
     }
 
@@ -309,12 +184,12 @@ impl App {
             self.extras.active = Some(Instant::now());
         }
         let View::Show(show) = self.view else { return self.extras.looked.clear() };
-        if covered || !self.extras.news.contains(&show) || self.extras.active.is_none_or(|t| t.elapsed() > PRESENT) {
+        if covered || !self.lib.news.contains(&show) || self.extras.active.is_none_or(|t| t.elapsed() > PRESENT) {
             return self.extras.looked.clear();
         }
         let key = self.key_of(Row::Show(show));
         let ids: BTreeSet<String> = self.playlist.shows[show].episodes.iter().filter(|e| on_screen.contains(&(e.item as usize))).map(|e| shows::id(e, self.playlist.item(e.item as usize).title)).collect();
-        let Some(known) = self.picks.0.get_mut(&self.account.id).and_then(|p| p.series.get_mut(&key)) else { return };
+        let Some(known) = self.lib.picks.0.get_mut(&self.lib.account.id).and_then(|p| p.series.get_mut(&key)) else { return };
         let looked = &mut self.extras.looked;
         looked.retain(|id, _| ids.contains(id));
         for id in ids.into_iter().filter(|id| known.unseen.contains(id)) {
@@ -329,66 +204,10 @@ impl App {
         }
         if changed {
             if left == 0 {
-                self.extras.news.retain(|n| *n != show);
+                self.lib.news.retain(|n| *n != show);
             }
             self.save_picks();
         }
-    }
-
-    fn known(&self, show: usize) -> Option<&Known> {
-        self.picks.0.get(&self.account.id).filter(|p| !p.series.is_empty())?.series.get(&self.key_of(Row::Show(show)))
-    }
-
-    /// Episodes of the open series that came with a refresh and have not been played.
-    pub(crate) fn new_items(&self) -> Vec<usize> {
-        let View::Show(show) = self.view else { return vec![] };
-        let Some(known) = self.known(show).filter(|k| !k.new.is_empty()) else { return vec![] };
-        let new = |n: usize, e: &shows::Episode| known.new.contains(&shows::id(e, self.playlist.item(n).title)) && self.history.get(&self.key_of(Row::Item(n))).is_none();
-        self.playlist.shows[show].episodes.iter().filter(|e| new(e.item as usize, e)).map(|e| e.item as usize).collect()
-    }
-
-    /// Seasons with an episode that nobody has seen in the list yet.
-    pub(crate) fn seasons_with_news(&self, show: usize) -> Vec<u16> {
-        let Some(known) = self.known(show).filter(|k| !k.unseen.is_empty()) else { return vec![] };
-        self.playlist.shows[show].episodes.iter().filter(|e| known.unseen.contains(&shows::id(e, self.playlist.item(e.item as usize).title))).map(|e| e.season).collect()
-    }
-
-    /// Keys of everything in this playlist that has been opened, and whether it was watched to its
-    /// end at some time. Collect them once for a whole list.
-    pub(crate) fn opened_keys(&self) -> HashMap<String, bool> {
-        self.own_history().filter(|(_, e)| !e.live).map(|(_, e)| (e.key.clone(), e.ever_seen())).collect()
-    }
-
-    /// How far each season of a series has been watched.
-    pub(crate) fn progress_by_season(&self, show: usize) -> Vec<(u16, Progress)> {
-        let opened = self.opened_keys();
-        shows::progress_by_season(&self.playlist.shows[show], |n| opened.get(&self.key_of(Row::Item(n))).copied(), |_| false)
-    }
-
-    pub(crate) fn progress(&self, show: usize, opened: &HashMap<String, bool>) -> Progress {
-        if opened.is_empty() {
-            return Progress::default();
-        }
-        let known = self.known(show).filter(|k| !k.new.is_empty());
-        let new = |e: &shows::Episode| known.is_some_and(|k| k.new.contains(&shows::id(e, self.playlist.item(e.item as usize).title)));
-        shows::progress(&self.playlist.shows[show], |n| opened.get(&self.key_of(Row::Item(n))).copied(), new)
-    }
-
-    /// What the lists say about a series: how far it has been watched, or else its size.
-    pub(crate) fn show_note(&self, show: usize, opened: &HashMap<String, bool>) -> String {
-        self.progress(show, opened).text().unwrap_or_else(|| self.playlist.shows[show].size())
-    }
-
-    /// The series with new episodes that nobody has seen in the list yet. First those that had been
-    /// watched to the last episode.
-    pub(crate) fn news(&self) -> Vec<(usize, Progress)> {
-        if self.extras.news.is_empty() {
-            return vec![];
-        }
-        let opened = self.opened_keys();
-        let mut all: Vec<_> = self.extras.news.iter().map(|n| (*n, self.progress(*n, &opened))).filter(|(_, p)| p.new > 0).collect();
-        all.sort_by_key(|(_, p)| !p.caught_up());
-        all
     }
 
     /// Small marks on the button of the watch history: a full one for series that had been watched

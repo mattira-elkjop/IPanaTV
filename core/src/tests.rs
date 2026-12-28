@@ -261,6 +261,8 @@ fn storage_is_encrypted() {
     saved_guides();
     descriptions_from_the_provider();
     names_from_the_provider();
+    a_library_goes_on_after_a_refresh();
+    a_library_names_and_joins_series();
     // Tampering is noticed.
     let file = m3u("").playlist_file();
     let mut b = std::fs::read(&file).unwrap();
@@ -1202,4 +1204,77 @@ fn intros_by_their_sound() {
     gap.add(i64::MAX, 0.5);
     gap.add(-5, 0.5);
     assert_eq!(intro::Recorder::again(&gap.levels()).levels(), gap.levels());
+}
+
+/// A library with a made-up playlist, without anything saved before.
+fn library(text: &str) -> crate::library::Library {
+    let mut lib = crate::library::Library { account: Account { id: "a".into(), ..Default::default() }, part: Section::All, ..Default::default() };
+    lib.take(Some(data::parse_playlist(text.into())));
+    lib.update_rows();
+    lib
+}
+
+fn series(episodes: &[(u32, &str)]) -> String {
+    let one = |(id, title): &(u32, &str)| format!("#EXTINF:-1 group-title=\"Shows\",{title}\nhttp://h.test/series/u/p/{id}.mkv\n");
+    format!("#EXTM3U\n#EXTINF:-1 group-title=\"Films\",A Film (2020)\nhttp://h.test/movie/u/p/7.mkv\n{}", episodes.iter().map(one).collect::<String>())
+}
+
+fn a_library_goes_on_after_a_refresh() {
+    use crate::library::{Row, View};
+    let mut lib = library(&series(&[(1, "Alex S01E01"), (2, "Alex S01E02"), (3, "Alex S02E01")]));
+    lib.settings.section = Section::Series;
+    lib.update_rows();
+    assert_eq!(lib.rows, [Row::Show(0)]);
+    // Nothing watched: it begins with the first. Then with the one that was left, or the next.
+    assert_eq!(lib.next_up(0).0, lib.find("a/series/1"));
+    let watched = |key: &str, title: &str, position, last| crate::store::Watched { key: key.into(), title: title.into(), position, length: 1_000_000, last, ..Default::default() };
+    lib.history.record(watched("a/series/1", "Alex S01E01", 400_000, 10));
+    assert_eq!(lib.next_up(0).0, lib.find("a/series/1"));
+    lib.history.record(watched("a/series/1", "Alex S01E01", 990_000, 20));
+    assert_eq!(lib.next_up(0).0, lib.find("a/series/2"));
+    let key = lib.key_of(Row::Show(0));
+    lib.own_picks().toggle(&key, "Alex");
+    lib.own_picks().toggle("a/movie/7", "A Film (2020)");
+
+    // The provider numbers everything anew, and adds an episode. The series is open meanwhile.
+    lib.view = View::Show(0);
+    let newer = series(&[(91, "Alex S01E01"), (92, "Alex S01E02"), (93, "Alex S02E01"), (94, "Alex S02E02")]).replace("/7.mkv", "/97.mkv");
+    lib.take(Some(data::parse_playlist(newer)));
+    lib.update_rows();
+    assert_eq!(lib.view, View::Show(0));
+    assert_eq!(lib.rows.iter().filter(|r| matches!(r, Row::Season(_))).count(), 2);
+    assert!(lib.history.get("a/series/91").is_some_and(|e| e.seen()));
+    assert_eq!(lib.next_up(0).0, lib.find("a/series/92"));
+    assert_eq!(lib.favourites.len(), 2);
+    assert!(lib.is_favourite(Row::Item(lib.find("a/movie/97").unwrap())));
+    // Only the new one is new.
+    assert_eq!((lib.news.as_slice(), lib.new_items()), ([0].as_slice(), vec![lib.find("a/series/94").unwrap()]));
+    assert_eq!(lib.progress(0, &lib.opened_keys()), crate::shows::Progress { all: 4, done: 1, new: 1 });
+
+    // A playlist without the series, as after a mistake of the provider, takes nothing away.
+    lib.take(Some(data::parse_playlist(series(&[]))));
+    assert_eq!(lib.view, View::All);
+    assert!(lib.history.get("a/series/91").is_some() && lib.own_picks().favourites.len() == 2 && !lib.not_saved);
+    // What was saved is all there when the app opens again.
+    let mut again = crate::library::Library::open();
+    again.account.id = "a".into();
+    assert!(again.history.get("a/series/91").is_some() && again.own_picks().favourites.len() == 2);
+}
+
+fn a_library_names_and_joins_series() {
+    use crate::library::{Row, Undo};
+    let mut lib = library(&series(&[(1, "Alex S01E01"), (2, "Alex UK S02E01"), (3, "Berta S01E01")]));
+    assert_eq!(lib.playlist.shows.len(), 3);
+    let show = |lib: &crate::library::Library, name: &str| lib.playlist.shows.iter().position(|s| s.name == name);
+    let [alex, other] = ["Alex", "Alex UK"].map(|n| lib.key_of(Row::Show(show(&lib, n).unwrap())));
+    assert_eq!(lib.partners(show(&lib, "Alex").unwrap(), "").first().copied(), show(&lib, "Alex UK"));
+    assert_eq!(lib.join_series(&other, &alex).as_deref(), Some("Alex"));
+    lib.take(None);
+    assert_eq!(lib.playlist.shows[show(&lib, "Alex").unwrap()].episodes.len(), 2);
+    assert!(lib.name_series(&alex, "  Alexandra ") && !lib.name_series("nothing", "x"));
+    lib.take(None);
+    assert!(show(&lib, "Alexandra").is_some());
+    assert!(lib.undo_naming(&alex, Undo::Name) && lib.undo_naming(&other, Undo::Join));
+    lib.take(None);
+    assert!(show(&lib, "Alex").is_some() && show(&lib, "Alex UK").is_some());
 }
