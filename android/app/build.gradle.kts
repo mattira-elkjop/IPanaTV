@@ -13,8 +13,8 @@ android {
         applicationId = "io.github.mattira_elkjop.ipanatv"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "trial 1"
+        versionCode = 2
+        versionName = "trial 2"
     }
     signingConfigs {
         if (key != null) create("own") {
