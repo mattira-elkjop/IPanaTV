@@ -1,8 +1,10 @@
 //! The player beside the lists or in full screen: video, controls, and remembering the position.
 use crate::store::Watched;
 use crate::vlc::{Command, Player, Source, State, Status};
-use crate::{Act, App, data, media, net, now, overlay};
-use eframe::egui::{self, Button, Key, Label, RichText, Slider, Ui, ViewportCommand};
+use crate::icons::Icon;
+use crate::look::{self, bold, plain};
+use crate::{Act, App, Row, View, browse, data, media, net, now, overlay};
+use eframe::egui::{self, Align, Key, Label, Layout, Margin, RichText, Slider, Ui, ViewportCommand, pos2, vec2};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -22,6 +24,9 @@ pub enum Start {
     /// In milliseconds.
     At(i64),
 }
+
+/// The width of the list over the picture.
+const LIST: f32 = 440.0;
 
 const SUBTITLES: [&str; 6] = ["srt", "ass", "ssa", "vtt", "sub", "ttml"];
 
@@ -84,6 +89,8 @@ pub struct Playing {
     lighter: Option<Vec<(String, String, String)>>,
     paused_live: bool,
     tracks: bool,
+    /// The list is open over the picture in full screen.
+    list: bool,
     /// The remembered subtitle choice has been applied to this stream.
     subtitle_set: bool,
     subtitle_delay: i64,
@@ -128,7 +135,7 @@ impl App {
             position: resume.unwrap_or(0),
             target: None, saved: time, retries: 0, retry_at: None, good_since: None, message: None,
             flow: media::Flow::new(time), lighter: None,
-            paused_live: false, tracks: false, subtitle_set: false, audio_set: false, subtitle_delay: 0, mouse: time, placed: [0; 4],
+            paused_live: false, tracks: false, list: false, subtitle_set: false, audio_set: false, subtitle_delay: 0, mouse: time, placed: [0; 4],
         });
         if self.player.is_none() {
             // A plain black child window for VLC to draw in. It is disabled so that mouse and
@@ -215,6 +222,7 @@ impl App {
     pub(crate) fn close_player(&mut self) {
         self.remember(true);
         self.controls_gone();
+        self.cut_video(vec![]);
         self.send(Command::Stop);
         if self.playing.take().is_some_and(|p| p.fullscreen) {
             self.ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
@@ -398,7 +406,7 @@ impl App {
         if ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO || i.pointer.any_down()) {
             p.mouse = Instant::now();
         }
-        let shown = p.mouse.elapsed() <= Duration::from_secs(3) || p.tracks || p.message.is_some();
+        let shown = p.mouse.elapsed() <= Duration::from_secs(3) || p.tracks || p.list || p.message.is_some();
         // The picture always fills the window, so that it does not move when the controls come.
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(egui::Color32::BLACK)).show(ui, |ui| {
             let size = ui.available_size();
@@ -409,56 +417,178 @@ impl App {
         } else {
             ctx.set_cursor_icon(egui::CursorIcon::None);
             self.controls_gone();
+            self.cut_video(vec![]);
         }
         self.player_keys(&ctx, s, true);
+        if self.fullscreen() {
+            self.uncover_popups(&ctx);
+        }
     }
 
+    /// Everything over the picture in full screen: the controls, and the list if it is open.
     fn controls_on_top(&mut self, ctx: &egui::Context, s: &Status) {
-        let [r, g, b] = overlay::BACKGROUND;
-        let area = egui::Area::new(egui::Id::unique("controls")).anchor(egui::Align2::LEFT_BOTTOM, [0.0, 0.0]).fade_in(false).show(ctx, |ui| {
-            // Always dark, whatever the picture and the rest of the app look like.
-            let mut look = egui::Visuals::dark();
-            look.widgets.noninteractive.fg_stroke.color = egui::Color32::from_gray(225);
-            look.widgets.inactive.bg_fill = egui::Color32::from_gray(95);
-            look.weak_text_color = Some(egui::Color32::from_gray(180));
-            *ui.visuals_mut() = look;
-            egui::Frame::NONE.fill(egui::Color32::from_rgb(r, g, b)).inner_margin(egui::Margin::symmetric(8, 2)).show(ui, |ui| {
-                ui.set_width(ctx.content_rect().width() - 16.0);
+        let over = self.over;
+        let whole = ctx.content_rect();
+        let frame = egui::Frame::NONE.fill(over.bg);
+        let area = |name: &str, align| egui::Area::new(egui::Id::unique(name)).anchor(align, [0.0, 0.0]).fade_in(false);
+        let controls = area("controls", egui::Align2::LEFT_BOTTOM).show(ctx, |ui| {
+            *ui.visuals_mut() = over.visuals();
+            frame.inner_margin(Margin::symmetric(18, 6)).show(ui, |ui| {
+                ui.set_width(whole.width() - 36.0);
                 self.controls(ui, s);
             });
         });
-        let rect = area.response.rect.intersect(ctx.content_rect());
+        let bottom = controls.response.rect.intersect(whole);
+        let mut acts = vec![];
+        let list = self.playing.as_ref().is_some_and(|p| p.list).then(|| {
+            let size = vec2(LIST.min(whole.width() * 0.6), bottom.top() - whole.top());
+            let list = area("list", egui::Align2::LEFT_TOP).show(ctx, |ui| {
+                *ui.visuals_mut() = over.visuals();
+                frame.show(ui, |ui| {
+                    ui.set_min_size(size);
+                    ui.set_max_size(size);
+                    self.list_on_top(ui, &mut acts);
+                });
+            });
+            list.response.rect.intersect(whole)
+        });
+        let chosen = acts.iter().any(|a| matches!(a, Act::Play { .. }));
+        acts.into_iter().for_each(|a| self.act(a));
+        if let Some(p) = self.playing.as_mut().filter(|_| chosen) {
+            p.list = false;
+        }
         // One of the buttons may just have ended full screen, or the picture.
-        if !self.fullscreen() || self.playing.as_ref().is_none_or(|p| p.placed == [0; 4]) || rect.height() < 1.0 {
+        if !self.fullscreen() || self.playing.as_ref().is_none_or(|p| p.placed == [0; 4]) || bottom.height() < 1.0 {
             self.controls_gone();
             return;
         }
-        let scale = ctx.pixels_per_point();
-        let [x, y, w, h] = [rect.left(), rect.top(), rect.width(), rect.height()].map(|v| (v * scale).round() as i32);
-        self.lift_subtitles(h);
-        let overlay = self.overlay.get_or_insert_with(|| overlay::Overlay::new(self.window)).clone();
-        if !overlay.works() {
-            self.cut_video(h);
+        let window = self.window;
+        self.lift_subtitles((bottom.height() * ctx.pixels_per_point()).round() as i32);
+        let above = self.overlay.get_or_insert_with(|| overlay::Overlay::new(window, overlay::SOLID)).clone();
+        let beside = self.list_overlay.get_or_insert_with(|| overlay::Overlay::new(window, overlay::SOLID_LIST)).clone();
+        self.copied = above.works() && beside.works();
+        if list.is_none() {
+            beside.hide();
+        }
+        if !self.copied {
+            above.hide();
+            beside.hide();
+            self.holes = [Some(bottom), list].into_iter().flatten().collect();
             return;
         }
-        if overlay.want() {
-            ctx.request_repaint();
+        for (overlay, rect) in [(above, Some(bottom)), (beside, list)] {
+            let Some(rect) = rect else { continue };
+            if overlay.want() {
+                ctx.request_repaint();
+            }
+            let scale = ctx.pixels_per_point();
+            let at = [rect.left(), rect.top(), rect.width(), rect.height()].map(|v| (v * scale).round() as i32);
+            let copy = eframe::egui_glow::CallbackFn::new(move |info, painter| {
+                overlay.copy(painter.gl(), window, at, info.screen_size_px[1] as i32);
+            });
+            // After everything else, so that a tip within it is there too.
+            let last = egui::LayerId::new(egui::Order::Debug, egui::Id::unique("copy"));
+            ctx.layer_painter(last).add(egui::PaintCallback { rect, callback: std::sync::Arc::new(copy) });
         }
-        let window = self.window;
-        let copy = eframe::egui_glow::CallbackFn::new(move |info, painter| {
-            overlay.copy(painter.gl(), window, [x, y, w, h], info.screen_size_px[1] as i32);
+    }
+
+    /// The channels, or the episodes, at the left of the picture.
+    fn list_on_top(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
+        let over = self.over;
+        let name = match &self.view {
+            View::Show(n) => self.playlist.shows[*n].name.clone(),
+            View::Group(name) => name.clone(),
+            View::Favourites => "Favourites".into(),
+            _ => "All channels".into(),
+        };
+        egui::Frame::NONE.inner_margin(Margin { left: 14, right: 10, top: 14, bottom: 6 }).show(ui, |ui| {
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), egui::Sense::hover());
+            look::line(ui.painter(), rect.left_center() + vec2(8.0, 0.0), rect.width() - 80.0, &name, bold(17.0), over.text);
+            look::line_end(ui.painter(), rect.right_center() - vec2(8.0, 0.0), &look::count(self.rows.len()), plain(13.0), over.muted);
+            ui.add_space(4.0);
+            // What the chosen one is about has its place below the list.
+            let text = self.text_of_chosen();
+            let below = if text.is_empty() { 0.0 } else { 96.0 };
+            let size = vec2(ui.available_width(), (ui.available_height() - below).max(80.0));
+            ui.allocate_ui(size, |ui| self.list(ui, &over, true, acts));
+            if !text.is_empty() {
+                ui.add_space(8.0);
+                let g = ui.painter().layout_job(look::cut(&text, plain(13.5), over.text, ui.available_width() - 16.0, 4));
+                ui.painter().galley(ui.cursor().min + vec2(8.0, 0.0), g, over.text);
+            }
         });
-        // After the controls themselves, and before any tips.
-        ctx.layer_painter(area.response.layer_id).add(egui::PaintCallback { rect, callback: std::sync::Arc::new(copy) });
+    }
+
+    fn text_of_chosen(&mut self) -> String {
+        let Some(n) = self.selected.and_then(|r| self.item_at(r)) else { return String::new() };
+        let i = self.playlist.item(n);
+        if i.is_live() {
+            let text = self.guide.on_now(i.guide_id, now()).and_then(|p| p.text);
+            return self.texts.get(&self.guide, text).map_or(String::new(), |t| t.to_string());
+        }
+        let id = crate::info::number(&self.key_of(Row::Item(n)));
+        self.info_of(Row::Item(n)).map_or(String::new(), |i| id.and_then(|id| i.episodes.get(&id)).map(|e| e.plot.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| i.plot.clone()))
+    }
+
+    /// Whether there is a list to choose from in full screen: channels, or the episodes of a series.
+    fn has_list(&self) -> bool {
+        let Some(p) = &self.playing else { return false };
+        p.live || matches!(self.view, View::Show(_)) && self.next_or_previous(&p.key)
+    }
+
+    fn next_or_previous(&self, key: &str) -> bool {
+        (0..self.rows.len()).any(|r| self.item_at(r).is_some_and(|n| self.key_of(Row::Item(n)) == key))
+    }
+
+    fn toggle_list(&mut self) {
+        let Some(p) = &mut self.playing else { return };
+        if std::mem::take(&mut p.list) {
+            return;
+        }
+        let (key, live) = (p.key.clone(), p.live);
+        if !self.has_list() {
+            return;
+        }
+        let place = |app: &Self| (0..app.rows.len()).find(|r| app.item_at(*r).is_some_and(|n| app.key_of(Row::Item(n)) == key));
+        if live && (self.in_history() || place(self).is_none()) {
+            // It was started from somewhere else, such as the watch history.
+            self.act(Act::Section(data::Section::Live));
+            self.search.clear();
+            self.update_rows();
+        }
+        self.selected = place(self);
+        self.scroll_to = self.selected;
+        if let Some(p) = &mut self.playing {
+            p.list = true;
+        }
     }
 
     /// Full screen without controls, or no full screen.
     fn controls_gone(&mut self) {
-        if let Some(o) = &self.overlay {
+        for o in [&self.overlay, &self.list_overlay].into_iter().flatten() {
             o.hide();
         }
+        self.holes.clear();
         self.lift_subtitles(0);
-        self.cut_video(0);
+    }
+
+    /// Makes menus and tips visible that lie over the video. Call it last in a frame.
+    pub(crate) fn uncover_popups(&mut self, ctx: &egui::Context) {
+        let Some(p) = &self.playing else { return };
+        let (placed, scale) = (p.placed, ctx.pixels_per_point());
+        let mut rects = self.holes.clone();
+        ctx.memory(|m| {
+            for id in m.layer_ids().filter(|l| matches!(l.order, egui::Order::Foreground | egui::Order::Tooltip) && m.areas().is_visible(l)) {
+                rects.extend(m.area_rect(id.id));
+            }
+        });
+        let holes = rects.into_iter().filter_map(|r| {
+            let [x, y] = [placed[0], placed[1]];
+            let edge = |v: f32, from: i32, most: i32| ((v * scale).round() as i32 - from).clamp(0, most);
+            let hole = [edge(r.left(), x, placed[2]), edge(r.top(), y, placed[3]), edge(r.right(), x, placed[2]), edge(r.bottom(), y, placed[3])];
+            (hole[2] > hole[0] && hole[3] > hole[1]).then_some(hole)
+        });
+        self.cut_video(holes.collect());
     }
 
     /// Moves the subtitles up by this many pixels.
@@ -468,26 +598,38 @@ impl App {
         }
     }
 
-    /// Leaves the lowest part of VLC's window out, so that the controls beneath it can be seen.
-    fn cut_video(&mut self, by: i32) {
-        if std::mem::replace(&mut self.cut, by) == by {
+    /// Leaves these parts out of VLC's window, so that what the app draws there can be seen.
+    fn cut_video(&mut self, holes: Vec<[i32; 4]>) {
+        if self.cut == holes {
             return;
         }
         let Some(p) = &self.playing else { return };
-        use windows_sys::Win32::Graphics::Gdi::CreateRectRgn;
-        // Windows owns the region from here on.
-        let region = if by > 0 { unsafe { CreateRectRgn(0, 0, p.placed[2], p.placed[3] - by) } } else { std::ptr::null_mut() };
-        unsafe { windows_sys::Win32::Graphics::Gdi::SetWindowRgn(self.video as _, region, 1) };
+        use windows_sys::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, RGN_DIFF, SetWindowRgn};
+        unsafe {
+            let region = if holes.is_empty() { std::ptr::null_mut() } else { CreateRectRgn(0, 0, p.placed[2], p.placed[3]) };
+            for [left, top, right, bottom] in &holes {
+                let hole = CreateRectRgn(*left, *top, *right, *bottom);
+                CombineRgn(region, region, hole, RGN_DIFF);
+                DeleteObject(hole as _);
+            }
+            // Windows owns the region from here on.
+            SetWindowRgn(self.video as _, region, 1);
+        }
+        self.cut = holes;
+        self.ctx.request_repaint();
     }
 
     /// The video with its controls below it, beside the lists.
     pub(crate) fn player_side(&mut self, ui: &mut Ui, s: &Status, covered: bool) {
         self.controls_gone();
+        ui.spacing_mut().item_spacing.y = 0.0;
         let width = ui.available_width();
         let size = egui::vec2(width, (width * 9.0 / 16.0).min(ui.available_height() * 0.6));
         self.video(ui, size, s, !covered);
-        self.controls(ui, s);
-        ui.separator();
+        egui::Frame::NONE.fill(self.look.bg).inner_margin(Margin::symmetric(14, 6)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            self.controls(ui, s);
+        });
     }
 
     fn video(&mut self, ui: &mut Ui, size: egui::Vec2, s: &Status, visible: bool) {
@@ -513,13 +655,19 @@ impl App {
             self.add_subtitle(file);
         }
         let press = |k| ctx.input(|i| i.key_pressed(k));
+        if full && self.playing.as_ref().is_some_and(|p| p.list) {
+            return self.list_keys_on_top(ctx);
+        }
+        if full && press(Key::Enter) {
+            self.toggle_list();
+        }
         if press(Key::F) || press(Key::F11) {
             self.set_fullscreen(!full);
         }
         if press(Key::Space) {
             self.toggle_pause(s);
         }
-        if full || !self.settings.covers {
+        if full || !(self.covers_on() || self.guide_on()) {
             let at = self.playing.as_ref().map_or(0, |p| p.position);
             if press(Key::ArrowLeft) {
                 self.seek(at - 10_000);
@@ -550,8 +698,28 @@ impl App {
         }
     }
 
+    fn list_keys_on_top(&mut self, ctx: &egui::Context) {
+        let press = |k| ctx.input(|i| i.key_pressed(k));
+        let last = self.rows.len().saturating_sub(1);
+        let at = self.selected.unwrap_or(0);
+        let to = [(Key::ArrowDown, at + 1), (Key::ArrowUp, at.saturating_sub(1)), (Key::PageDown, at + 8), (Key::PageUp, at.saturating_sub(8))];
+        if let Some((_, to)) = to.into_iter().find(|(k, _)| press(*k)) {
+            self.act(Act::Select(to.min(last)));
+            self.scroll_to = self.selected;
+        }
+        if press(Key::Enter) {
+            self.toggle_list();
+            self.act(Act::Play { row: at, start: Start::Resume });
+        } else if press(Key::Escape) || press(Key::ArrowLeft) {
+            self.toggle_list();
+        } else if press(Key::F) || press(Key::F11) {
+            self.set_fullscreen(false);
+        }
+    }
+
     fn set_fullscreen(&mut self, on: bool) {
         if let Some(p) = &mut self.playing {
+            p.list = false;
             (p.fullscreen, p.mouse) = (on, Instant::now());
         }
         self.ctx.send_viewport_cmd(ViewportCommand::Fullscreen(on));
@@ -564,6 +732,10 @@ impl App {
         let px = |v: f32| (v * scale).round() as i32;
         let want = [px(rect.left()), px(rect.top()), px(rect.width()), px(rect.height())];
         if want != p.placed {
+            if want[2..] != p.placed[2..] && !self.cut.is_empty() {
+                // The parts left out belong to the earlier size.
+                self.cut = vec![[-1; 4]];
+            }
             p.placed = want;
             unsafe {
                 SetWindowPos(self.video as _, HWND_TOP, want[0], want[1], want[2], want[3], SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -576,7 +748,11 @@ impl App {
 
     fn controls(&mut self, ui: &mut Ui, s: &Status) {
         let sleep = self.sleep_notice();
+        let has_list = self.has_list();
         let Some(p) = &mut self.playing else { return };
+        let look = if p.fullscreen { self.over } else { self.look };
+        let time = now();
+        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
         let (live, at, length) = (p.live, p.target.map_or(p.position, |t| t.0), p.length);
         let mut jump = None;
         let busy = match &p.message {
@@ -587,7 +763,7 @@ impl App {
             None if p.good_since.is_none() || p.target.is_some() || p.flow.waiting => "Buffering…".into(),
             None => String::new(),
         };
-        let on_now = self.guide.on_now(&p.guide_id, now()).filter(|_| live).map(|p| p.title.to_string());
+        let on_now = self.guide.on_now(&p.guide_id, time).filter(|_| live);
         let stops = p.flow.stops(Instant::now());
         let slow = stops >= 2 && matches!(p.origin, Origin::Link(_));
         let short = s.arriving > 0.0 && s.arriving < s.needed * 0.95;
@@ -599,20 +775,36 @@ impl App {
         };
         let (key, p_title) = (p.key.clone(), p.title.clone());
         let (running, tracks, fullscreen) = (s.state == State::Playing && !p.paused_live, p.tracks, p.fullscreen);
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            // The state comes first, so that a long title can't push it out of view.
-            if !busy.is_empty() {
-                ui.label(RichText::new(busy).color(ui.visuals().warn_fg_color));
-            }
-            let title = [Some(p.title.clone()), on_now].into_iter().flatten().collect::<Vec<_>>().join("  –  ");
-            ui.add(Label::new(RichText::new(title).strong()).truncate());
-        });
+        // What is playing. The state comes first, so that a long title can't push it out of view.
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), egui::Sense::hover());
+        let (painter, middle) = (ui.painter().clone(), rect.center().y);
+        let mut x = rect.left();
+        let mut end = rect.right();
+        if fullscreen {
+            end -= look::line_end(&painter, pos2(end, middle), &crate::when(time, "%H:%M"), bold(15.0), look.text) + 18.0;
+        }
+        if let Some(e) = on_now.as_ref().filter(|_| busy.is_empty()) {
+            end -= look::line_end(&painter, pos2(end, middle), &browse::left((e.stop - time) * 1000), plain(12.5), look.muted) + 12.0;
+        }
+        if busy.is_empty() {
+            painter.circle_filled(pos2(x + 4.0, middle), 4.0, if live { look.alert } else { look.accent_line });
+            x += 16.0;
+        } else {
+            x += look::line(&painter, pos2(x, middle), end - x, &busy, bold(14.0), look.alert) + 12.0;
+        }
+        x += look::line(&painter, pos2(x, middle), (end - x) * if on_now.is_some() { 0.6 } else { 1.0 }, &p.title, bold(14.5), look.text) + 12.0;
+        if let Some(e) = &on_now {
+            look::line(&painter, pos2(x, middle), end - x, e.title, plain(14.5), look.text);
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 3.0), egui::Sense::hover());
+            look::progress(ui.painter(), rect, e.part(time), look.accent_line, look.line);
+        }
         if !live {
             ui.horizontal(|ui| {
-                ui.monospace(data::clock(at));
+                ui.spacing_mut().item_spacing.x = 10.0;
+                let clock = |ui: &mut Ui, ms: i64| ui.label(RichText::new(data::clock(ms)).size(13.0).color(look.muted));
+                clock(ui, at);
                 let mut value = at as f64 / 1000.0;
-                ui.spacing_mut().slider_width = (ui.available_width() - 80.0).max(60.0);
+                ui.spacing_mut().slider_width = (ui.available_width() - 66.0).max(60.0);
                 let slider = ui.add_enabled(length > 0, Slider::new(&mut value, 0.0..=(length as f64 / 1000.0).max(1.0)).show_value(false).trailing_fill(true));
                 if slider.dragged() || slider.changed() {
                     p.target = Some(((value * 1000.0) as i64, Instant::now()));
@@ -622,7 +814,7 @@ impl App {
                 }
                 // Arrow keys belong to the player, not to the slider.
                 slider.surrender_focus();
-                ui.monospace(data::clock(length));
+                clock(ui, length);
             });
         }
         let (mut stop, mut download, mut buffer, mut lighter) = (false, false, None, None);
@@ -630,71 +822,84 @@ impl App {
             if p.lighter.is_none() {
                 p.lighter = Some(lighter_copies(&self.playlist, &self.account.id, &p.key));
             }
-            ui.add(Label::new(RichText::new(notice).color(ui.visuals().warn_fg_color)).wrap());
+            ui.add(Label::new(RichText::new(notice).color(look.alert)).wrap());
             // What can be done about it, each as a button that does it.
             ui.horizontal_wrapped(|ui| {
                 for (key, name, tip) in p.lighter.iter().flatten() {
-                    if ui.button(format!("Play the lighter version: {name}")).on_hover_text(tip).clicked() {
+                    if look::small_button(ui, &look, &format!("Play the lighter version: {name}")).on_hover_text(tip).clicked() {
                         lighter = Some(key.clone());
                     }
                 }
                 if !live {
-                    download = ui.button("Download and play when ready").on_hover_text("Stops now, and goes on from here once enough is there").clicked();
+                    download = look::small_button(ui, &look, "Download and play when ready").on_hover_text("Stops now, and goes on from here once enough is there").clicked();
                 }
                 if let Some(seconds) = self.settings.larger_buffer(live) {
                     let tip = if short { "Helps only if the slow moment passes. The picture starts again" } else { "The picture starts again, and stops less often" };
-                    if ui.button(format!("Fetch {seconds} seconds ahead")).on_hover_text(tip).clicked() {
+                    if look::small_button(ui, &look, &format!("Fetch {seconds} seconds ahead")).on_hover_text(tip).clicked() {
                         buffer = Some(seconds);
                     }
                 }
             });
         }
-        ui.horizontal_wrapped(|ui| {
-            if ui.add(Button::new(if running { "⏸ Pause" } else { "▶ Play" }).min_size(egui::vec2(84.0, 0.0))).on_hover_text("Space").clicked() {
+        ui.horizontal(|ui| {
+            let size = if fullscreen { 38.0 } else { 34.0 };
+            let button = |ui: &mut Ui, icon: Icon, name: &str, on: bool| look::icon_button(ui, &look, icon, name, on, size).clicked();
+            if button(ui, if running { Icon::Pause } else { Icon::Play }, if running { "Pause (Space)" } else { "Play (Space)" }, false) {
                 self.toggle_pause(s);
             }
-            let star = self.picks.0.get(&self.account.id).is_some_and(|f| f.has(&key));
-            if self.plays_from(&self.account.id) && ui.button(if star { "★" } else { "☆" }).on_hover_text("Favourite").clicked() {
-                self.toggle_favourite(&key, &p_title);
-            }
-            stop = ui.button("■ Stop").on_hover_text(if fullscreen { "Stop and return to the lists" } else { "Esc" }).clicked();
             if live {
-                if ui.button("Previous channel").clicked() {
+                if button(ui, Icon::Previous, "Previous channel (Page Up)", false) {
                     self.step(false);
                 }
-                if ui.button("Next channel").clicked() {
+                if button(ui, Icon::Next, "Next channel (Page Down)", false) {
                     self.step(true);
                 }
             } else {
-                if ui.button("−10 s").clicked() {
+                if button(ui, Icon::Back, "10 seconds back (←)", false) {
                     jump = Some(at - 10_000);
                 }
-                if ui.button("+30 s").clicked() {
+                if button(ui, Icon::Forward, "30 seconds forward (→)", false) {
                     jump = Some(at + 30_000);
                 }
             }
-            if self.next_episode().is_some() && ui.button("Next episode").clicked() {
+            if self.next_episode().is_some() && button(ui, Icon::NextEpisode, "Next episode", false) {
                 self.play_next_episode();
             }
-            if ui.button(if fullscreen { "Exit full screen" } else { "Full screen" }).on_hover_text("F, or double-click the video").clicked() {
-                self.set_fullscreen(!fullscreen);
+            stop = button(ui, Icon::Stop, if fullscreen { "Stop and return to the lists" } else { "Stop (Esc)" }, false);
+            if fullscreen && has_list && button(ui, Icon::List, "The list (Enter)", self.playing.as_ref().is_some_and(|p| p.list)) {
+                self.toggle_list();
             }
-            if ui.add_enabled(s.state != State::Opening, Button::selectable(tracks, "Subtitles, audio, timer")).clicked()
-                && let Some(p) = &mut self.playing
-            {
-                p.tracks = !p.tracks;
-            }
-            ui.spacing_mut().slider_width = 110.0;
-            // A slider does not go to the next line by itself, and would make the panel too wide.
-            if ui.available_size_before_wrap().x < 190.0 {
-                ui.end_row();
-            }
-            ui.label("Volume");
-            let volume = ui.add(Slider::new(&mut self.settings.volume, 0..=125).show_value(false));
-            if volume.changed() {
-                self.change_volume(0);
-            }
-            volume.surrender_focus();
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if button(ui, if fullscreen { Icon::FullEnd } else { Icon::Full }, if fullscreen { "Exit full screen (F)" } else { "Full screen (F, or double-click the video)" }, false) {
+                    self.set_fullscreen(!fullscreen);
+                }
+                if s.state != State::Opening && button(ui, Icon::Subtitles, "Subtitles, audio and sleep timer", tracks)
+                    && let Some(p) = &mut self.playing
+                {
+                    p.tracks = !p.tracks;
+                }
+                let star = self.picks.0.get(&self.account.id).is_some_and(|f| f.has(&key));
+                if self.plays_from(&self.account.id) && button(ui, if star { Icon::StarFull } else { Icon::Star }, if star { "Remove from favourites" } else { "Add to favourites" }, star) {
+                    self.toggle_favourite(&key, &p_title);
+                }
+                // The sound gets the room that is left.
+                let room = ui.available_width();
+                if room > size + 50.0 {
+                    ui.spacing_mut().slider_width = (room - size - 16.0).min(110.0);
+                    let volume = ui.add(Slider::new(&mut self.settings.volume, 0..=125).show_value(false).trailing_fill(true)).on_hover_text("Volume");
+                    if volume.changed() {
+                        self.change_volume(0);
+                    }
+                    volume.surrender_focus();
+                }
+                let quiet = self.settings.volume == 0;
+                if room > size && button(ui, if quiet { Icon::Mute } else { Icon::Volume }, if quiet { "Sound on" } else { "Sound off" }, false) {
+                    let to = if quiet { self.loud.max(20) } else { 0 };
+                    self.loud = self.settings.volume;
+                    self.settings.volume = to;
+                    self.change_volume(0);
+                }
+            });
         });
         if let Some(n) = lighter.and_then(|key| self.find(&key)) {
             self.act(Act::Version(n));
@@ -719,56 +924,59 @@ impl App {
             return;
         }
         if tracks {
-            // Shown in a row, because a pop-up menu would end up behind the video.
-            for (name, list, current, make) in [("Subtitles", &s.subtitles, s.subtitle_now, Command::Subtitle as fn(i32) -> Command), ("Audio", &s.audio, s.audio_now, Command::Audio)] {
-                ui.horizontal_wrapped(|ui| {
-                    ui.weak(name);
-                    if list.is_empty() {
-                        ui.weak("none");
-                    }
-                    for (id, label) in list {
-                        let shown = if *id < 0 { "Off" } else { label };
-                        if ui.selectable_label(*id == current, shown).clicked() {
-                            self.send(make(*id));
-                            if name == "Subtitles" {
-                                self.settings.subtitle = Some(if *id < 0 { String::new() } else { language(label).to_string() });
-                                self.settings.save();
-                            } else if *id >= 0 && label.contains('[') {
-                                // "Track 2" without a language means something else in every file.
-                                self.settings.audio = Some(language(label).to_string());
-                                self.settings.save();
-                            }
-                        }
-                    }
-                    if name == "Subtitles" {
-                        ui.separator();
-                        if ui.button("Open subtitle file…").on_hover_text("You can also drop the file on the window").clicked()
-                            && let Some(file) = pick_subtitle(self.window)
-                        {
-                            self.add_subtitle(file);
-                        }
-                        ui.label("Timing");
-                        for (by, text) in [(-500, "−0.5 s"), (500, "+0.5 s")] {
-                            if ui.button(text).clicked()
-                                && let Some(p) = &mut self.playing
-                            {
-                                p.subtitle_delay += by;
-                                let ms = p.subtitle_delay;
-                                self.send(Command::SubtitleDelay(ms));
-                            }
-                        }
-                        let delay = self.playing.as_ref().map_or(0, |p| p.subtitle_delay);
-                        ui.weak(format!("{:+.1} s", delay as f64 / 1000.0));
-                    }
-                });
-            }
+            self.track_rows(ui, &look, s);
+            self.extra_rows(ui, &look, live);
+            ui.add_space(4.0);
         }
-        if tracks {
-            self.extra_rows(ui, live);
-        }
-        ui.add_space(4.0);
         if let Some(ms) = jump {
             self.seek(ms);
+        }
+    }
+
+    /// Shown in rows below the video, where they stay while one tries them out.
+    fn track_rows(&mut self, ui: &mut Ui, look: &look::Look, s: &Status) {
+        for (name, list, current, make) in [("Subtitles", &s.subtitles, s.subtitle_now, Command::Subtitle as fn(i32) -> Command), ("Audio", &s.audio, s.audio_now, Command::Audio)] {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                look::label(ui, name, Some(80.0), 30.0);
+                if list.is_empty() {
+                    look::label(ui, "None", None, 30.0);
+                }
+                for (id, label) in list {
+                    let shown = if *id < 0 { "Off" } else { label };
+                    if look::chip(ui, look, shown, *id == current).clicked() {
+                        self.send(make(*id));
+                        if name == "Subtitles" {
+                            self.settings.subtitle = Some(if *id < 0 { String::new() } else { language(label).to_string() });
+                            self.settings.save();
+                        } else if *id >= 0 && label.contains('[') {
+                            // "Track 2" without a language means something else in every file.
+                            self.settings.audio = Some(language(label).to_string());
+                            self.settings.save();
+                        }
+                    }
+                }
+                if name != "Subtitles" {
+                    return;
+                }
+                if look::small_button(ui, look, "Open subtitle file…").on_hover_text("You can also drop the file on the window").clicked()
+                    && let Some(file) = pick_subtitle(self.window)
+                {
+                    self.add_subtitle(file);
+                }
+                look::label(ui, "Timing", None, 30.0);
+                for (by, text) in [(-500, "−0.5 s"), (500, "+0.5 s")] {
+                    if look::small_button(ui, look, text).clicked()
+                        && let Some(p) = &mut self.playing
+                    {
+                        p.subtitle_delay += by;
+                        let ms = p.subtitle_delay;
+                        self.send(Command::SubtitleDelay(ms));
+                    }
+                }
+                let delay = self.playing.as_ref().map_or(0, |p| p.subtitle_delay);
+                look::label(ui, &format!("{:+.1} s", delay as f64 / 1000.0), None, 30.0);
+            });
         }
     }
 }

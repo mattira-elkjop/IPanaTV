@@ -1,4 +1,5 @@
 //! Settings, watch history, favourites and the list of downloads, kept as small files in the user's profile.
+use crate::look::THEMES;
 use crate::{accounts::Account, data::Section, order::Sort, secret};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::{BTreeSet, HashMap};
@@ -119,15 +120,22 @@ fn take_over<T: Serialize>(name: &str, value: &T) {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(default)]
 pub struct Settings {
     pub accounts: Vec<Account>,
     /// Id of the playlist in use.
     pub active: String,
     pub volume: i32,
-    /// Show covers in a grid instead of a list.
-    pub covers: bool,
+    /// The two colours that all others follow from.
+    pub background: [u8; 3],
+    pub accent: [u8; 3],
+    /// Low rows without descriptions.
+    pub compact: bool,
+    /// Films and series as a list instead of covers.
+    pub film_list: bool,
+    /// Channels as a TV guide instead of a list.
+    pub guide_view: bool,
     /// Name of the last chosen subtitle track, chosen again when a stream has it. Empty means off.
     pub subtitle: Option<String>,
     /// Fetch covers and logos from the servers named in the playlist.
@@ -158,7 +166,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { accounts: vec![], active: String::new(), volume: 100, covers: false, subtitle: None, images: true, section: Section::Live, side: 0.42, live_buffer: 10, film_buffer: 10, refresh_hours: 12, next_episode: false, audio: None, sort: Sort::Playlist, descending: false, find_covers: false, tmdb_key: String::new(), update_check: true, update_auto: false }
+        Self { accounts: vec![], active: String::new(), volume: 100, background: THEMES[0].1, accent: THEMES[0].2, compact: false, film_list: false, guide_view: false, subtitle: None, images: true, section: Section::Live, side: 0.42, live_buffer: 10, film_buffer: 10, refresh_hours: 12, next_episode: false, audio: None, sort: Sort::Playlist, descending: false, find_covers: false, tmdb_key: String::new(), update_check: true, update_auto: false }
     }
 }
 

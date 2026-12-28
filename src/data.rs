@@ -17,7 +17,6 @@ pub enum Section {
 }
 
 impl Section {
-    pub const EVERY: [Section; 4] = [Section::Live, Section::Movies, Section::Series, Section::All];
     pub fn name(self) -> &'static str {
         ["Live TV", "Movies", "Series", "All"][self as usize]
     }
@@ -417,6 +416,14 @@ pub fn without_quality(title: &str) -> String {
     let end = title.split_whitespace().rev().take_while(|w| title_words(w).all(|(_, quality)| quality)).count();
     let words: Vec<&str> = title.split_whitespace().collect();
     words[..words.len() - end].join(" ").trim_matches([' ', '-', '|', ':']).to_string()
+}
+
+/// "Film" of "Film (2024)", if it ends with this year.
+pub fn without_year(title: &str, year: u16) -> &str {
+    let t = title.trim_end();
+    let short = [format!("({year})"), format!("[{year}]"), format!(" {year}")].iter().find_map(|y| t.strip_suffix(y.as_str())).unwrap_or(t);
+    let short = short.trim_end_matches([' ', '-', '–', '|', ',']);
+    if short.is_empty() { t } else { short }
 }
 
 /// How much a copy probably needs, going by its name. Only good for comparing copies of one title.

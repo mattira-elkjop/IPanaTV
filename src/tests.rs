@@ -337,13 +337,13 @@ fn when_a_download_can_be_watched() {
 fn see_through_controls() {
     let [r, g, b] = overlay::BACKGROUND;
     let mut p = [[r, g, b, 255], [r, g, b, 0], [255, 255, 255, 255], [60, 60, 60, 255]].concat();
-    assert!(overlay::see_through(&mut p));
+    assert!(overlay::see_through(&mut p, overlay::SOLID));
     // The background lets the picture through, white text and buttons are solid.
     assert!(p[3] < 200 && p[3] == p[7] && p[8..12] == [255; 4] && p[15] > p[3]);
     // Windows wants no colour brighter than its solidity.
     assert!(p.chunks(4).all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]));
     // Something else than the controls was read.
-    assert!(!overlay::see_through(&mut [0; 64]) && !overlay::see_through(&mut [200; 64]));
+    assert!(!overlay::see_through(&mut [0; 64], 175) && !overlay::see_through(&mut [200; 64], 175));
 }
 
 #[test]

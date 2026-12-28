@@ -1,5 +1,6 @@
 //! What happens around playback: marking titles as watched, the next episode by itself, the sleep
 //! timer, and going back to the last channel.
+use crate::look::{self, Look};
 use crate::player_page::Playing;
 use crate::vlc::{State, Status};
 use crate::shows::{self, Progress};
@@ -133,23 +134,24 @@ impl App {
     }
 
     /// The rows with the sleep timer and the next episode, below the subtitles and sound.
-    pub(crate) fn extra_rows(&mut self, ui: &mut Ui, live: bool) {
+    pub(crate) fn extra_rows(&mut self, ui: &mut Ui, look: &Look, live: bool) {
         ui.horizontal_wrapped(|ui| {
-            ui.weak("Sleep timer");
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+            look::label(ui, "Sleep timer", Some(80.0), 30.0);
             let sleep = &mut self.extras.sleep;
-            if ui.selectable_label(sleep.is_none(), "Off").clicked() {
+            if look::chip(ui, look, "Off", sleep.is_none()).clicked() {
                 *sleep = None;
             }
             for minutes in [15, 30, 60, 90] {
-                if ui.button(format!("{minutes} min")).clicked() {
+                if look::small_button(ui, look, &format!("{minutes} min")).clicked() {
                     *sleep = Some(Sleep::At(Instant::now() + Duration::from_secs(minutes * 60)));
                 }
             }
-            if !live && ui.selectable_label(*sleep == Some(Sleep::End), "When this ends").clicked() {
+            if !live && look::chip(ui, look, "When this ends", *sleep == Some(Sleep::End)).clicked() {
                 *sleep = Some(Sleep::End);
             }
             if let Some(Sleep::At(t)) = *sleep {
-                ui.weak(format!("Stops in {}", data::clock(t.saturating_duration_since(Instant::now()).as_millis() as i64)));
+                look::label(ui, &format!("Stops in {}", data::clock(t.saturating_duration_since(Instant::now()).as_millis() as i64)), None, 30.0);
             }
         });
         if self.next_episode().is_some() && ui.checkbox(&mut self.settings.next_episode, "Play the next episode by itself").changed() {
@@ -385,11 +387,12 @@ impl App {
             return;
         }
         ui.horizontal_wrapped(|ui| {
-            ui.weak("New episodes");
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+            look::label(ui, "New episodes", None, 28.0);
             for (n, p) in news {
                 let tip = if p.caught_up() { "You had watched every episode of this series, and now it goes on" } else { "You have started this series" };
                 let name = format!("      {}: {} new", self.playlist.shows[n].name, p.new);
-                let button = ui.add(egui::Button::new(name)).on_hover_text(tip);
+                let button = look::small_button(ui, &self.look, &name).on_hover_text(tip);
                 let at = button.rect.left_center() + egui::vec2(24.0, 0.0);
                 badge(ui.painter(), at, "", p.caught_up());
                 if button.clicked() {

@@ -247,19 +247,20 @@ impl Images {
     }
 
     /// Draws the image inside `rect`, or the first letter of the title while there is none.
-    pub fn paint(&mut self, ui: &egui::Ui, rect: egui::Rect, url: &str, title: &str, about: impl FnOnce() -> Option<About>) {
+    pub fn paint(&mut self, ui: &egui::Ui, look: &crate::look::Look, rect: egui::Rect, url: &str, title: &str, about: impl FnOnce() -> Option<About>) {
         match self.cover(url, about) {
             Some(t) => {
                 let size = t.resolution_vec2();
                 let fit = size * (rect.width() / size.x).min(rect.height() / size.y);
                 let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-                ui.painter().image(t.id(), egui::Rect::from_center_size(rect.center(), fit), uv, egui::Color32::WHITE);
+                let at = egui::Rect::from_center_size(rect.center(), fit);
+                ui.painter().add(egui::epaint::RectShape::filled(at, 5.0, egui::Color32::WHITE).with_texture(t.id(), uv));
             }
             None => {
-                ui.painter().rect_filled(rect, 4.0, ui.visuals().widgets.noninteractive.bg_fill.gamma_multiply(0.6));
-                let letter = title.chars().find(|c| c.is_alphanumeric()).map(String::from).unwrap_or_default();
+                ui.painter().rect_filled(rect, 6.0, if look.dark { look.raised } else { look.line });
+                let letter = title.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_default();
                 let font = egui::FontId::proportional(rect.height().min(rect.width()) * 0.5);
-                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, letter, font, ui.visuals().weak_text_color());
+                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, letter, font, look.muted);
             }
         }
     }

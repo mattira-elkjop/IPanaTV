@@ -1,12 +1,16 @@
 #![windows_subsystem = "windows"]
 //! IPanaTV: browse a playlist, watch with the built-in VLC engine, and resume where you stopped.
+mod about;
 mod accounts;
+mod browse;
 mod data;
 mod extras;
 mod finder;
 mod guide;
+mod icons;
 mod images;
 mod info;
+mod look;
 mod media;
 mod net;
 mod overlay;
@@ -14,10 +18,12 @@ mod order;
 mod player_page;
 mod playlists;
 mod secret;
+mod settings;
 mod shows;
 mod store;
 #[cfg(test)]
 mod tests;
+mod timeline;
 mod update;
 mod vlc;
 
@@ -25,8 +31,7 @@ use chrono::{Local, TimeZone};
 use accounts::Account;
 use data::{Playlist, Section};
 use guide::Guide;
-use eframe::egui::{self, Align, Button, Key, Label, Layout, Panel, RichText, Sense, TextEdit, Ui};
-use egui_extras::{Column, TableBuilder};
+use eframe::egui::{self, Ui};
 use finder::About;
 use order::{Only, Sort};
 use player_page::{Playing, Start};
@@ -37,11 +42,6 @@ use std::time::{Duration, Instant};
 use store::{AllPicks, Downloads, History, Picks, Settings, Watched};
 use vlc::Source;
 
-const ROW: f32 = 40.0;
-const THUMB: egui::Vec2 = egui::vec2(56.0, 34.0);
-/// A cover with its title in the grid.
-const COVER: egui::Vec2 = egui::vec2(150.0, 225.0);
-const COVER_TEXT: f32 = 44.0;
 const NOT_SAVED: &str = "Your watch history or favourites could not be saved. Is the disk full? The earlier copy is kept.";
 /// After a refresh that failed, the next one waits this long.
 const RETRY: Duration = Duration::from_secs(1800);
@@ -67,6 +67,7 @@ enum View {
     Favourites,
     Continue,
     History,
+    Downloads,
     /// The episodes of a series, by its number.
     Show(usize),
 }
@@ -77,6 +78,8 @@ enum Row {
     Item(usize),
     Show(usize),
     Past(usize),
+    /// A downloaded file.
+    File(usize),
 }
 
 enum Act {
@@ -84,19 +87,28 @@ enum Act {
     Open(usize),
     Back,
     Season(Option<u16>),
-    Episode(usize),
-    FavouriteShow(usize),
+    /// A title by its number in the playlist, whatever the list shows.
+    PlayItem(usize, Start),
     Sort(Sort, bool),
     Only(Only),
     Show(View),
     Section(Section),
     Select(usize),
-    Covers(bool),
+    /// Films and series as a list, or as covers.
+    FilmList(bool),
+    /// Channels as a TV guide, or as a list.
+    GuideView(bool),
+    /// Which favourites to show.
+    Part(Section),
+    /// The programme in the TV guide that is chosen, by the channel's name there and its start.
+    Programme(Option<(String, i64)>),
     Play { row: usize, start: Start },
-    PlayFile(usize),
+    /// The download with this key.
+    PlayFile(String),
+    /// A title or a series, not an entry of the history.
+    Favourite(Row),
+    /// These take a number in the playlist, not a row.
     Download(usize),
-    /// These four take a number in the playlist, not a row.
-    Favourite(usize),
     Version(usize),
     CheckSpeed(usize),
     DownloadAndPlay(usize),
@@ -164,18 +176,36 @@ struct App {
     found: Vec<Option<usize>>,
     /// Covers per line in the grid, for the arrow keys.
     columns: usize,
-    grid_top: f32,
+    list_top: f32,
     selected: Option<usize>,
     scroll_to: Option<usize>,
     search: String,
     group_search: String,
     status: String,
-    playlists: Option<playlists::Window>,
+    /// The page of the settings that is open instead of the lists.
+    page: Option<settings::Page>,
+    unsaved: bool,
+    playlists: playlists::Window,
+    look: look::Look,
+    /// The colours of what is drawn over the picture.
+    over: look::Look,
+    /// What programmes are about, and films and series.
+    texts: guide::Reader,
+    infos: info::Infos,
+    /// The title that was chosen last, and since when.
+    rested: (String, Instant),
+    /// The key of what is playing, and its number in the playlist.
+    here: (String, Option<usize>),
+    /// Which favourites are shown.
+    part: Section,
+    programme: Option<(String, i64)>,
+    /// The time at the left edge of the TV guide, if the user has moved it, and the seconds it shows.
+    guide_from: Option<i64>,
+    guide_span: i64,
     confirm_clear: bool,
     download: Option<net::Download>,
     /// Play the download as soon as it can be watched without stops.
     play_when_ready: bool,
-    settings_open: bool,
     updates: update::Updates,
     images: images::Images,
     playing: Option<Playing>,
@@ -183,8 +213,15 @@ struct App {
     video: isize,
     /// The controls in full screen, how far they lift the subtitles, and the part cut out of the video.
     overlay: Option<overlay::Overlay>,
+    /// The same for the list over the picture.
+    list_overlay: Option<overlay::Overlay>,
     lifted: i32,
-    cut: i32,
+    /// What is drawn over the picture that has to show through it, if copying does not work.
+    holes: Vec<egui::Rect>,
+    copied: bool,
+    /// The volume to go back to after silence.
+    loud: i32,
+    cut: Vec<[i32; 4]>,
     window: isize,
     next_id: u64,
     /// A text field had the keyboard at the end of the last frame.
@@ -203,10 +240,6 @@ fn modified(path: PathBuf) -> Option<std::time::SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-fn updated(path: PathBuf) -> String {
-    modified(path).map_or("not loaded yet".into(), |t| format!("updated {}", chrono::DateTime::<Local>::from(t).format("%Y-%m-%d %H:%M")))
-}
-
 fn fonts(ctx: &egui::Context) {
     // Windows' own fonts: a native look and most alphabets, without adding to the app's size.
     let mut fonts = egui::FontDefinitions::default();
@@ -217,25 +250,21 @@ fn fonts(ctx: &egui::Context) {
         let list = fonts.families.entry(egui::FontFamily::Proportional).or_default();
         list.insert(n.min(list.len()), file.into());
     }
+    let mut bold = fonts.families[&egui::FontFamily::Proportional].clone();
+    if let Ok(bytes) = std::fs::read(dir.join("seguisb.ttf")) {
+        fonts.font_data.insert("bold".into(), Arc::new(egui::FontData::from_owned(bytes)));
+        bold.insert(0, "bold".into());
+    }
+    fonts.families.insert(egui::FontFamily::Name("bold".into()), bold);
     ctx.set_fonts(fonts);
     ctx.all_styles_mut(|s| {
         for font in s.text_styles.values_mut() {
             font.size *= 1.12;
         }
         s.spacing.button_padding = egui::vec2(10.0, 5.0);
+        // Nothing fades or slides: what is chosen is there at once, also on a slow computer.
+        s.animation_time = 0.0;
     });
-}
-
-/// How far the download of a new version is.
-fn update_bar(ui: &mut Ui, got: u64, size: u64) {
-    let mb = |b: u64| b as f64 / 1e6;
-    let text = match size {
-        0 => format!("{:.1} MB", mb(got)),
-        s if got >= s => "Unpacking…".to_string(),
-        s => format!("{:.1} of {:.1} MB", mb(got), mb(s)),
-    };
-    let part = if size > 0 { (got as f32 / size as f32).min(1.0) } else { 0.0 };
-    ui.add(egui::ProgressBar::new(part).desired_width(ui.available_width().min(310.0)).text(text));
 }
 
 impl App {
@@ -243,10 +272,23 @@ impl App {
         fonts(&cc.egui_ctx);
         let (outbox, inbox) = mpsc::channel();
         let settings = Settings::load();
-        let playlists = settings.accounts.is_empty().then(Default::default);
+        let page = settings.accounts.is_empty().then_some(settings::Page::Playlists);
+        let wake = || { let ctx = cc.egui_ctx.clone(); move || ctx.request_repaint() };
         let mut app = App {
             ctx: cc.egui_ctx.clone(),
-            playlists,
+            page,
+            unsaved: false,
+            playlists: Default::default(),
+            look: look::Look::new(settings.background, settings.accent),
+            over: look::Look::over_video(settings.accent),
+            texts: guide::Reader::new(wake()),
+            infos: info::Infos::new(wake()),
+            rested: (String::new(), Instant::now()),
+            here: Default::default(),
+            part: Section::All,
+            programme: None,
+            guide_from: None,
+            guide_span: 0,
             account: Account::default(),
             settings,
             history: History::load(),
@@ -276,7 +318,7 @@ impl App {
             rows: vec![],
             found: vec![],
             columns: 1,
-            grid_top: 0.0,
+            list_top: 0.0,
             images: images::Images::new(cc.egui_ctx.clone()),
             selected: None,
             scroll_to: None,
@@ -286,18 +328,22 @@ impl App {
             confirm_clear: false,
             download: None,
             play_when_ready: false,
-            settings_open: false,
             updates: Default::default(),
             playing: None,
             player: None,
             video: 0,
             overlay: None,
+            list_overlay: None,
             lifted: 0,
-            cut: 0,
+            holes: vec![],
+            copied: false,
+            loud: 100,
+            cut: vec![],
             window: 0,
             next_id: 0,
             typing: false,
         };
+        app.dress();
         app.activate(&app.settings.active.clone(), false);
         if let Some(problem) = update::last_problem() {
             app.status = problem;
@@ -332,6 +378,9 @@ impl App {
         (self.view, self.search, self.group_search, self.status) = (View::All, String::new(), String::new(), String::new());
         self.scroll_to = Some(0);
         (self.edit_groups, self.back, self.season, self.only) = (false, None, None, Only::Everything);
+        (self.programme, self.guide_from) = (None, None);
+        self.texts.clear();
+        self.infos.clear();
         self.arrange();
         self.update_rows();
         self.loading = [false; 2];
@@ -373,7 +422,7 @@ impl App {
             return;
         }
         if links.is_empty() {
-            self.status = "This playlist names no TV guide. You can add a guide link under Playlists.".into();
+            self.status = "This playlist names no TV guide. You can add a guide link under Settings, Playlists.".into();
             return;
         }
         self.tried[1] = Some(Instant::now());
@@ -386,7 +435,7 @@ impl App {
     fn refresh_when_due(&mut self) {
         let hours = self.settings.refresh_hours;
         let due = |tried: Option<Instant>, file: PathBuf| tried.is_none_or(|t| t.elapsed() > RETRY) && store::refresh_due(hours, age(file), false);
-        if self.playing.is_some() || self.download.is_some() || self.loading != [false; 2] || self.account.link.is_empty() || self.playlists.is_some() {
+        if self.playing.is_some() || self.download.is_some() || self.loading != [false; 2] || self.account.link.is_empty() || self.playlists.editing() {
             return;
         }
         if due(self.tried[0], self.account.playlist_file()) {
@@ -451,7 +500,10 @@ impl App {
                     };
                     self.opened[1] = self.opened[1].or_else(running_for);
                 }),
-                What::Guide(r) => r.map(|guide| self.guide = guide),
+                What::Guide(r) => r.map(|guide| {
+                    self.guide = guide;
+                    self.texts.clear();
+                }),
                 What::Expiry(_) => continue,
             };
             match result {
@@ -607,6 +659,7 @@ impl App {
             }
         }
         self.after = Default::default();
+        self.here = Default::default();
         self.numbered = self.playlist.items().take(200).any(|i| order::number(i.url).is_some());
         found.sort_by_key(|f| f.0);
         self.favourites = found.into_iter().map(|(_, n)| n).collect();
@@ -625,6 +678,7 @@ impl App {
                 data::show_key(&self.account.id, &self.playlist.groups[show.group].name, &show.name)
             }
             Row::Past(n) => self.history.entries[n].key.clone(),
+            Row::File(n) => self.downloads.files[n].key.clone(),
         }
     }
 
@@ -633,6 +687,7 @@ impl App {
             Row::Item(n) => self.playlist.item(n).title,
             Row::Show(n) => &self.playlist.shows[n].name,
             Row::Past(n) => &self.history.entries[n].title,
+            Row::File(n) => self.downloads.files[n].path.file_stem().and_then(|n| n.to_str()).unwrap_or("?"),
         }
     }
 
@@ -706,7 +761,7 @@ impl App {
                 self.playlist.shows[n].episodes.iter().all(|e| each(e.item as usize)) || self.progress(n, seen).caught_up()
             }
             Row::Show(n) => self.playlist.shows[n].episodes.iter().any(|e| each(e.item as usize)),
-            Row::Past(_) => true,
+            Row::Past(_) | Row::File(_) => true,
         }
     }
 
@@ -718,7 +773,7 @@ impl App {
         let best = |row: &Row, value: &dyn Fn(usize) -> Option<u64>| match row {
             Row::Item(n) => value(*n),
             Row::Show(s) => list.shows[*s].episodes.iter().filter_map(|e| value(e.item as usize)).max(),
-            Row::Past(_) => None,
+            Row::Past(_) | Row::File(_) => None,
         };
         match self.settings.sort {
             Sort::Playlist if down => rows.reverse(),
@@ -726,7 +781,7 @@ impl App {
             Sort::Name => order::sort(&mut rows, down, |row| match row {
                 Row::Item(n) => Some(list.place_by_name(*n)),
                 Row::Show(s) => list.shows[*s].episodes.first().map(|e| list.place_by_name(e.item as usize)),
-                Row::Past(_) => None,
+                Row::Past(_) | Row::File(_) => None,
             }),
             Sort::Added => order::sort(&mut rows, down, |row| best(row, &|n| order::number(list.item(n).url))),
             Sort::Year => order::sort(&mut rows, down, |row| match row {
@@ -787,7 +842,7 @@ impl App {
                 Some(g) => sorted(data::filter(&self.playlist, self.section(), |n| n == g, &self.search)),
                 None => vec![],
             },
-            View::Favourites => self.favourites.iter().copied().filter(|r| data::has_words(&self.title_of(*r).to_lowercase(), &words)).collect(),
+            View::Favourites => self.favourites.iter().copied().filter(|r| self.part.has(self.section_of(*r)) && data::has_words(&self.title_of(*r).to_lowercase(), &words)).collect(),
             View::Show(s) => {
                 // A search goes through all seasons.
                 let fits = |e: &&shows::Episode| if words.is_empty() { self.season.is_none_or(|s| s == e.season) } else { data::has_words(&self.playlist.item(e.item as usize).title.to_lowercase(), &words) };
@@ -795,6 +850,8 @@ impl App {
             }
             View::Continue => history(true),
             View::History => history(false),
+            // The latest first, and only what is still there.
+            View::Downloads => self.downloads.files.iter().enumerate().rev().filter(|(n, f)| f.path.exists() && data::has_words(&self.title_of(Row::File(*n)).to_lowercase(), &words)).map(|(n, _)| Row::File(n)).collect(),
         };
         if self.sortable() {
             if self.only != Only::Everything {
@@ -805,9 +862,13 @@ impl App {
             self.sort_rows();
         }
         self.found.clear();
-        if self.in_history() {
+        if self.in_history() || self.view == View::Downloads {
             // One pass over the playlist, instead of a search per row.
-            let keys: HashMap<&str, usize> = self.rows.iter().enumerate().filter_map(|(row, r)| if let Row::Past(n) = r { Some((self.history.entries[*n].key.as_str(), row)) } else { None }).collect();
+            let keys: HashMap<&str, usize> = self.rows.iter().enumerate().filter_map(|(row, r)| match r {
+                Row::Past(n) => Some((self.history.entries[*n].key.as_str(), row)),
+                Row::File(n) => Some((self.downloads.files[*n].key.as_str(), row)),
+                _ => None,
+            }).collect();
             let mut found = vec![None; self.rows.len()];
             for (n, i) in self.playlist.items().enumerate() {
                 if let Some(row) = keys.get(data::key(&self.account.id, i.url).as_str()) {
@@ -837,8 +898,13 @@ impl App {
         match *self.rows.get(row)? {
             Row::Item(n) => Some(n),
             Row::Show(_) => None,
-            Row::Past(_) => *self.found.get(row)?,
+            Row::Past(_) | Row::File(_) => *self.found.get(row)?,
         }
+    }
+
+    /// What becomes a favourite with this row: the title itself, or the series.
+    fn pick_at(&self, row: usize) -> Option<Row> {
+        self.show_at(row).map(Row::Show).or(self.item_at(row).map(Row::Item))
     }
 
     /// The history entry of a row.
@@ -879,11 +945,7 @@ impl App {
                 self.scroll_to = Some(0);
                 self.update_rows();
             }
-            Act::Episode(n) => self.play_item(n, Start::Resume),
-            Act::FavouriteShow(n) => {
-                let (key, title) = (self.key_of(Row::Show(n)), self.playlist.shows[n].name.clone());
-                self.toggle_favourite(&key, &title);
-            }
+            Act::PlayItem(n, start) => self.play_item(n, start),
             Act::Sort(sort, down) => {
                 (self.settings.sort, self.settings.descending) = (sort, down);
                 self.settings.save();
@@ -896,30 +958,63 @@ impl App {
                 self.update_rows();
             }
             Act::Show(view) => {
+                self.page = None;
+                if self.view != view {
+                    self.search.clear();
+                }
+                self.back = None;
                 self.view = view;
                 self.scroll_to = Some(0);
                 self.update_rows();
             }
             Act::Section(section) => {
-                self.settings.section = section;
-                self.settings.save();
+                if self.settings.section != section {
+                    self.settings.section = section;
+                    self.settings.save();
+                }
+                // A search goes on in everything, but does not come along to another place.
+                if section != Section::All {
+                    self.search.clear();
+                    self.group_search.clear();
+                }
+                self.page = None;
+                self.back = None;
                 self.view = View::All;
                 self.scroll_to = Some(0);
                 self.update_rows();
             }
-            Act::Select(row) => match self.show_at(row) {
-                Some(show) => {
-                    self.selected = Some(row);
-                    self.act(Act::Open(show));
+            Act::Select(row) => {
+                if self.selected != Some(row) {
+                    self.programme = None;
                 }
-                None => self.selected = Some(row),
-            },
-            Act::Covers(on) => {
-                self.settings.covers = on;
+                self.selected = Some(row).filter(|r| *r < self.rows.len());
+            }
+            Act::FilmList(on) => {
+                self.settings.film_list = on;
                 self.settings.save();
                 self.scroll_to = self.selected;
             }
-            Act::Play { row, .. } if self.show_at(row).is_some() => self.act(Act::Select(row)),
+            Act::GuideView(on) => {
+                self.settings.guide_view = on;
+                self.settings.save();
+                (self.scroll_to, self.guide_from) = (self.selected, None);
+            }
+            Act::Part(part) => {
+                self.page = None;
+                self.back = None;
+                (self.view, self.part) = (View::Favourites, part);
+                self.scroll_to = Some(0);
+                self.update_rows();
+            }
+            Act::Programme(programme) => self.programme = programme,
+            Act::Play { row, .. } if self.show_at(row).is_some() => {
+                self.selected = Some(row);
+                self.act(Act::Open(self.show_at(row).unwrap()));
+            }
+            Act::Play { row, .. } if matches!(self.rows.get(row), Some(Row::File(_))) => {
+                self.selected = Some(row);
+                self.act(Act::PlayFile(self.key_of(self.rows[row])));
+            }
             Act::Play { row, start } => match self.item_at(row) {
                 Some(n) => {
                     self.selected = Some(row);
@@ -927,22 +1022,16 @@ impl App {
                 }
                 None => self.status = "That title is no longer in your playlist.".into(),
             },
-            Act::PlayFile(row) => {
-                let Some(n) = self.item_at(row) else { return };
-                let i = self.playlist.item(n);
-                let key = data::key(&self.account.id, i.url);
+            Act::PlayFile(key) => {
+                let title = self.downloads.files.iter().position(|f| f.key == key).map(|n| self.title_of(Row::File(n)).to_string());
+                let title = self.find(&key).map(|n| self.playlist.item(n).title.to_string()).or(title).unwrap_or_default();
                 if let Some(file) = self.downloads.get(&key).map(|f| f.path.clone()) {
-                    self.play(key, i.title.to_string(), false, String::new(), Source::File(file), Start::Resume);
+                    self.play(key, title, false, String::new(), Source::File(file), Start::Resume);
                 }
             }
-            Act::Download(row) => {
-                if let Some(n) = self.item_at(row) {
-                    self.start_download(n);
-                }
-            }
-            Act::Favourite(n) => {
-                let i = self.playlist.item(n);
-                let (key, title) = (data::key(&self.account.id, i.url), i.title.to_string());
+            Act::Download(n) => self.start_download(n),
+            Act::Favourite(row) => {
+                let (key, title) = (self.key_of(row), self.title_of(row).to_string());
                 self.toggle_favourite(&key, &title);
             }
             Act::MoveFavourite { row, to } => {
@@ -1060,912 +1149,11 @@ impl App {
         self.download = Some(net::Download::start(i.url.to_string(), key, i.title.to_string(), path, move || ctx.request_repaint()));
     }
 
-    // --- the window ---
-
-    fn top_bar(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            if ui.add_enabled(!self.loading[0] && !self.account.link.is_empty(), Button::new("Refresh playlist")).clicked() {
-                self.refresh_playlist();
-            }
-            if ui.add_enabled(!self.loading[1], Button::new("Refresh TV guide")).clicked() {
-                self.refresh_guide();
-            }
-            if ui.button("Settings…").clicked() {
-                self.settings_open = true;
-            }
-            if ui.button("Playlists…").clicked() {
-                self.playlists = Some(Default::default());
-            }
-            if self.settings.accounts.len() > 1 {
-                let mut id = self.account.id.clone();
-                egui::ComboBox::from_id_salt("playlist").selected_text(self.account.title()).show_ui(ui, |ui| {
-                    for a in &self.settings.accounts {
-                        ui.selectable_value(&mut id, a.id.clone(), a.title());
-                    }
-                });
-                if id != self.account.id {
-                    self.activate(&id, false);
-                }
-            }
-            ui.separator();
-            let end = if self.guide.is_empty() { String::new() } else { format!(", runs until {}", when(self.guide.end, "%Y-%m-%d %H:%M")) };
-            let state = |busy: bool, file: PathBuf| if busy { "loading…".into() } else { updated(file) };
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                ui.small(format!("Playlist {}", state(self.loading[0], self.account.playlist_file())));
-                ui.small(format!("TV guide {}{end}", state(self.loading[1], self.account.guide_file(0))));
-            });
-            ui.separator();
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                ui.small(format!("IPanaTV {}", update::VERSION));
-                if let Some(end) = self.account.expires {
-                    let (text, soon) = subscription(end, now());
-                    let text = RichText::new(text).small();
-                    ui.label(if soon { text.color(ui.visuals().warn_fg_color) } else { text });
-                }
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(Local::now().format("%a %d %b %Y  %H:%M").to_string()));
-        });
-    }
-
-    fn sidebar(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
-        // Within a series, the place it was opened from stays marked.
-        let here = match (&self.view, &self.back) {
-            (View::Show(_), Some((view, ..))) => view.clone(),
-            (view, _) => view.clone(),
-        };
-        let waiting = self.own_history().filter(|(_, e)| e.resume().is_some()).count();
-        let watched = self.own_history().filter(|(_, e)| !e.marked()).count();
-        let mut entry = |ui: &mut Ui, view: View, name: &str, count: usize| {
-            let text = RichText::new(format!("{name}  ({count})"));
-            let button = ui.add(Button::selectable(here == view, text).truncate().min_size(egui::vec2(ui.available_width(), 0.0)));
-            if button.clicked() {
-                acts.push(Act::Show(view));
-            }
-            button
-        };
-        entry(ui, View::Favourites, "★ Favourites", self.favourites.len());
-        entry(ui, View::Continue, "Continue watching", waiting);
-        let button = entry(ui, View::History, "Watch history", watched);
-        let news = self.news();
-        if !news.is_empty() {
-            self.news_badge(ui, &button, &news);
-            let names: Vec<String> = news.iter().map(|(n, p)| format!("{}: {} new", self.playlist.shows[*n].name, p.new)).collect();
-            button.on_hover_text(format!("New episodes\n{}", names.join("\n")));
-        }
-        ui.separator();
-        let section = self.section();
-        let mut chosen = None;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().button_padding.x = 7.0;
-            ui.spacing_mut().item_spacing.x = 2.0;
-            let browsing = !matches!(here, View::Favourites | View::Continue | View::History);
-            for s in Section::EVERY {
-                let any = self.playlist.groups.iter().any(|g| g.count(s) > 0);
-                if ui.add_enabled(any, Button::selectable(browsing && s == section, s.name())).clicked() {
-                    chosen = Some(Act::Section(s));
-                }
-            }
-        });
-        let all = ["All channels", "All movies", "All series", "All titles"][section as usize];
-        entry(ui, View::All, all, self.titles(section));
-        acts.extend(chosen);
-        ui.horizontal(|ui| {
-            let hidden = self.hidden.iter().filter(|h| **h).count();
-            let tip = format!("Hide, show and reorder categories ({hidden} hidden)");
-            if ui.selectable_label(self.edit_groups, if self.edit_groups { "Done" } else { "Edit" }).on_hover_text(tip).clicked() {
-                self.edit_groups = !self.edit_groups;
-            }
-            ui.add(TextEdit::singleline(&mut self.group_search).hint_text("Find a category").desired_width(f32::INFINITY));
-        });
-        let words = data::words(&self.group_search);
-        // Each with its place among all categories.
-        let fits = |g: usize| self.playlist.groups[g].count(section) > 0 && (self.edit_groups || !self.hidden[g]) && data::has_words(&self.playlist.groups[g].search, &words);
-        let shown: Vec<(usize, usize)> = self.groups.iter().copied().enumerate().filter(|(_, g)| fits(*g)).collect();
-        if self.edit_groups {
-            ui.horizontal(|ui| {
-                for (hide, name) in [(true, "Hide all"), (false, "Show all")] {
-                    if ui.button(name).on_hover_text("Everything in the list below. Use the search to pick, for example, one country").clicked() {
-                        acts.push(Act::Categories(Change::Hide(shown.iter().map(|(place, _)| *place).collect(), hide)));
-                    }
-                }
-            });
-        }
-        let height = ui.spacing().interact_size.y.max(ui.text_style_height(&egui::TextStyle::Button) + 10.0);
-        egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, height, shown.len(), |ui, range| {
-            for at in range {
-                let (place, n) = shown[at];
-                let g = &self.playlist.groups[n];
-                if !self.edit_groups {
-                    let view = View::Group(g.name.clone());
-                    let text = RichText::new(format!("{}  ({})", g.name, g.count(section)));
-                    let button = ui.add(Button::selectable(here == view, text).truncate().min_size(egui::vec2(ui.available_width(), 0.0)));
-                    if button.clicked() {
-                        acts.push(Act::Show(view));
-                    }
-                    button.context_menu(|ui| {
-                        if ui.button("Move to the top").clicked() {
-                            acts.push(Act::Categories(Change::Move { from: place, to: 0 }));
-                        }
-                        if ui.button("Hide").clicked() {
-                            acts.push(Act::Categories(Change::Hide(vec![place], true)));
-                        }
-                    });
-                    continue;
-                }
-                ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), height), Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 3.0;
-                    ui.spacing_mut().button_padding.x = 5.0;
-                    let mut go = |ui: &mut Ui, on: bool, name: &str, tip: &str, to: usize| {
-                        if ui.add_enabled(on, Button::new(name)).on_hover_text(tip).clicked() {
-                            acts.push(Act::Categories(Change::Move { from: place, to }));
-                        }
-                    };
-                    // A step goes past the next one on screen. Others may lie between them.
-                    let beside = |n: usize| shown.get(n).map_or(place, |s| s.0);
-                    go(ui, at + 1 < shown.len(), "↓", "Move down", beside(at + 1));
-                    go(ui, at > 0, "↑", "Move up", beside(at.wrapping_sub(1)));
-                    go(ui, at > 0 || (!words.is_empty() && place > 0), "Top", "Move to the top", 0);
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        let mut on = !self.hidden[n];
-                        if ui.checkbox(&mut on, "").on_hover_text("Show this category").changed() {
-                            acts.push(Act::Categories(Change::Hide(vec![place], !on)));
-                        }
-                        ui.add(Label::new(&g.name).truncate()).on_hover_text(&g.name);
-                    });
-                });
-            }
-        });
-    }
-
-    fn table(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
-        let history = self.in_history();
-        let seen = self.opened_keys();
-        let (new, mut on_screen) = (self.new_items(), vec![]);
-        let time = now();
-        let cell = |ui: &mut Ui, text: &str| {
-            ui.add(Label::new(text).selectable(false).truncate());
-        };
-        let width = ui.available_width() - 2.0 * ui.spacing().item_spacing.x - ui.spacing().scroll.allocated_width();
-        let mut table = TableBuilder::new(ui)
-            .id_salt(history)
-            .striped(true)
-            .auto_shrink(false)
-            .sense(Sense::click())
-            .cell_layout(Layout::left_to_right(Align::Center))
-            .column(Column::exact(width * 0.55).clip(true))
-            .column(Column::exact(width * 0.25).clip(true))
-            .column(Column::exact(width * 0.2).clip(true));
-        if let Some(row) = self.scroll_to.take().filter(|r| *r < self.rows.len()) {
-            table = table.scroll_to_row(row, None);
-        }
-        let names = if history { ["Title", "Stopped at", "Last watched"] } else { ["Title", "On now / watched", "Category"] };
-        table
-            .header(24.0, |mut header| {
-                for name in names {
-                    header.col(|ui| {
-                        ui.strong(name);
-                    });
-                }
-            })
-            .body(|body| {
-                body.rows(ROW, self.rows.len(), |mut row| {
-                    let r = row.index();
-                    row.set_selected(self.selected == Some(r));
-                    if history {
-                        let Row::Past(n) = self.rows[r] else { return };
-                        let e = &self.history.entries[n];
-                        let logo = self.found[r].map_or("", |n| self.playlist.item(n).logo);
-                        row.col(|ui| thumb(ui, &mut self.images, logo, &e.title, || about(&self.playlist, self.found[r]?)));
-                        row.col(|ui| cell(ui, &watched_text(e)));
-                        row.col(|ui| cell(ui, &when(e.last, "%Y-%m-%d %H:%M")));
-                    } else if let Row::Show(n) = self.rows[r] {
-                        let star = self.is_favourite(self.rows[r]);
-                        let show = &self.playlist.shows[n];
-                        row.col(|ui| {
-                            if ui.add(Button::new(if star { "★" } else { "☆" }).frame(false)).on_hover_text("Favourite").clicked() {
-                                acts.push(Act::FavouriteShow(n));
-                            }
-                            thumb(ui, &mut self.images, self.playlist.show_logo(n), &show.name, || About::show(&show.name));
-                        });
-                        row.col(|ui| cell(ui, &self.show_note(n, &seen)));
-                        row.col(|ui| cell(ui, &self.playlist.groups[show.group].name));
-                    } else if let Row::Item(n) = self.rows[r] {
-                        let i = self.playlist.item(n);
-                        let star = self.is_favourite(self.rows[r]);
-                        row.col(|ui| {
-                            if ui.add(Button::new(if star { "★" } else { "☆" }).frame(false)).on_hover_text("Favourite").clicked() {
-                                acts.push(Act::Favourite(n));
-                            }
-                            thumb(ui, &mut self.images, i.logo, i.title, || about(&self.playlist, n));
-                        });
-                        row.col(|ui| {
-                            // Rows at the edge are drawn too, but cannot be read.
-                            if ui.clip_rect().contains(ui.max_rect().center()) {
-                                on_screen.push(n);
-                            }
-                            if i.is_live() {
-                                cell(ui, self.guide.on_now(i.guide_id, time).map_or("", |p| p.title));
-                            } else if let Some(e) = self.history.get(&data::key(&self.account.id, i.url)) {
-                                cell(ui, &watched_text(e));
-                            } else if new.contains(&n) {
-                                ui.colored_label(ui.visuals().warn_fg_color, "New");
-                            }
-                        });
-                        row.col(|ui| cell(ui, &self.playlist.groups[i.group].name));
-                    }
-                    let response = row.response();
-                    response.context_menu(|ui| self.title_menu(ui, r, acts));
-                    if opened(&response) {
-                        acts.push(Act::Play { row: r, start: Start::Resume });
-                    } else if response.clicked() {
-                        acts.push(Act::Select(r));
-                    }
-                });
-            });
-        self.extras.on_screen = on_screen;
-    }
-
-    fn grid(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
-        let gap = ui.spacing().item_spacing;
-        let cell = COVER + egui::vec2(0.0, COVER_TEXT);
-        self.columns = (((ui.available_width() - 16.0 + gap.x) / (cell.x + gap.x)) as usize).max(1);
-        let columns = self.columns;
-        let seen = self.opened_keys();
-        let (new, mut on_screen) = (self.new_items(), vec![]);
-        let mut area = egui::ScrollArea::vertical().auto_shrink(false).id_salt("covers");
-        if let Some(row) = self.scroll_to.take() {
-            let line = (row / columns) as f32 * (cell.y + gap.y);
-            let (top, height) = (self.grid_top, ui.available_height());
-            // Move only as far as needed to show the whole line.
-            area = area.vertical_scroll_offset(if row == 0 { 0.0 } else { top.min(line).max(line + cell.y - height) });
-        }
-        let out = area.show_rows(ui, cell.y, self.rows.len().div_ceil(columns), |ui, lines| {
-            for line in lines {
-                ui.horizontal(|ui| {
-                    for r in line * columns..((line + 1) * columns).min(self.rows.len()) {
-                        let list = &self.playlist;
-                        let (title, logo, note) = match self.rows[r] {
-                            Row::Past(n) => {
-                                let e = &self.history.entries[n];
-                                (e.title.as_str(), self.found[r].map_or("", |n| list.item(n).logo), watched_text(e))
-                            }
-                            Row::Item(n) => {
-                                let i = list.item(n);
-                                (i.title, i.logo, self.history.get(&data::key(&self.account.id, i.url)).filter(|e| !e.live).map(watched_text).unwrap_or_else(|| if new.contains(&n) { "New".into() } else { String::new() }))
-                            }
-                            Row::Show(n) => (list.shows[n].name.as_str(), list.show_logo(n), self.show_note(n, &seen)),
-                        };
-                        let (rect, response) = ui.allocate_exact_size(cell, Sense::click());
-                        if let Row::Item(n) = self.rows[r]
-                            && ui.clip_rect().contains(rect.center())
-                        {
-                            on_screen.push(n);
-                        }
-                        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
-                        if self.selected == Some(r) {
-                            ui.painter().rect_filled(rect.expand(3.0), 6.0, ui.visuals().selection.bg_fill);
-                        } else if response.hovered() {
-                            ui.painter().rect_filled(rect.expand(3.0), 6.0, ui.visuals().widgets.hovered.weak_bg_fill);
-                        }
-                        self.images.paint(ui, egui::Rect::from_min_size(rect.min, COVER), logo, title, || match self.rows[r] {
-                            Row::Show(n) => About::show(&list.shows[n].name),
-                            Row::Item(n) => about(list, n),
-                            Row::Past(_) => about(list, self.found[r]?),
-                        });
-                        if !self.in_history() && self.is_favourite(self.rows[r]) {
-                            let at = rect.min + egui::vec2(COVER.x - 16.0, 16.0);
-                            ui.painter().circle_filled(at, 13.0, egui::Color32::from_black_alpha(180));
-                            ui.painter().text(at, egui::Align2::CENTER_CENTER, "★", egui::FontId::proportional(18.0), egui::Color32::GOLD);
-                        }
-                        let text = egui::Rect::from_min_max(rect.min + egui::vec2(2.0, COVER.y + 2.0), rect.max);
-                        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(text).layout(Layout::top_down(Align::Min)));
-                        inner.spacing_mut().item_spacing.y = 0.0;
-                        inner.add(Label::new(title).selectable(false).truncate());
-                        inner.add(Label::new(RichText::new(note).small().weak()).selectable(false).truncate());
-                        let response = response.on_hover_text(title);
-                        response.context_menu(|ui| self.title_menu(ui, r, acts));
-                        if opened(&response) {
-                            acts.push(Act::Play { row: r, start: Start::Resume });
-                        } else if response.clicked() {
-                            acts.push(Act::Select(r));
-                        }
-                    }
-                });
-            }
-        });
-        self.grid_top = out.state.clamped_offset().y;
-        self.extras.on_screen = on_screen;
-    }
-
-    /// What a right click on a title offers.
-    fn title_menu(&self, ui: &mut Ui, r: usize, acts: &mut Vec<Act>) {
-        let Some(row) = self.rows.get(r).copied() else { return };
-        if let Row::Show(n) = row {
-            if ui.button("Show the episodes").clicked() {
-                acts.push(Act::Open(n));
-            }
-        } else if self.item_at(r).is_some() && ui.button("Play").clicked() {
-            acts.push(Act::Play { row: r, start: Start::Resume });
-        }
-        if let Some(pick) = self.show_at(r).map(Row::Show).or(self.item_at(r).map(Row::Item)) {
-            let name = if self.is_favourite(pick) { "Remove from favourites" } else { "Add to favourites" };
-            if ui.button(name).clicked() {
-                acts.extend(favourite(pick));
-            }
-        }
-        self.watched_menu(ui, row, self.item_at(r), acts);
-        // Also from the ordinary lists, where the watched part is shown.
-        let key = if let Row::Show(_) = row { None } else { Some(self.key_of(row)) };
-        if let Some(e) = key.and_then(|k| self.history.get(&k)).filter(|e| !e.marked()) {
-            let tip = "Also forgets where you stopped";
-            if ui.button("Remove from history").on_hover_text(tip).clicked() {
-                acts.push(Act::Forget(e.key.clone()));
-            }
-        }
-    }
-
-    /// The selected title: its cover, and the TV guide for a channel.
-    fn details(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
-        if let Some(show) = self.selected.and_then(|r| self.show_at(r)) {
-            return self.show_details(ui, show, acts);
-        }
-        let Some(n) = self.selected.and_then(|r| self.item_at(r)) else {
-            ui.weak("Select a title to see its cover, or a live channel to see its TV guide.");
-            ui.allocate_space(ui.available_size());
-            return;
-        };
-        self.choices(ui, n, acts);
-        let item = self.playlist.item(n);
-        let (logo, title) = (item.logo.to_string(), item.title.to_string());
-        let (width, height) = (ui.available_width(), ui.available_height() - 4.0);
-        let size = if item.is_live() { egui::vec2(width * 0.28, 110.0) } else { egui::vec2(width * 0.4, width * 0.6) };
-        let size = size * (height / size.y).clamp(0.0, 1.0);
-        ui.horizontal_top(|ui| {
-            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-            self.images.paint(ui, rect, &logo, &title, || about(&self.playlist, n));
-            let item = self.playlist.item(n);
-            ui.vertical(|ui| self.programmes(ui, item));
-        });
-    }
-
-    fn show_details(&mut self, ui: &mut Ui, n: usize, acts: &mut Vec<Act>) {
-        let (next, started) = self.next_up(n);
-        let progress = self.progress(n, &self.opened_keys()).text();
-        let show = &self.playlist.shows[n];
-        let (width, height) = (ui.available_width(), ui.available_height() - 4.0);
-        let size = egui::vec2(width * 0.4, width * 0.6);
-        let size = size * (height / size.y).clamp(0.0, 1.0);
-        ui.horizontal_top(|ui| {
-            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-            self.images.paint(ui, rect, self.playlist.show_logo(n), &show.name, || About::show(&show.name));
-            ui.vertical(|ui| {
-                ui.add(Label::new(RichText::new(&show.name).heading()).wrap());
-                ui.weak(&self.playlist.groups[show.group].name);
-                ui.label(show.size());
-                if let Some(text) = progress {
-                    ui.label(text);
-                } else if started > 0 {
-                    ui.label("Started");
-                }
-                if ui.button("Show the episodes").on_hover_text("Enter").clicked() {
-                    acts.push(Act::Open(n));
-                }
-                if let Some(next) = next
-                    && ui.add(Button::new(format!("▶ {}", self.playlist.item(next).title)).truncate()).clicked()
-                {
-                    acts.push(Act::Episode(next));
-                }
-            });
-        });
-    }
-
-    /// The name of the open series and its seasons.
-    fn show_header(&mut self, ui: &mut Ui, n: usize, acts: &mut Vec<Act>) {
-        let show = &self.playlist.shows[n];
-        ui.horizontal(|ui| {
-            if ui.button("← Back").on_hover_text("Backspace, or the back button of the mouse").clicked() {
-                acts.push(Act::Back);
-            }
-            let star = self.is_favourite(Row::Show(n));
-            if ui.button(if star { "★" } else { "☆" }).on_hover_text("The whole series as a favourite").clicked() {
-                acts.push(Act::FavouriteShow(n));
-            }
-            ui.add(Label::new(RichText::new(&show.name).heading()).truncate()).on_hover_text(show.size());
-        });
-        let seasons = show.seasons();
-        let news = self.seasons_with_news(n);
-        if seasons.len() > 1 {
-            ui.horizontal_wrapped(|ui| {
-                let all = std::iter::once(None).chain(seasons.into_iter().map(Some));
-                for s in all {
-                    let name = s.map_or("All seasons".to_string(), |s| if s == 0 { "Specials".into() } else { format!("Season {s}") });
-                    let button = ui.selectable_label(self.season == s && self.search.trim().is_empty(), name);
-                    if s.is_some_and(|s| news.contains(&s)) {
-                        extras::dot(ui, button.rect);
-                    }
-                    if button.clicked() {
-                        self.search.clear();
-                        acts.push(Act::Season(s));
-                    }
-                }
-            });
-        }
-    }
-
-    fn sort_bar(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
-        ui.horizontal(|ui| {
-            let (now, down) = (self.settings.sort, self.settings.descending);
-            ui.weak("Sort by");
-            let name = |s: Sort| if s == Sort::Playlist && self.view == View::Favourites { "My order" } else { s.name() };
-            egui::ComboBox::from_id_salt("sort").width(120.0).selected_text(name(now)).show_ui(ui, |ui| {
-                for s in Sort::EVERY {
-                    let on = s != Sort::Added || self.numbered;
-                    let line = ui.add_enabled(on, Button::selectable(s == now, name(s)));
-                    let line = line.on_disabled_hover_text("This playlist does not tell what was added when");
-                    let line = match s {
-                        Sort::Added => line.on_hover_text("By the numbers that the provider gives to new titles"),
-                        Sort::Year => line.on_hover_text("If the title has a year, as in \"Film (2024)\""),
-                        _ => line,
-                    };
-                    if line.clicked() {
-                        acts.push(Act::Sort(s, s.usually_down()));
-                    }
-                }
-            });
-            if ui.button(now.directions()[down as usize]).on_hover_text("Change the direction").clicked() {
-                acts.push(Act::Sort(now, !down));
-            }
-            ui.weak("Show");
-            egui::ComboBox::from_id_salt("only").width(100.0).selected_text(self.only.name()).show_ui(ui, |ui| {
-                for o in Only::EVERY {
-                    if ui.selectable_label(o == self.only, o.name()).clicked() {
-                        acts.push(Act::Only(o));
-                    }
-                }
-            });
-        });
-    }
-
-    /// Other copies of the title, and whether the connection is fast enough for it.
-    fn choices(&mut self, ui: &mut Ui, n: usize, acts: &mut Vec<Act>) {
-        if self.versions.0 != Some(n) {
-            self.versions = (Some(n), data::versions(&self.playlist, n));
-        }
-        let item = self.playlist.item(n);
-        let key = data::key(&self.account.id, item.url);
-        if self.versions.1.len() > 1 {
-            ui.horizontal_wrapped(|ui| {
-                ui.weak("Versions");
-                for v in self.versions.1.iter().take(12) {
-                    let i = self.playlist.item(*v);
-                    let quality = data::quality(i.title);
-                    let name = if quality.is_empty() { "Standard" } else { &quality };
-                    let on = self.position_of(&data::key(&self.account.id, i.url)).is_some();
-                    let tip = format!("{}\n{}", i.title, self.playlist.groups[i.group].name);
-                    if ui.selectable_label(on, name).on_hover_text(tip).clicked() && !on {
-                        acts.push(Act::Version(*v));
-                    }
-                }
-            });
-        }
-        if item.is_live() {
-            return;
-        }
-        let check = self.speed.as_ref().filter(|c| c.key == key);
-        let running = self.speed.as_ref().is_some_and(|c| c.result.lock().unwrap().is_none());
-        ui.horizontal_wrapped(|ui| {
-            let free = !running && self.playing.is_none() && self.download.is_none();
-            let button = ui.add_enabled(free, Button::new("Check speed")).on_hover_text("Takes 8 seconds");
-            if button.on_disabled_hover_text("Stop the video and the download first: they would share the speed").clicked() {
-                acts.push(Act::CheckSpeed(n));
-            }
-            match check.map(|c| c.result.lock().unwrap().clone()) {
-                None => {}
-                Some(None) => drop(ui.weak("Checking…")),
-                Some(Some(Err(e))) => drop(ui.weak(format!("Could not check: {e}."))),
-                Some(Some(Ok(s))) => {
-                    let watched = self.history.get(&key).map_or(0, |e| e.length);
-                    let length = if let media::Length::Ms(ms) = s.length { ms } else { watched };
-                    ui.label(media::verdict(s.rate, s.size, length));
-                    if s.length == media::Length::AtEnd {
-                        ui.label("A download of this file only plays once it is complete.");
-                    }
-                    if s.rate < media::needed(s.size, length) * 1.3 && ui.add_enabled(free, Button::new("Download and play when ready")).clicked() {
-                        acts.push(Act::DownloadAndPlay(n));
-                    }
-                }
-            }
-        });
-    }
-
-    fn programmes(&self, ui: &mut Ui, item: data::Item) {
-        if !item.is_live() {
-            ui.add(Label::new(RichText::new(item.title).heading()).wrap());
-            ui.weak(&self.playlist.groups[item.group].name);
-            if let Some(e) = self.history.get(&data::key(&self.account.id, item.url)) {
-                ui.label(format!("{}, last watched {}", watched_text(e), when(e.last, "%Y-%m-%d %H:%M")));
-            }
-            return;
-        }
-        let time = now();
-        ui.strong(format!("TV guide: {}", item.title));
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            let mut any = false;
-            for p in self.guide.upcoming(item.guide_id, time) {
-                any = true;
-                let day = if when(p.start, "%F") > when(time, "%F") { when(p.start, "%a ") } else { String::new() };
-                let line = format!("{day}{} – {}   {}", when(p.start, "%H:%M"), when(p.stop, "%H:%M"), p.title);
-                if p.start <= time { ui.strong(line) } else { ui.label(line) };
-            }
-            if !any {
-                ui.weak("Nothing is listed for this channel.");
-            }
-        });
-    }
-
-    fn bottom_bar(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
-        if let Some(d) = &self.download {
-            let p = d.progress();
-            let ready = match self.download_wait() {
-                _ if self.position_of(&d.key).is_some() => String::new(),
-                Some(0.0) => ", can be watched now".into(),
-                Some(s) => format!(", can be watched in {}", media::minutes(s)),
-                None if p.length == media::Length::AtEnd => ", can be watched when complete".into(),
-                None => String::new(),
-            };
-            ui.horizontal(|ui| {
-                if ui.button("Stop download").clicked() {
-                    d.stop();
-                }
-                if self.playing.is_none() {
-                    ui.checkbox(&mut self.play_when_ready, "Play when ready");
-                }
-                let done = if p.total > 0 { p.bytes as f32 / p.total as f32 } else { 0.0 };
-                let mb = |b: u64| b / 1_000_000;
-                let left = if p.rate > 0.0 && p.total > p.bytes { format!(", {} left", data::clock(((p.total - p.bytes) as f64 / p.rate * 1000.0) as i64)) } else { String::new() };
-                let text = format!("{} of {} MB, {}{left}{ready} – {}", mb(p.bytes), mb(p.total), media::speed(p.rate), d.title);
-                ui.add(egui::ProgressBar::new(done).text(text));
-            });
-        }
-        ui.horizontal(|ui| {
-            let row = self.selected;
-            let show = row.and_then(|r| self.show_at(r));
-            let item = row.and_then(|r| self.item_at(r)).map(|n| self.playlist.item(n));
-            let film = item.is_some_and(|i| !i.is_live());
-            let key = item.map(|i| data::key(&self.account.id, i.url)).unwrap_or_default();
-            let resume = self.history.get(&key).and_then(Watched::resume);
-            let play = resume.map_or("▶ Play".to_string(), |ms| format!("▶ Resume at {}", data::clock(ms)));
-            if let Some(show) = show {
-                if ui.button("Show the episodes").on_hover_text("Enter").clicked() {
-                    acts.push(Act::Open(show));
-                }
-            } else if ui.add_enabled(item.is_some(), Button::new(play)).clicked() {
-                acts.push(Act::Play { row: row.unwrap(), start: Start::Resume });
-            }
-            if resume.is_some() && ui.button("Start over").clicked() {
-                acts.push(Act::Play { row: row.unwrap(), start: Start::Beginning });
-            }
-            let pick = show.map(Row::Show).or(row.and_then(|r| self.item_at(r)).map(Row::Item));
-            let star = pick.is_some_and(|p| self.is_favourite(p));
-            if ui.add_enabled(pick.is_some(), Button::new(if star { "★ Favourite" } else { "☆ Favourite" })).on_hover_text("S").clicked() {
-                acts.extend(pick.and_then(favourite));
-            }
-            if let (true, true, Some(row)) = (self.view == View::Favourites && self.settings.sort == Sort::Playlist && !self.settings.descending && self.only == Only::Everything, self.search.trim().is_empty(), row) {
-                for (on, name, to) in [(row > 0, "↑", row.wrapping_sub(1)), (row + 1 < self.rows.len(), "↓", row + 1)] {
-                    if ui.add_enabled(on, Button::new(name)).on_hover_text("Move in the favourites").clicked() {
-                        acts.push(Act::MoveFavourite { row, to });
-                    }
-                }
-            }
-            if ui.add_enabled(film && self.download.is_none(), Button::new("Download")).clicked() {
-                acts.push(Act::Download(row.unwrap()));
-            }
-            if film && self.downloads.get(&key).is_some() && ui.button("Watch download").clicked() {
-                acts.push(Act::PlayFile(row.unwrap()));
-            }
-            if self.in_history() {
-                let entry = row.and_then(|r| self.entry_at(r));
-                if ui.add_enabled(entry.is_some(), Button::new("Remove from history")).clicked() {
-                    acts.push(Act::Forget(entry.unwrap().key.clone()));
-                }
-                if ui.add_enabled(self.own_history().next().is_some(), Button::new("Clear history…")).clicked() {
-                    self.confirm_clear = true;
-                }
-            }
-            ui.separator();
-            ui.label(format!("{} title{}", self.rows.len(), if self.rows.len() == 1 { "" } else { "s" }));
-            ui.add(Label::new(&self.status).truncate());
-        });
-    }
-
-    fn settings_window(&mut self, ctx: &egui::Context) {
-        if !self.settings_open {
-            return;
-        }
-        egui::Modal::new(egui::Id::unique("settings")).show(ctx, |ui| {
-            ui.set_width(560.0);
-            ui.heading("Settings");
-            ui.add_space(6.0);
-            ui.label("How much video is fetched ahead, in seconds");
-            let settings = &mut self.settings;
-            for (name, value, choices) in [("Live channels", &mut settings.live_buffer, store::LIVE_BUFFERS), ("Films and episodes", &mut settings.film_buffer, store::FILM_BUFFERS)] {
-                ui.horizontal(|ui| {
-                    ui.add_sized([150.0, 20.0], Label::new(name));
-                    for s in choices {
-                        ui.selectable_value(value, s, format!("{s} s"));
-                    }
-                });
-            }
-            ui.add_space(4.0);
-            ui.weak("Less starts sooner and changes channels faster. More rides out short slow moments, but not a provider that is always too slow. It applies from the next title you play.");
-            ui.add_space(8.0);
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.label("Refresh the playlist and the TV guide");
-                egui::ComboBox::from_id_salt("refresh").width(210.0).selected_text(store::refresh_name(self.settings.refresh_hours)).show_ui(ui, |ui| {
-                    for h in store::REFRESH_HOURS {
-                        ui.selectable_value(&mut self.settings.refresh_hours, h, store::refresh_name(h));
-                    }
-                });
-            });
-            ui.weak("The time counts from the last refresh, also while the app is closed. It waits while something is playing. The buttons at the top refresh at once.");
-            ui.add_space(8.0);
-            ui.separator();
-            let find = ui.checkbox(&mut self.settings.find_covers, "Look for missing covers in public film databases");
-            find.on_hover_text("Only for titles whose own cover does not load. What is found is kept on this computer");
-            ui.weak("Off unless you turn it on. It sends the names of the titles you scroll past, for example \"Alex\", to TVmaze or TMDB. Your playlist, links, username, password and history are never sent.");
-            if self.settings.find_covers {
-                ui.horizontal(|ui| {
-                    ui.label("TMDB API key (optional)");
-                    ui.add(TextEdit::singleline(&mut self.settings.tmdb_key).password(true).hint_text("only series are found without it").desired_width(260.0));
-                });
-                ui.weak("Series come from TVmaze (tvmaze.com) without a key. Films need a free key of your own from themoviedb.org, which is then used for series too. This product uses the TMDB API but is not endorsed or certified by TMDB.");
-            }
-            ui.add_space(8.0);
-            ui.separator();
-            ui.label(format!("Updates (this is version {})", update::VERSION));
-            ui.checkbox(&mut self.settings.update_check, "Look for a new version when the app opens");
-            ui.add_enabled(self.settings.update_check, egui::Checkbox::new(&mut self.settings.update_auto, "Update automatically, after I close the app"));
-            ui.horizontal(|ui| {
-                if ui.button("Look now").clicked() {
-                    self.updates.dismissed = false;
-                    self.look_for_update(true);
-                }
-                match self.updates.stage() {
-                    update::Stage::None => {}
-                    update::Stage::UpToDate => drop(ui.weak("You have the latest version.")),
-                    update::Stage::Available(r) => drop(ui.label(format!("Version {} is available.", r.version))),
-                    update::Stage::Downloading(r, _) => drop(ui.label(format!("Downloading version {}…", r.version))),
-                    update::Stage::Ready(r) => drop(ui.label(format!("Version {} is installed when you close the app.", r.version))),
-                    update::Stage::Failed(e) => drop(ui.weak(e)),
-                }
-            });
-            let stage = self.updates.stage();
-            if let update::Stage::Downloading(r, got) = &stage {
-                update_bar(ui, *got, r.size);
-            }
-            ui.horizontal_wrapped(|ui| self.update_buttons(ui, &stage));
-            ui.weak("Updates come from the app's page on GitHub. Nothing about you or your playlists is sent.");
-            if let [Some(window), list] = self.opened {
-                let list = list.map_or(String::new(), |l| format!(", and your playlist after {l:.1} s"));
-                ui.add_space(8.0);
-                ui.separator();
-                ui.weak(format!("This time the window was ready {window:.1} s after the program started{list}. If it felt longer, the rest was Windows checking the program first."));
-            }
-            ui.add_space(8.0);
-            if ui.button("Close").clicked() {
-                self.settings_open = false;
-                self.settings.save();
-            }
-        });
-    }
-
-    /// A small message in the corner away from the video. It never takes the keyboard.
-    /// Closes the app when the user has chosen to restart for an update that is ready. It opens again
-    /// by itself. If something started to play meanwhile, it waits for that.
-    fn restart_when_ready(&mut self, ctx: &egui::Context) {
-        self.updates.streaming.store(self.playing.is_some(), std::sync::atomic::Ordering::Relaxed);
-        if self.updates.now && self.playing.is_none() && matches!(self.updates.stage(), update::Stage::Ready(_)) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
-    }
-
-    /// The choices for a new version: at once with a restart, or after the app has been closed.
-    fn update_buttons(&mut self, ui: &mut Ui, stage: &update::Stage) {
-        use update::Stage;
-        match stage {
-            Stage::Available(r) if update::can_install() => {
-                for (name, now, tip) in [("Update and restart", true, "Downloads it, then closes the app, installs it and opens the app again"), ("When I close the app", false, "Downloads it now and installs it after you close the app")] {
-                    if ui.button(name).on_hover_text(tip).clicked() {
-                        self.updates.now = now;
-                        let ctx = ui.ctx().clone();
-                        self.updates.fetch(r.clone(), move || ctx.request_repaint());
-                    }
-                }
-            }
-            Stage::Available(_) => drop(ui.weak(format!("Get it from {}", update::PAGE))),
-            Stage::Downloading(..) => {
-                ui.checkbox(&mut self.updates.now, "Restart when it is ready").on_hover_text("If something is playing then, it waits until you stop it");
-            }
-            Stage::Ready(_) if ui.button("Restart now").on_hover_text("Installs the update and opens the app again. If something is playing, your place is kept").clicked() => {
-                if self.playing.is_some() {
-                    self.close_player();
-                }
-                self.updates.now = true;
-            }
-            _ => {}
-        }
-    }
-
-    fn update_toast(&mut self, ctx: &egui::Context) {
-        use update::Stage;
-        let stage = self.updates.stage();
-        if self.updates.dismissed {
-            return;
-        }
-        let text = match &stage {
-            Stage::Available(r) => format!("IPanaTV {} is available", r.version),
-            Stage::Downloading(r, _) => format!("Downloading IPanaTV {}…", r.version),
-            Stage::Ready(r) => format!("IPanaTV {} is installed when you close the app", r.version),
-            Stage::Failed(e) => e.clone(),
-            Stage::None | Stage::UpToDate => return,
-        };
-        egui::Area::new(egui::Id::unique("update")).anchor(egui::Align2::LEFT_BOTTOM, [12.0, -56.0]).order(egui::Order::Foreground).show(ctx, |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.set_max_width(330.0);
-                ui.label(text);
-                if let Stage::Downloading(r, got) = &stage {
-                    update_bar(ui, *got, r.size);
-                }
-                ui.horizontal_wrapped(|ui| {
-                    self.update_buttons(ui, &stage);
-                    self.updates.dismissed = ui.button(if matches!(stage, Stage::Available(_)) { "Later" } else { "OK" }).clicked();
-                });
-            });
-        });
-    }
-
-    fn browse(&mut self, ui: &mut Ui, status: Option<&vlc::Status>) {
-        let mut acts = vec![];
-        let modal = self.playlists.is_some() || self.confirm_clear || self.settings_open;
-        // Esc has already left the text field when it gets here, and must not also stop the player.
-        let wants = ui.ctx().egui_wants_keyboard_input();
-        let typing = std::mem::replace(&mut self.typing, wants) || wants;
-        if let (false, Some(s)) = (modal || typing, status) {
-            self.player_keys(&ui.ctx().clone(), s, false);
-        }
-        if !modal && !typing && !self.rows.is_empty() {
-            let last = self.rows.len() - 1;
-            let at = self.selected;
-            let press = |k| ui.input(|i| i.key_pressed(k));
-            let (covers, line) = (self.settings.covers, if self.settings.covers { self.columns } else { 1 });
-            let to = if press(Key::ArrowDown) {
-                Some(at.map_or(0, |r| (r + line).min(last)))
-            } else if press(Key::ArrowUp) {
-                Some(at.map_or(0, |r| r.saturating_sub(line)))
-            } else if covers && press(Key::ArrowRight) {
-                Some(at.map_or(0, |r| (r + 1).min(last)))
-            } else if covers && press(Key::ArrowLeft) {
-                Some(at.map_or(0, |r| r.saturating_sub(1)))
-            } else {
-                None
-            };
-            if to.is_some() {
-                (self.selected, self.scroll_to) = (to, to);
-            }
-            if let (true, Some(row)) = (press(Key::Enter), at) {
-                acts.push(Act::Play { row, start: Start::Resume });
-            }
-            if press(Key::S) {
-                let pick = at.and_then(|r| self.show_at(r).map(Row::Show).or(self.item_at(r).map(Row::Item)));
-                acts.extend(pick.and_then(favourite));
-            }
-        }
-        if let (View::Show(_), false) = (&self.view, modal)
-            && ui.input(|i| i.pointer.button_clicked(egui::PointerButton::Extra1) || !typing && i.key_pressed(Key::Backspace))
-        {
-            acts.push(Act::Back);
-        }
-        ui.add_enabled_ui(!modal, |ui| {
-            Panel::top("top").show(ui, |ui| self.top_bar(ui));
-            Panel::bottom("bottom").show(ui, |ui| self.bottom_bar(ui, &mut acts));
-            Panel::left("groups").resizable(true).default_size(240.0).show(ui, |ui| self.sidebar(ui, &mut acts));
-            // The video and the guide are beside the list and grow with the window.
-            let room = ui.available_width();
-            let width = (room * self.settings.side).min(room - 260.0).max(300.0);
-            let side = Panel::right("side").resizable(false).exact_size(width).show(ui, |ui| {
-                // In a space of its own, so that nothing in it can widen the panel and move the video.
-                let rect = ui.available_rect_before_wrap();
-                ui.allocate_rect(rect, Sense::hover());
-                let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::Min)));
-                if let Some(s) = status.filter(|_| self.playing.is_some()) {
-                    self.player_side(ui, s, modal);
-                }
-                self.details(ui, &mut acts);
-            });
-            egui::CentralPanel::default().show(ui, |ui| {
-                let open = if let View::Show(n) = self.view { Some(n) } else { None };
-                if let Some(n) = open {
-                    self.show_header(ui, n, &mut acts);
-                }
-                let hint = if open.is_some() { "Search the episodes" } else if !matches!(self.view, View::Group(_)) { ["Search channels", "Search movies", "Search series", "Search titles"][if self.view == View::All { self.section() as usize } else { 3 }] } else { "Search in this category" };
-                ui.horizontal(|ui| {
-                    for (on, name) in [(false, "List"), (true, "Covers")] {
-                        if ui.selectable_label(self.settings.covers == on, name).clicked() {
-                            acts.push(Act::Covers(on));
-                        }
-                    }
-                    if ui.add(TextEdit::singleline(&mut self.search).hint_text(hint).desired_width(f32::INFINITY)).changed() {
-                        self.scroll_to = Some(0);
-                        self.update_rows();
-                    }
-                });
-                if self.sortable() {
-                    self.sort_bar(ui, &mut acts);
-                }
-                let elsewhere = self.rows.is_empty() && !self.search.trim().is_empty() && matches!(self.view, View::All | View::Group(_)) && (self.view != View::All || self.section() != Section::All);
-                if elsewhere {
-                    ui.horizontal(|ui| {
-                        ui.label("Nothing found here.");
-                        if ui.button("Search in everything").clicked() {
-                            acts.push(Act::Section(Section::All));
-                        }
-                    });
-                }
-                if self.view == View::History {
-                    self.news_bar(ui, &mut acts);
-                }
-                if self.settings.covers { self.grid(ui, &mut acts) } else { self.table(ui, &mut acts) }
-            });
-            let edge = side.response.rect;
-            let edge = egui::Rect::from_x_y_ranges(edge.left() - 4.0..=edge.left() + 4.0, edge.y_range());
-            let drag = ui.interact(edge, egui::Id::unique("side edge"), Sense::drag()).on_hover_and_drag_cursor(egui::CursorIcon::ResizeHorizontal);
-            if let (true, Some(p)) = (drag.dragged(), drag.interact_pointer_pos()) {
-                self.settings.side = ((side.response.rect.right() - p.x) / room).clamp(0.2, 0.8);
-            }
-            if drag.drag_stopped() {
-                self.settings.save();
-            }
-        });
-        acts.into_iter().for_each(|a| self.act(a));
-        self.playlists_window(ui.ctx().clone());
-        self.settings_window(ui.ctx());
-        self.restart_when_ready(ui.ctx());
-        self.look_at_episodes(ui.ctx(), modal);
-        if !modal {
-            self.update_toast(ui.ctx());
-        }
-        if self.confirm_clear {
-            egui::Modal::new(egui::Id::unique("clear")).show(ui.ctx(), |ui| {
-                ui.label("Clear the watch history of this playlist? You also lose the places where you stopped.");
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Clear history").clicked() {
-                        self.act(Act::ClearHistory);
-                        self.confirm_clear = false;
-                    }
-                    self.confirm_clear &= !ui.button("Cancel").clicked();
-                });
-            });
-        }
-    }
-
 }
 
 /// A double-click soon after another click, for example on a category, is reported as a triple-click.
 fn opened(r: &egui::Response) -> bool {
     r.double_clicked() || r.triple_clicked()
-}
-
-/// A small picture followed by the title.
-fn favourite(row: Row) -> Option<Act> {
-    match row {
-        Row::Item(n) => Some(Act::Favourite(n)),
-        Row::Show(n) => Some(Act::FavouriteShow(n)),
-        Row::Past(_) => None,
-    }
 }
 
 /// What to look for if a title has no cover of its own. An episode gets that of its series.
@@ -1975,12 +1163,6 @@ fn about(list: &Playlist, n: usize) -> Option<About> {
         (None, i) if i.is_live() => None,
         (None, i) => About::film(i.title),
     }
-}
-
-fn thumb(ui: &mut Ui, images: &mut images::Images, logo: &str, title: &str, about: impl FnOnce() -> Option<About>) {
-    let (rect, _) = ui.allocate_exact_size(THUMB, Sense::hover());
-    images.paint(ui, rect, logo, title, about);
-    ui.add(Label::new(title).selectable(false).truncate());
 }
 
 fn watched_text(e: &Watched) -> String {
@@ -2008,13 +1190,15 @@ impl eframe::App for App {
         }
         self.images.enabled = self.settings.images;
         // Not while the key is being typed.
-        if !self.settings_open {
+        if self.page != Some(settings::Page::Pictures) {
             self.images.set_find(self.settings.find_covers.then_some(self.settings.tmdb_key.trim()));
         }
         if self.images.account != self.account {
             self.images.account = self.account.clone();
         }
         self.images.update();
+        self.infos.update();
+        self.save_settings_soon();
         let status = self.playing.is_some().then(|| self.player_status());
         match &status {
             Some(s) if self.fullscreen() => self.player_full(ui, s),

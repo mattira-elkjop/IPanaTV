@@ -9,9 +9,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 /// The background of the controls, and how solid it is over the picture.
 pub const BACKGROUND: [u8; 3] = [18, 18, 20];
-const SOLID: u32 = 175;
+pub const SOLID: u32 = 175;
+/// The list has more to read.
+pub const SOLID_LIST: u32 = 225;
 
 struct Inner {
+    solid: u32,
     window: isize,
     wanted: bool,
     /// Copying does not work on this computer. The controls then get a hole in VLC's window instead.
@@ -25,12 +28,12 @@ pub struct Overlay(Arc<Mutex<Inner>>);
 
 /// Turns pixels as OpenGL gives them into what Windows wants. The background becomes see-through,
 /// and the more a pixel stands out from it the more solid it is. False if this is not the controls.
-pub fn see_through(pixels: &mut [u8]) -> bool {
+pub fn see_through(pixels: &mut [u8], solid: u32) -> bool {
     let near = |p: &[u8]| (0..3).all(|c| p[c].abs_diff(BACKGROUND[c]) <= 3);
     let background = pixels.chunks_exact(4).filter(|p| near(p)).count();
     for p in pixels.chunks_exact_mut(4) {
         let apart = (0..3).map(|c| p[c].abs_diff(BACKGROUND[c]) as u32).max().unwrap_or(0);
-        let alpha = (SOLID + apart * 3).min(255);
+        let alpha = (solid + apart * 3).min(255);
         let [r, g, b] = [p[0], p[1], p[2]].map(|c| (c as u32 * alpha / 255) as u8);
         p.copy_from_slice(&[b, g, r, alpha as u8]);
     }
@@ -38,7 +41,7 @@ pub fn see_through(pixels: &mut [u8]) -> bool {
 }
 
 impl Overlay {
-    pub fn new(owner: isize) -> Self {
+    pub fn new(owner: isize, solid: u32) -> Self {
         let class: Vec<u16> = "IPanaTV controls\0".encode_utf16().collect();
         let window = unsafe {
             let mut c: WNDCLASSW = std::mem::zeroed();
@@ -49,7 +52,7 @@ impl Overlay {
             CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, class.as_ptr(), std::ptr::null(), WS_POPUP,
                 0, 0, 16, 16, owner as _, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null()) as isize
         };
-        Self(Arc::new(Mutex::new(Inner { window, wanted: false, failed: window == 0, misses: 0 })))
+        Self(Arc::new(Mutex::new(Inner { solid, window, wanted: false, failed: window == 0, misses: 0 })))
     }
 
     pub fn works(&self) -> bool {
@@ -76,7 +79,7 @@ impl Overlay {
             gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
             gl.read_pixels(x, height - y - h, w, h, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut pixels)));
         }
-        if !see_through(&mut pixels) {
+        if !see_through(&mut pixels, inner.solid) {
             inner.misses += 1;
             inner.failed = inner.misses >= 10;
             return;

@@ -1,7 +1,8 @@
-//! The window for adding, editing and removing playlists.
+//! The page of the settings for adding, editing and removing playlists.
 use crate::App;
 use crate::accounts::{Account, Kind};
-use eframe::egui::{self, TextEdit, Ui};
+use crate::look::{self, bold};
+use eframe::egui::{self, Label, Margin, RichText, TextEdit, Ui};
 
 #[derive(Default)]
 pub struct Window {
@@ -12,57 +13,58 @@ pub struct Window {
     remove: Option<String>,
 }
 
+impl Window {
+    /// A link or login is being typed.
+    pub fn editing(&self) -> bool {
+        self.edit.is_some()
+    }
+}
+
 fn field(ui: &mut Ui, label: &str, value: &mut String, hidden: bool, hint: &str) {
     ui.add_space(4.0);
     let label = ui.label(label);
-    ui.add(TextEdit::singleline(value).password(hidden).hint_text(hint).desired_width(f32::INFINITY)).labelled_by(label.id);
+    ui.add(TextEdit::singleline(value).password(hidden).hint_text(hint).margin(Margin::symmetric(10, 8)).desired_width(f32::INFINITY)).labelled_by(label.id);
 }
 
 impl App {
-    pub(crate) fn playlists_window(&mut self, ctx: egui::Context) {
-        let Some(mut w) = self.playlists.take() else { return };
-        let mut open = true;
-        egui::Modal::new(egui::Id::unique("playlists")).show(&ctx, |ui| {
-            ui.set_width(680.0);
-            match w.edit.take() {
-                Some(account) => self.edit_account(ui, &mut w, account, &mut open),
-                None => self.list_accounts(ui, &mut w, &mut open),
-            }
-        });
-        if open {
-            self.playlists = Some(w);
+    pub(crate) fn playlists_page(&mut self, ui: &mut Ui, w: &mut Window) {
+        match w.edit.take() {
+            Some(account) => self.edit_account(ui, w, account),
+            None => self.list_accounts(ui, w),
         }
     }
 
-    fn list_accounts(&mut self, ui: &mut Ui, w: &mut Window, open: &mut bool) {
-        ui.heading("Playlists");
-        ui.add_space(6.0);
+    fn list_accounts(&mut self, ui: &mut Ui, w: &mut Window) {
+        let look = self.look;
+        ui.add_space(10.0);
         if self.settings.accounts.is_empty() {
-            ui.label("Add your first playlist: an M3U link or file, or an Xtream login from your provider.");
+            ui.add(Label::new("Add your first playlist: an M3U link or file, or an Xtream login from your provider.").wrap());
         }
         let (mut switch, mut remove) = (None, None);
-        egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-            for a in &self.settings.accounts {
+        for a in &self.settings.accounts {
+            let on = a.id == self.account.id;
+            let line = egui::Stroke::new(if on { 2.0 } else { 1.0 }, if on { look.accent_line } else { look.line });
+            egui::Frame::NONE.fill(look.panel).stroke(line).corner_radius(10).inner_margin(12).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(Label::new(RichText::new(a.title()).font(bold(15.5)).color(look.text)).truncate());
+                let mut facts = vec![if a.kind == Kind::Xtream { "Xtream login".to_string() } else { "M3U".to_string() }];
+                facts.extend(a.expires.map(|end| crate::subscription(end, crate::now()).0));
+                facts.extend(on.then(|| "In use".to_string()));
+                ui.weak(facts.join("  ·  "));
                 ui.horizontal(|ui| {
-                    if ui.radio(a.id == self.account.id, a.title()).clicked() {
+                    if !on && look::small_button(ui, &look, "Use this").clicked() {
                         switch = Some(a.id.clone());
                     }
-                    ui.weak(if a.kind == Kind::Xtream { "Xtream login" } else { "M3U" });
-                    if let Some(end) = a.expires {
-                        ui.weak(crate::subscription(end, crate::now()).0);
+                    if look::small_button(ui, &look, "Edit").clicked() {
+                        w.edit = Some(a.clone());
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let sure = w.remove.as_ref() == Some(&a.id);
-                        if ui.button(if sure { "Remove with its watch history?" } else { "Remove" }).clicked() {
-                            if sure { remove = Some(a.id.clone()) } else { w.remove = Some(a.id.clone()) }
-                        }
-                        if ui.button("Edit").clicked() {
-                            w.edit = Some(a.clone());
-                        }
-                    });
+                    let sure = w.remove.as_ref() == Some(&a.id);
+                    if look::small_button(ui, &look, if sure { "Remove with its watch history?" } else { "Remove" }).clicked() {
+                        if sure { remove = Some(a.id.clone()) } else { w.remove = Some(a.id.clone()) }
+                    }
                 });
-            }
-        });
+            });
+        }
         if let Some(id) = switch.filter(|id| *id != self.account.id) {
             self.activate(&id, false);
         }
@@ -85,27 +87,24 @@ impl App {
         }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if ui.button("Add M3U link or file").clicked() {
+            let first = self.settings.accounts.is_empty();
+            if look::button(ui, &look, None, "Add M3U link or file", first).clicked() {
                 w.edit = Some(Account::new(Kind::M3u));
             }
-            if ui.button("Add Xtream login").clicked() {
+            if look::button(ui, &look, None, "Add Xtream login", first).clicked() {
                 w.edit = Some(Account::new(Kind::Xtream));
             }
         });
-        ui.separator();
-        if ui.checkbox(&mut self.settings.images, "Load covers and logos (from the image servers named in your playlist)").changed() {
-            self.settings.save();
-        }
-        ui.weak("Links and logins are encrypted and stay on this computer. They are only sent to your own provider.");
-        ui.weak("IPanaTV is only a player. It includes no channels or other content and is not connected to any provider.");
         ui.add_space(6.0);
-        if ui.button("Close").clicked() {
-            *open = false;
+        for text in ["Links and logins are encrypted and stay on this computer. They are only sent to your own provider.", "IPanaTV is only a player. It includes no channels or other content and is not connected to any provider."] {
+            ui.add(Label::new(RichText::new(text).weak()).wrap());
         }
     }
 
-    fn edit_account(&mut self, ui: &mut Ui, w: &mut Window, mut a: Account, open: &mut bool) {
-        ui.heading(if a.kind == Kind::Xtream { "Xtream login" } else { "M3U playlist" });
+    fn edit_account(&mut self, ui: &mut Ui, w: &mut Window, mut a: Account) {
+        let look = self.look;
+        ui.add_space(10.0);
+        ui.label(RichText::new(if a.kind == Kind::Xtream { "Xtream login" } else { "M3U playlist" }).font(bold(15.5)).color(look.text));
         field(ui, "Name", &mut a.name, false, "For example the provider's name");
         if a.kind == Kind::Xtream {
             field(ui, "Server", &mut a.link, !w.show, "http://example.com:8080");
@@ -123,7 +122,7 @@ impl App {
         ui.add_space(6.0);
         let mut done = false;
         ui.horizontal(|ui| {
-            if ui.button("Save").clicked() {
+            if look::button(ui, &look, None, "Save", true).clicked() {
                 match a.check() {
                     Err(e) => w.problem = e.into(),
                     Ok(()) => {
@@ -135,11 +134,11 @@ impl App {
                         }
                         self.settings.save();
                         self.activate(&a.id, true);
-                        (done, *open) = (true, false);
+                        (done, self.page) = (true, None);
                     }
                 }
             }
-            done |= ui.button("Cancel").clicked();
+            done |= look::button(ui, &look, None, "Cancel", false).clicked();
         });
         if done {
             (w.problem, w.show) = (String::new(), false);

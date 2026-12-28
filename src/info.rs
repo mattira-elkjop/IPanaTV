@@ -275,8 +275,9 @@ pub struct Infos {
     known: HashMap<String, State>,
     jobs: Jobs,
     inbox: mpsc::Receiver<(String, State)>,
-    /// Asked for without an answer. Not again before the app is opened anew or something else was looked at.
-    failed: Option<String>,
+    /// Asked for without an answer, and whether something played. Not again before that changes or
+    /// something else is looked at.
+    failed: Option<(String, bool)>,
 }
 
 impl Infos {
@@ -346,6 +347,10 @@ impl Infos {
         self.jobs.1.notify_one();
     }
 
+    pub fn knows(&self, key: &str) -> bool {
+        self.known.contains_key(key)
+    }
+
     /// What is known without asking anyone. `ask` is only made if the disk has to be looked at.
     pub fn saved(&mut self, account: &Account, key: &str, ask: impl FnOnce() -> Option<Ask>) -> Option<Arc<Info>> {
         match self.known.get(key) {
@@ -366,10 +371,10 @@ impl Infos {
     /// The user rests on this title: ask the provider if nothing is saved.
     pub fn rest_on(&mut self, account: &Account, ask: Ask, playing: bool, find: Option<&str>) {
         // Known, on its way, or tried a moment ago.
-        if !matches!(self.known.get(&ask.key), Some(State::Unknown(_))) || self.failed.as_ref() == Some(&ask.key) {
+        if !matches!(self.known.get(&ask.key), Some(State::Unknown(_))) || self.failed.as_ref().is_some_and(|f| *f == (ask.key.clone(), playing)) {
             return;
         }
-        self.failed = Some(ask.key.clone());
+        self.failed = Some((ask.key.clone(), playing));
         let had = self.known.get(&ask.key).cloned();
         let key = ask.key.clone();
         self.send(Job { ask, account: account.clone(), saved: false, quiet: playing, find: find.map(str::to_string) });
