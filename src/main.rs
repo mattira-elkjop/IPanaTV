@@ -1,36 +1,24 @@
 #![windows_subsystem = "windows"]
 //! IPanaTV: browse a playlist, watch with the built-in VLC engine, and resume where you stopped.
 mod about;
-mod accounts;
 mod browse;
-mod data;
 mod extras;
-mod finder;
-mod guide;
 mod icons;
 mod images;
-mod info;
-mod intro;
 mod look;
-mod media;
-mod net;
 mod overlay;
-mod order;
 mod player_page;
 mod playlists;
-mod secret;
 mod series;
 mod settings;
-mod shows;
 mod skip;
-mod store;
 #[cfg(test)]
 mod tests;
 mod timeline;
 mod update;
 mod vlc;
 
-use chrono::{Local, TimeZone};
+pub(crate) use ipanatv_core::{accounts, data, finder, guide, info, intro, media, names, net, now, order, secret, shows, store, subscription, when};
 use accounts::Account;
 use data::{Playlist, Section};
 use guide::Guide;
@@ -62,7 +50,7 @@ enum What {
     /// When the subscription ends.
     Expiry(i64),
     /// Of series, from the provider's lists.
-    Names(series::Names),
+    Names(names::Names),
 }
 
 #[derive(Clone, PartialEq)]
@@ -216,7 +204,7 @@ struct App {
     confirm_clear: bool,
     dialog: Option<series::Dialog>,
     /// What the provider's lists tell about series without a name, and a search for that.
-    names: series::Names,
+    names: names::Names,
     naming: series::Naming,
     skip: skip::Skip,
     download: Option<net::Download>,
@@ -243,14 +231,6 @@ struct App {
     next_id: u64,
     /// A text field had the keyboard at the end of the last frame.
     typing: bool,
-}
-
-fn now() -> i64 {
-    chrono::Utc::now().timestamp()
-}
-
-fn when(unix: i64, format: &str) -> String {
-    Local.timestamp_opt(unix, 0).single().map_or(String::new(), |t| t.format(format).to_string())
 }
 
 fn modified(path: PathBuf) -> Option<std::time::SystemTime> {
@@ -398,7 +378,7 @@ impl App {
         }
         self.listened();
         self.account = account.clone();
-        self.names = series::Names::load(&account);
+        self.names = names::Names::load(&account);
         self.naming.stop();
         (self.naming, self.dialog) = Default::default();
         (self.playlist, self.guide) = Default::default();
@@ -1292,16 +1272,6 @@ fn tell_expiry(account: &Account, send: &dyn Fn(bool, What)) {
     }
 }
 
-/// What to say about the end of a subscription, and whether it needs attention.
-pub fn subscription(end: i64, now: i64) -> (String, bool) {
-    const DAY: i64 = 86_400;
-    match end {
-        0 => ("Subscription has no end date".into(), false),
-        e if e <= now => (format!("Subscription ended {}", when(e, "%Y-%m-%d")), true),
-        e if e < now + 14 * DAY => (format!("Subscription ends {} ({} days left)", when(e, "%Y-%m-%d"), (e - now) / DAY), true),
-        e => (format!("Subscription until {}", when(e, "%Y-%m-%d")), false),
-    }
-}
 
 /// Seconds since Windows started this program.
 fn running_for() -> Option<f32> {

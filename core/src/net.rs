@@ -13,7 +13,10 @@ use ureq::http::Response;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
+    #[cfg(windows)]
     let tls = TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build();
+    #[cfg(not(windows))]
+    let tls = TlsConfig::builder().provider(TlsProvider::Rustls).root_certs(RootCerts::WebPki).build();
     ureq::Agent::config_builder()
         .tls_config(tls)
         .http_status_as_error(false)
@@ -59,7 +62,11 @@ fn reason(e: &ureq::Error) -> String {
         ureq::Error::HostNotFound => "server name not found",
         ureq::Error::ConnectionFailed | ureq::Error::Io(_) => "could not connect",
         ureq::Error::BadUri(_) | ureq::Error::Http(_) => "the link is not valid",
-        ureq::Error::Tls(_) | ureq::Error::NativeTls(_) => "no secure connection could be made",
+        #[cfg(windows)]
+        ureq::Error::NativeTls(_) => "no secure connection could be made",
+        #[cfg(not(windows))]
+        ureq::Error::Rustls(_) => "no secure connection could be made",
+        ureq::Error::Tls(_) => "no secure connection could be made",
         _ => "network error",
     }
     .to_string()

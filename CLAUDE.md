@@ -5,7 +5,7 @@ A light Windows IPTV player in Rust: egui for the window, libVLC (loaded from `v
 ## Rules from the owner
 - IPanaTV is only a player: it includes no content and works with no provider. Keep that stated in the README and where a playlist is added.
 - Privacy comes first. Playlists, links and logins go only to the user's own provider, never anywhere else. No telemetry, no third-party services without asking.
-- Everything saved locally is encrypted (`secret.rs`). Never print or commit a playlist, link or login. Tests use made-up data.
+- Everything saved locally is encrypted (`core/src/secret.rs`). Never print or commit a playlist, link or login. Tests use made-up data.
 - Keep the app as light as possible: few dependencies, small files, little memory. Playlists can have 300,000 titles.
 - Films and episodes resume where they stopped. Live channels always start at the live moment, also after a pause.
 - The watch history and resume points must never be lost: not by a crash, a power cut, a damaged file, an update or the provider's changes. Keep the tests that damage and interrupt it, and add one for every new way it could fail.
@@ -21,12 +21,14 @@ A light Windows IPTV player in Rust: egui for the window, libVLC (loaded from `v
 ## Commands
 - Windows: `cargo test`, `cargo build --profile quick` (fast, for trying changes), `tools\package.ps1` (release folder and zip in `dist\`).
 - To run a build, `vlc\` must be next to the exe: `tools\get-vlc.ps1 -To <folder of the exe>`. Set `IPANATV_DATA` to a folder of its own to keep test data apart from real settings.
-- Linux and cloud sessions: `cargo check --target x86_64-pc-windows-gnu` (and `build`). The app and its tests need Windows; GitHub Actions runs the tests and makes the package (`.github/workflows/build.yml`). To see the app without Windows, Wine under Xvfb shows it well, with a Wine folder for each window that is used at the same time, and a compositor for the see-through parts.
+- Linux and cloud sessions: `cargo check --target x86_64-pc-windows-gnu` (and `build`). The app and its tests need Windows. The core's tests also run on Linux: `cargo test -p ipanatv-core`. GitHub Actions runs all tests and makes the package (`.github/workflows/build.yml`). To see the app without Windows, Wine under Xvfb shows it well, with a Wine folder for each window that is used at the same time, and a compositor for the see-through parts.
 
 ## Code
+What every system shares is in `core/` (its own crate, no window, no Windows): `accounts`, `data`, `finder`, `guide`, `info`, `intro`, `media`, `names`, `net`, `order`, `secret`, `shows`, `store`, `themes`. The Windows app in `src/` uses it under the same names (`crate::data`). Decisions belong in the core, so that every app makes them alike: move them there when a second app needs them.
+
 - `main.rs` state, actions, downloads · `browse.rs` the window: places, categories, lists, covers · `about.rs` the panel about the chosen title · `timeline.rs` TV guide view · `settings.rs` settings pages · `look.rs` colours, buttons and rows · `icons.rs` drawn icons
 - `player_page.rs` video, controls, resume, list in full screen · `overlay.rs` see-through controls in full screen · `vlc.rs` libVLC on its own thread
-- `playlists.rs` playlist dialog · `accounts.rs` M3U and Xtream logins · `net.rs` fetching and downloads · `data.rs` playlist parsing · `guide.rs` TV guide, with its texts on the disk · `info.rs` descriptions from the provider · `shows.rs` episodes into series by their titles · `series.rs` names from the provider's lists, naming and joining by the user · `order.rs` sorting and filters · `intro.rs` finds intros by how loud episodes are, `skip.rs` its button · `extras.rs` watched marks, new episodes, next episode, sleep timer, last channel
+- `playlists.rs` playlist dialog · `accounts.rs` M3U and Xtream logins · `net.rs` fetching and downloads · `data.rs` playlist parsing · `guide.rs` TV guide, with its texts on the disk · `info.rs` descriptions from the provider · `shows.rs` episodes into series by their titles · `names.rs` names from the provider's lists and the user's own, `series.rs` naming and joining on screen · `order.rs` sorting and filters · `intro.rs` finds intros by how loud episodes are, `skip.rs` its button · `extras.rs` watched marks, new episodes, next episode, sleep timer, last channel
 - `images.rs` covers and logos · `finder.rs` missing covers from public databases, off by default · `store.rs` settings, history, downloads · `secret.rs` encryption · `media.rs` film length and speed sums · `update.rs` new versions · `tests.rs`
 - VLC draws in its own child window that covers anything egui paints there. Pop-ups and tooltips over it are cut out of that window (`uncover_popups`).
 - VLC's level meter (`audiobargraph_a`) tells how loud the sound is, in bursts ahead of what is heard. `Places` in `vlc.rs` works out where in the film each level belongs by counting them, not by when they arrive.

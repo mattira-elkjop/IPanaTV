@@ -1,13 +1,24 @@
 //! Settings, watch history, favourites and the list of downloads, kept as small files in the user's profile.
-use crate::look::THEMES;
+use crate::themes::THEMES;
 use crate::{accounts::Account, data::Section, order::Sort, secret};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+static FOLDER: OnceLock<PathBuf> = OnceLock::new();
+
+/// Where a system without `APPDATA` keeps the app's files. Call it before anything is read.
+pub fn keep_in(folder: PathBuf) {
+    let _ = FOLDER.set(folder);
+}
 
 pub fn folder() -> PathBuf {
     if let Some(dir) = std::env::var_os("IPANATV_DATA") {
         return dir.into();
+    }
+    if let Some(dir) = FOLDER.get() {
+        return dir.clone();
     }
     PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("IPanaTV")
 }
@@ -349,7 +360,7 @@ pub struct Picks {
     /// The `shows::RULES` that `series` was made with.
     pub rules: u32,
     /// Series that the user has named or joined.
-    pub own: Vec<crate::series::Own>,
+    pub own: Vec<crate::names::Own>,
 }
 
 /// The episodes of a series, to tell when it goes on.

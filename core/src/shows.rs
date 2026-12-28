@@ -272,7 +272,7 @@ pub fn plain(name: &str) -> String {
 
 /// Raise it when episodes are sorted into shows in another way. What then joins a show that had been
 /// started is not a new episode. The keys of shows come from `same`: if that changes, `old_show_keys`
-/// must know how it was, and what the user has named or joined (`series::Own`) must follow too.
+/// must know how it was, and what the user has named or joined (`names::Own`) must follow too.
 pub const RULES: u32 = 3;
 
 const MARKS: [(&str, &str); 25] = [

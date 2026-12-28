@@ -54,7 +54,7 @@ Which devices:
 - Fire OS and many plain boxes have no Google services, so the app must not need them
 
 In this order:
-1. **Shared core**: split the app into the core and the Windows part, with Windows working exactly as before. Useful even without Android
+1. **Shared core**: done, in `core/`. What is still decided inside the Windows app (what plays next, where to resume, the list of actions) moves there as the TV screens come to need it
 2. **Trial on real devices**, above all the slowest, such as a Chromecast with Google TV: a small APK that opens a playlist and plays a channel, to settle speed, memory and the engine before any screens are made
 3. **TV screens** for a remote control, then the phone layout
 4. **Moving history and favourites** between devices with the backup file above
@@ -68,12 +68,13 @@ Keeping the two apps in step:
 
 What a trial showed:
 - About a third of the code has neither Windows nor window parts: `accounts.rs`, `data.rs`, `finder.rs`, `guide.rs`, `info.rs`, `media.rs`, `net.rs`, `order.rs`, `shows.rs` and `store.rs`. With `look.rs`, `icons.rs`, `images.rs` and the first half of `series.rs` it compiles for 64-bit and 32-bit Android. Not yet run on a device
-- Changes that it needs: rustls in place of `native-tls`, another `secret.rs`, `series.rs` split from its dialog, and `THEMES` out of `look.rs`, because `store.rs` uses both. The folders for saved files and downloads come from Windows too
+- Done since: rustls outside Windows, encryption with a key that the system's safe protects (`Keeper` in `secret.rs`, for Android's Keystore), and a folder given by the app. Downloads still need a folder of their own
 
 To remember:
 - The APK needs 32-bit ARM (`armeabi-v7a`) as well as 64-bit: Chromecast with Google TV and Google TV Streamer are reported to run 32-bit Android. Make one APK for each, and one with both for those who do not know which they have
 - Engine: begin with libVLC, so that odd streams behave as on Windows. Version 3.7.8 adds about 21 MB to a 32-bit APK and 24 MB to a 64-bit one. Compare with Media3, which should be lighter but depends more on what the device can decode
-- **Signing key**: updates install only over an app signed with the same key. If it is lost, the app has to be uninstalled, which deletes the watch history. Keep a copy offline from the first day, and never commit it
+- **Signing key**: updates install only over an app signed with the same key. If it is lost, the app has to be uninstalled, which deletes the watch history. One permanent key from the very first APK, also for trials. Never commit it: GitHub Actions gets it as a secret, and the owner keeps a copy offline. Those who download the APK need no key
+- **Updates without a store**: like on Windows, from the latest release on GitHub: check in the background, download the APK for this device, compare its checksum, and hand it to Android, which asks before it installs. The user allows the app once to install apps
 - **Developer verification**: Google extends it to apps from outside its store worldwide in 2027. Even the free account (up to 50 devices) needs a legal name and address, which has to be weighed against staying unnamed. Installing with ADB is exempt. Outside the store it covers only phones and tablets for now. See <https://developer.android.com/developer-verification>
 - All in Rust with egui on Android was considered: closest to one app, but its keyboard on Android is unreliable ([issue](https://github.com/emilk/egui/issues/5590)) and a TV needs a layout of its own anyway
 

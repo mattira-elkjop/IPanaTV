@@ -509,7 +509,7 @@ fn find(blocks: &mut VecDeque<Block>, texts: &Texts, at: TextAt) -> Option<Strin
     Some(std::str::from_utf8(block.get(from..from + at.len as usize)?).ok()?.to_string())
 }
 
-#[cfg(test)]
+/// The text at once, for tests.
 pub fn text_now(guide: &Guide, at: TextAt) -> Option<String> {
     find(&mut VecDeque::new(), &guide.parts[at.part as usize].texts, at)
 }
