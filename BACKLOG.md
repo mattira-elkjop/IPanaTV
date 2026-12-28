@@ -11,6 +11,7 @@ Everything must keep to the rules in `CLAUDE.md`: private, light, and with nothi
 - **Play the next episode by itself** when one ends, as a choice
 - **Mark as watched or not**: an episode, everything before it, a season or a whole series
 - **TV guide grid**: channels down the side, time across the top
+- **Descriptions**: one line about the programme, film or episode in the list, and a few more when it is highlighted, before it is played. The TV guide file often holds them for channels, but `data.rs` skips them. Keep them on the disk, not in memory. For films and episodes an Xtream server can be asked (`get_vod_info`, and `get_series` with `get_series_info`): only about the title the user rests on, and keep the answer encrypted
 - **Search the TV guide** across all channels, with an optional reminder
 - **Catch-up**: play programmes that have already aired. First check that the provider keeps recordings (`tv_archive` / `catchup`)
 - **Mini player**: a small video window that stays on top
@@ -52,4 +53,6 @@ To think through first:
 - Android has libVLC and Media3 (ExoPlayer) as engines, and its Keystore in place of Windows' DPAPI
 - Tizen TV apps are web apps that use Samsung's own player (AVPlay), so the core would have to run as WebAssembly or be written again. Installing outside Samsung's store needs developer mode on the TV
 - A TV needs an interface for a remote control: large, and with a clear focus
+- The design is to be as alike as possible on every device: the same sections, rows, colours and way of choosing (first highlight, then play). Differences only where a device needs them
+- Windows' own fonts for icons and numbers are not on Android or Tizen, so the app needs icons of its own
 - Moving history and favourites between devices without a server of our own: see the backup file above
