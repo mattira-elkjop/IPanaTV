@@ -587,7 +587,7 @@ impl App {
             None if p.good_since.is_none() || p.target.is_some() || p.flow.waiting => "Buffering…".into(),
             None => String::new(),
         };
-        let on_now = self.guide.on_now(&p.guide_id, now()).filter(|_| live).map(|p| p.title.clone());
+        let on_now = self.guide.on_now(&p.guide_id, now()).filter(|_| live).map(|p| p.title.to_string());
         let stops = p.flow.stops(Instant::now());
         let slow = stops >= 2 && matches!(p.origin, Origin::Link(_));
         let short = s.arriving > 0.0 && s.arriving < s.needed * 0.95;

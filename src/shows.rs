@@ -198,6 +198,17 @@ pub fn name(title: &str) -> &str {
     place(title).map_or(title, |p| &title[..p.name_end]).trim_matches([' ', '-', '–', '—', ':', '|', '.', ',', '(', '[', '_'])
 }
 
+/// The episode's own name in "Alex - S01E02 - The Key", or nothing.
+pub fn episode_name(title: &str) -> &str {
+    let Some(p) = place(title) else { return title };
+    // The place ends with the first word that gives the same result as the whole title does.
+    let ends = title.char_indices().skip_while(|(n, _)| *n < p.name_end).filter(|(_, c)| !c.is_ascii_alphanumeric()).map(|(n, _)| n);
+    let end = ends.skip_while(|n| place(&title[..*n]) != Some(p)).next().unwrap_or(title.len());
+    let name = title[end..].trim_start_matches([' ', '-', '–', '—', ':', '|', '.', ',', '(', ')', '[', ']', '_']).trim_end_matches([' ', '-', '|', ':', ',']);
+    // "(Key)" is "Key", but "Key (1)" stays.
+    if name.contains(['(', '[']) { name } else { name.trim_end_matches([')', ']']) }
+}
+
 /// An episode whose title does not say which show it is from.
 pub fn nameless(title: &str) -> bool {
     place(title).is_some() && name(title).is_empty()

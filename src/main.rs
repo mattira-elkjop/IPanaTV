@@ -4,7 +4,9 @@ mod accounts;
 mod data;
 mod extras;
 mod finder;
+mod guide;
 mod images;
+mod info;
 mod media;
 mod net;
 mod overlay;
@@ -21,7 +23,8 @@ mod vlc;
 
 use chrono::{Local, TimeZone};
 use accounts::Account;
-use data::{Guide, Playlist, Section};
+use data::{Playlist, Section};
+use guide::Guide;
 use eframe::egui::{self, Align, Button, Key, Label, Layout, Panel, RichText, Sense, TextEdit, Ui};
 use egui_extras::{Column, TableBuilder};
 use finder::About;
@@ -1283,7 +1286,7 @@ impl App {
                                 on_screen.push(n);
                             }
                             if i.is_live() {
-                                cell(ui, self.guide.on_now(i.guide_id, time).map_or("", |p| &p.title));
+                                cell(ui, self.guide.on_now(i.guide_id, time).map_or("", |p| p.title));
                             } else if let Some(e) = self.history.get(&data::key(&self.account.id, i.url)) {
                                 cell(ui, &watched_text(e));
                             } else if new.contains(&n) {

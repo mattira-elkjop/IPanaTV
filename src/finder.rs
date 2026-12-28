@@ -1,4 +1,4 @@
-//! Covers from public film databases, for titles whose own cover is missing. Off unless the user
+//! Covers and descriptions from public film databases, for titles that lack their own. Off unless the user
 //! turns it on, because it sends the names of the titles that are looked at. Nothing else is sent.
 use crate::{accounts::escape, data, net, order, shows};
 use serde_json::Value;
@@ -50,31 +50,56 @@ fn same(about: &About, names: [&Value; 2], date: &Value) -> bool {
     near && names.iter().filter_map(|n| n.as_str()).any(|n| shows::plain(n) == shows::plain(&about.name))
 }
 
-pub fn read_tvmaze(json: &[u8], about: &About) -> Option<String> {
-    let v: Value = serde_json::from_slice(json).ok()?;
-    let show = v.as_array()?.iter().map(|r| &r["show"]).find(|s| same(about, [&s["name"], &Value::Null], &s["premiered"]) && s["image"]["medium"].is_string())?;
-    Some(show["image"]["medium"].as_str()?.to_string())
+/// What a service knows about a title.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Want {
+    /// The address of its cover.
+    Cover,
+    /// What it is about.
+    Plot,
 }
 
-pub fn read_tmdb(json: &[u8], about: &About) -> Option<String> {
+pub fn read_tvmaze(json: &[u8], about: &About, want: Want) -> Option<String> {
+    let v: Value = serde_json::from_slice(json).ok()?;
+    let of = |s: &Value| if want == Want::Cover { s["image"]["medium"].as_str().map(str::to_string) } else { s["summary"].as_str().map(without_tags) };
+    v.as_array()?.iter().map(|r| &r["show"]).filter(|s| same(about, [&s["name"], &Value::Null], &s["premiered"])).find_map(of)
+}
+
+/// "<p>A <b>word</b></p>" is "A word".
+fn without_tags(html: &str) -> String {
+    let text: String = html.split('<').enumerate().map(|(n, p)| if n == 0 { p } else { p.split_once('>').map_or("", |(_, r)| r) }).collect();
+    data::without_codes(&text).into_owned()
+}
+
+pub fn read_tmdb(json: &[u8], about: &About, want: Want) -> Option<String> {
     let v: Value = serde_json::from_slice(json).ok()?;
     let (names, date) = if about.series { (["name", "original_name"], "first_air_date") } else { (["title", "original_title"], "release_date") };
-    let fits = |r: &&Value| same(about, names.map(|n| &r[n]), &r[date]) && r["poster_path"].is_string();
-    let path = v["results"].as_array()?.iter().find(fits)?["poster_path"].as_str()?;
-    Some(format!("https://image.tmdb.org/t/p/w342{path}"))
+    let of = |r: &Value| match want {
+        Want::Cover => r["poster_path"].as_str().map(|p| format!("https://image.tmdb.org/t/p/w342{p}")),
+        Want::Plot => r["overview"].as_str().filter(|t| !t.is_empty()).map(str::to_string),
+    };
+    v["results"].as_array()?.iter().filter(|r| same(about, names.map(|n| &r[n]), &r[date])).find_map(of)
 }
 
 /// The address of a cover, or `None` if there is none. An error says nothing about that.
 pub fn find(about: &About, key: &str) -> Result<Option<String>, String> {
+    ask(about, key, Want::Cover)
+}
+
+pub fn find_plot(about: &About, key: &str) -> Result<Option<String>, String> {
+    ask(about, key, Want::Plot)
+}
+
+fn ask(about: &About, key: &str, want: Want) -> Result<Option<String>, String> {
     let test = std::env::var("IPANATV_FINDER").ok().filter(|_| cfg!(debug_assertions));
     let name = escape(&about.name);
     if key.is_empty() {
         let server = test.as_deref().unwrap_or("https://api.tvmaze.com");
         let answer = net::fetch_bytes(&format!("{server}/search/shows?q={name}"))?;
-        return Ok(read_tvmaze(&answer, about));
+        return Ok(read_tvmaze(&answer, about, want));
     }
     let server = test.as_deref().unwrap_or("https://api.themoviedb.org");
     let kind = if about.series { "tv" } else { "movie" };
     let answer = net::fetch_bytes(&format!("{server}/3/search/{kind}?api_key={}&query={name}", escape(key)))?;
-    Ok(read_tmdb(&answer, about))
+    Ok(read_tmdb(&answer, about, want))
 }

@@ -1,9 +1,9 @@
 //! Fetching the playlist and guide, and resumable downloads.
 use crate::accounts::{Account, Kind};
-use crate::{data, media, secret, store};
+use crate::{data, guide::{self, Guide}, media, secret, store};
 use serde_json::Value;
 use std::collections::HashMap;
-use flate2::{Compression, read::ZlibDecoder, write::{GzEncoder, ZlibEncoder}};
+use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -93,6 +93,17 @@ pub fn fetch_playlist(account: &Account) -> Result<data::Playlist, String> {
     Ok(list)
 }
 
+/// An answer about one title, if it comes soon.
+pub fn fetch_small(link: &str) -> Option<Vec<u8>> {
+    let response = AGENT.get(encode(link)).config().timeout_global(Some(Duration::from_secs(20))).build().call().ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let mut bytes = vec![];
+    response.into_body().into_reader().take(16_000_000).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
+}
+
 pub fn fetch_bytes(link: &str) -> Result<Vec<u8>, String> {
     let mut bytes = vec![];
     source(link)?.read_to_end(&mut bytes).map_err(|_| LOST)?;
@@ -180,50 +191,75 @@ fn playlist(bytes: Vec<u8>) -> Result<data::Playlist, String> {
     if list.len() == 0 { Err("there are no titles in it".into()) } else { Ok(list) }
 }
 
+/// Notes whether the connection broke, which must not pass for the end of the guide.
+struct Watch(Box<dyn Read>, Arc<AtomicBool>);
+
+impl Read for Watch {
+    fn read(&mut self, to: &mut [u8]) -> std::io::Result<usize> {
+        self.0.read(to).inspect_err(|e| {
+            if e.kind() != std::io::ErrorKind::Interrupted {
+                self.1.store(true, Ordering::Relaxed);
+            }
+        })
+    }
+}
+
 /// Fetches all guides of a playlist. One that fails is replaced by its earlier copy.
-pub fn fetch_guides(account: &Account, links: &[String]) -> Result<data::Guide, String> {
-    let mut all: Option<data::Guide> = None;
+pub fn fetch_guides(account: &Account, links: &[String]) -> Result<Guide, String> {
+    let mut all: Option<Guide> = None;
     let mut problem = "the playlist names no guide".to_string();
     for (n, link) in links.iter().enumerate() {
-        let file = account.guide_file(n);
-        match fetch_guide(link, &file).or_else(|e| { problem = e; read_guide(&file) }) {
-            Ok(g) => match &mut all {
+        let got = fetch_guide(link, &account.guide_file(n)).or_else(|e| { problem = e; read_guide(account, n).ok_or(()) });
+        if let Ok(g) = got {
+            let _ = std::fs::remove_file(account.old_guide_file(n));
+            match &mut all {
                 Some(a) => a.fill_from(g),
                 None => all = Some(g),
-            },
-            Err(_) => {}
+            }
         }
     }
     all.ok_or(problem)
 }
 
-pub fn read_guides(account: &Account) -> Result<data::Guide, String> {
-    let mut all = data::Guide::default();
-    (0..).map(|n| account.guide_file(n)).take_while(|f| f.exists()).filter_map(|f| read_guide(&f).ok()).for_each(|g| all.fill_from(g));
+pub fn read_guides(account: &Account) -> Result<Guide, String> {
+    let mut all = Guide::default();
+    let there = |n: &usize| account.guide_file(*n).exists() || account.old_guide_file(*n).exists();
+    (0..).take_while(there).filter_map(|n| read_guide(account, n)).for_each(|g| all.fill_from(g));
     if all.is_empty() { Err("there is no saved guide".into()) } else { Ok(all) }
 }
 
-/// The guide holds only programme times and names. It is stored compressed.
-fn fetch_guide(link: &str, target: &Path) -> Result<data::Guide, String> {
-    let io = |e: std::io::Error| e.to_string();
-    std::fs::create_dir_all(store::folder()).map_err(io)?;
-    let new = target.with_extension("new");
-    let result = (|| {
-        let mut out = GzEncoder::new(File::create(&new).map_err(io)?, Compression::fast());
-        std::io::copy(&mut source(link)?, &mut out).map_err(|_| LOST)?;
-        out.finish().map_err(io)?;
-        // Only a usable file replaces the earlier copy.
-        let guide = read_guide(&new)?;
-        std::fs::rename(&new, target).map_err(io)?;
-        Ok(guide)
-    })();
+/// How far back the guide goes, in seconds.
+const PAST: i64 = 12 * 3600;
+
+fn fetch_guide(link: &str, target: &Path) -> Result<Guide, String> {
+    let lost = Arc::new(AtomicBool::new(false));
+    let watch = Watch(source(link)?, lost.clone());
+    let from = chrono::Utc::now().timestamp() - PAST;
+    let new = target.with_extension("fetched");
+    // Only a complete guide replaces the earlier copy.
+    let result = guide::build(watch, &new, from).and_then(|_| if lost.load(Ordering::Relaxed) { Err(LOST.to_string()) } else { Ok(()) });
+    let result = result.and_then(|_| std::fs::rename(&new, target).map_err(|e| e.to_string()));
     let _ = std::fs::remove_file(&new);
-    result
+    result?;
+    guide::open(target).ok_or("it could not be saved".into())
 }
 
-fn read_guide(path: &Path) -> Result<data::Guide, String> {
-    let guide = File::open(path).and_then(data::parse_guide).map_err(|e| e.to_string())?;
-    if guide.is_empty() { Err("there are no programmes in it".into()) } else { Ok(guide) }
+/// The saved copy. One from an earlier version is turned into the new form first.
+fn read_guide(account: &Account, n: usize) -> Option<Guide> {
+    let (file, old) = (account.guide_file(n), account.old_guide_file(n));
+    if let Some(g) = guide::open(&file) {
+        return Some(g);
+    }
+    // Without the damaged file the guide is fetched again.
+    let _ = std::fs::remove_file(&file);
+    let age = std::fs::metadata(&old).and_then(|m| m.modified()).ok();
+    let guide = guide::build(File::open(&old).ok()?, &file, chrono::Utc::now().timestamp() - PAST).ok()?;
+    // It is as old as it was, so that the next refresh comes in time.
+    if let (Some(age), Ok(f)) = (age, OpenOptions::new().write(true).open(&file)) {
+        let _ = f.set_modified(age);
+    }
+    let _ = std::fs::remove_file(&old);
+    Some(guide)
 }
 
 #[derive(Clone, PartialEq, Debug)]

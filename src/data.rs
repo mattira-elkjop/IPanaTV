@@ -1,7 +1,6 @@
 //! Reading playlists and TV guides, and the pure helpers around them.
 use crate::shows::{self, Show};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read};
 
 const VIDEO: [&str; 7] = ["mkv", "mp4", "avi", "m4v", "mov", "mpg", "mpeg"];
 pub const LIVE: &str = "live";
@@ -323,111 +322,6 @@ pub fn safe_file_name(title: &str, ext: &str) -> String {
         clean = format!("video {clean}").trim().to_string();
     }
     format!("{clean}.{ext}")
-}
-
-pub struct Programme {
-    pub start: i64,
-    pub stop: i64,
-    pub title: String,
-}
-
-#[derive(Default)]
-pub struct Guide {
-    channels: HashMap<String, Vec<Programme>>,
-    pub end: i64,
-}
-
-impl Guide {
-    pub fn is_empty(&self) -> bool {
-        self.channels.is_empty()
-    }
-    /// Adds the channels that are missing here.
-    pub fn fill_from(&mut self, other: Guide) {
-        for (id, list) in other.channels {
-            self.channels.entry(id).or_insert(list);
-        }
-        self.end = self.end.max(other.end);
-    }
-    pub fn upcoming(&self, id: &str, now: i64) -> impl Iterator<Item = &Programme> {
-        self.channels.get(&id.to_lowercase()).into_iter().flatten().filter(move |p| p.stop > now)
-    }
-    pub fn on_now(&self, id: &str, now: i64) -> Option<&Programme> {
-        self.upcoming(id, now).find(|p| p.start <= now)
-    }
-}
-
-/// XMLTV time such as "20261228093000 +0100", as a Unix timestamp.
-fn guide_time(text: &str) -> Option<i64> {
-    let (digits, zone) = text.trim().split_once(' ').unwrap_or((text.trim(), ""));
-    let digits = if digits.len() == 12 { format!("{digits}00") } else { digits.to_string() };
-    let time = chrono::NaiveDateTime::parse_from_str(&digits, "%Y%m%d%H%M%S").ok()?.and_utc().timestamp();
-    let zone = zone.trim();
-    let offset = match zone.as_bytes().first() {
-        Some(s @ (b'+' | b'-')) if zone.len() == 5 => {
-            let n: i64 = zone[1..].parse().ok()?;
-            (n / 100 * 3600 + n % 100 * 60) * if *s == b'-' { -1 } else { 1 }
-        }
-        _ => 0,
-    };
-    Some(time - offset)
-}
-
-pub fn parse_guide(source: impl Read + 'static) -> std::io::Result<Guide> {
-    let mut source: Box<dyn BufRead> = Box::new(BufReader::with_capacity(1 << 16, source));
-    // Stored compressed, and the original may have been a compressed file as well.
-    for _ in 0..2 {
-        if source.fill_buf()?.starts_with(&[0x1f, 0x8b]) {
-            source = Box::new(BufReader::with_capacity(1 << 16, flate2::bufread::MultiGzDecoder::new(source)));
-        }
-    }
-    Ok(read_guide(source))
-}
-
-fn read_guide(source: impl BufRead) -> Guide {
-    use quick_xml::events::Event;
-    let mut xml = quick_xml::Reader::from_reader(source);
-    let mut guide = Guide::default();
-    let mut buf = Vec::new();
-    let mut current: Option<(String, Programme)> = None;
-    let mut in_title = false;
-    // A damaged file ends the loop early; whatever was readable is kept.
-    while let Ok(event) = xml.read_event_into(&mut buf) {
-        match event {
-            Event::Start(e) if e.name().0 == "programme" => {
-                let get = |key: &str| e.try_get_attribute(key).ok().flatten().and_then(|a| a.normalized_value(quick_xml::XmlVersion::Implicit1_0).ok().map(|v| v.trim().to_string()));
-                let times = get("start").and_then(|s| guide_time(&s)).zip(get("stop").and_then(|s| guide_time(&s)));
-                current = get("channel").zip(times).map(|(id, (start, stop))| (id.to_lowercase(), Programme { start, stop, title: String::new() }));
-            }
-            Event::Start(e) if e.name().0 == "title" => in_title = current.as_ref().is_some_and(|(_, p)| p.title.is_empty()),
-            Event::End(e) if e.name().0 == "title" => in_title = false,
-            Event::End(e) if e.name().0 == "programme" => {
-                if let Some((id, mut p)) = current.take() {
-                    p.title = p.title.trim().to_string();
-                    guide.end = guide.end.max(p.stop);
-                    guide.channels.entry(id).or_default().push(p);
-                }
-            }
-            Event::Eof => break,
-            _ if !in_title => {}
-            event => {
-                let Some((_, p)) = &mut current else { continue };
-                match event {
-                    Event::Text(t) => p.title.push_str(&t.xml10_content()),
-                    Event::CData(t) => p.title.push_str(&t.xml10_content()),
-                    Event::GeneralRef(r) => match r.resolve_char_ref() {
-                        Ok(Some(c)) => p.title.push(c),
-                        _ => p.title.push_str(quick_xml::escape::resolve_predefined_entity(&r).unwrap_or("")),
-                    },
-                    _ => {}
-                }
-            }
-        }
-        buf.clear();
-    }
-    for list in guide.channels.values_mut() {
-        list.sort_by_key(|p| p.start);
-    }
-    guide
 }
 
 /// Identifies a title in the watch history. It survives playlist refreshes and never contains the login:

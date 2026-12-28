@@ -46,6 +46,10 @@ impl Account {
         crate::store::file(&format!("playlist-{}.dat", self.id))
     }
     pub fn guide_file(&self, n: usize) -> PathBuf {
+        crate::store::file(&format!("guide-{}-{n}.dat", self.id))
+    }
+    /// As versions before 1.5.0 kept it.
+    pub fn old_guide_file(&self, n: usize) -> PathBuf {
         crate::store::file(&format!("guide-{}-{n}.xml.gz", self.id))
     }
 
@@ -144,7 +148,8 @@ impl Account {
     pub fn delete_files(&self) {
         let _ = std::fs::remove_file(self.playlist_file());
         for n in 0.. {
-            if std::fs::remove_file(self.guide_file(n)).is_err() {
+            let gone = [self.guide_file(n), self.old_guide_file(n)].map(|f| std::fs::remove_file(f).is_ok());
+            if gone == [false; 2] {
                 break;
             }
         }

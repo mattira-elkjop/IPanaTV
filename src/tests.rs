@@ -1,5 +1,5 @@
 use crate::accounts::{Account, Kind};
-use crate::{data::{self, Section}, media::{self, Length}, order, overlay, net, shows, store::{self, History, Picks, Watched}, update, vlc::Meter};
+use crate::{data::{self, Section}, guide, media::{self, Length}, order, overlay, net, shows, store::{self, History, Picks, Watched}, update, vlc::Meter};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
@@ -20,19 +20,54 @@ fn playlist() {
     assert_eq!(data::filter(&l, Section::Movies, |g| g == 1, ""), [1]);
 }
 
-#[test]
-fn guide() {
-    let xml = r#"<?xml version="1.0"?><!DOCTYPE tv SYSTEM "xmltv.dtd"><tv><channel id="one.fi"><display-name>One</display-name></channel>
-<programme start="20261228120000 +0200" stop="20261228130000 +0200" channel="ONE.fi"><title lang="fi">Tom &amp; J&#228;rry</title><title>Second</title><desc>x</desc></programme>
-<programme start="20261228090000 +0100" stop="20261228110000 +0100" channel="one.fi"><title><![CDATA[Early <b>]]></title></programme><programme start="bad" stop="" channel="a"/>"#;
+fn tv_guide(dir: &std::path::Path) {
+    let long = "word ".repeat(900);
+    let xml = format!(r#"<?xml version="1.0"?><!DOCTYPE tv SYSTEM "xmltv.dtd"><tv><channel id="one.fi"><display-name>One</display-name></channel>
+<programme start="20261228120000 +0200" stop="20261228130000 +0200" channel="ONE.fi"><title lang="fi">Tom &amp; J&#228;rry</title><title>Second</title><sub-title>Part 2</sub-title><desc>A  cat &amp;
+ a mouse</desc><desc>Other language</desc></programme>
+<programme start="20261228090000 +0100" stop="20261228110000 +0100" channel="one.fi"><title><![CDATA[Early <b>]]></title><category>x</category></programme><programme start="bad" stop="" channel="a"/>
+<programme start="20261228120000 +0200" stop="20261228130000 +0200" channel="two"><title>Tom &amp; J&#228;rry</title><desc>Part 2. A cat &amp; a mouse</desc></programme>
+<programme start="20261228130000 +0200" stop="20261228140000 +0200" channel="two"><title>Long</title><desc>{long}</desc></programme>
+<programme start="20261220130000 +0200" stop="20261220140000 +0200" channel="two"><title>Days ago</title></programme>"#);
     let mut gz = flate2::write::GzEncoder::new(vec![], flate2::Compression::fast());
     gz.write_all(xml.as_bytes()).unwrap();
-    for g in [data::parse_guide(xml.as_bytes()).unwrap(), data::parse_guide(std::io::Cursor::new(gz.finish().unwrap())).unwrap()] {
-        let t = 1798452000; // 2026-12-28 10:00 UTC
-        assert_eq!(g.on_now("one.fi", t).unwrap().title, "Tom & Järry");
-        assert_eq!(g.on_now("one.fi", t - 3600).unwrap().title, "Early <b>");
-        assert_eq!((g.upcoming("one.fi", t).count(), g.end), (1, t + 3600));
+    let file = dir.join("guide.dat");
+    let t = 1798452000; // 2026-12-28 10:00 UTC
+    for bytes in [xml.into_bytes(), gz.finish().unwrap()] {
+        let built = guide::build(std::io::Cursor::new(bytes), &file, t - 86_400).unwrap();
+        // The same after it has been opened from the file.
+        for g in [built, guide::open(&file).unwrap()] {
+            let now = g.on_now("one.fi", t).unwrap();
+            assert_eq!((now.title, now.start, now.stop), ("Tom & Järry", t, t + 3600));
+            assert_eq!(guide::text_now(&g, now.text.unwrap()).unwrap(), "Part 2. A cat & a mouse");
+            let early = g.on_now("One.FI", t - 3600).unwrap();
+            assert_eq!((early.title, early.text), ("Early <b>", None));
+            assert_eq!((g.upcoming("one.fi", t).count(), g.end), (1, t + 7200));
+            assert_eq!(g.before("one.fi", t).unwrap().title, "Early <b>");
+            assert_eq!((g.starting("two", t).unwrap().text, g.before("two", t).is_none()), (now.text, true), "the same text is kept once, and old programmes not at all");
+            let long = guide::text_now(&g, g.starting("two", t + 3600).unwrap().text.unwrap()).unwrap();
+            assert!(long.len() <= 1200 && long.ends_with("word…"), "{}", long.len());
+        }
     }
+    let good = std::fs::read(&file).unwrap();
+    assert!(!good.windows(5).any(|w| w == b"mouse" || w == b"rry\0\0"), "what is stored is encrypted");
+    // Cut off or changed anywhere, it is refused or read right, and never brings the app down.
+    for n in (0..good.len()).step_by(97).chain(good.len() - 40..good.len()) {
+        std::fs::write(&file, &good[..n]).unwrap();
+        assert!(guide::open(&file).is_none());
+        let mut bad = good.clone();
+        bad[n] ^= 1;
+        std::fs::write(&file, &bad).unwrap();
+        if let Some(g) = guide::open(&file) {
+            let text = g.on_now("one.fi", t).and_then(|p| guide::text_now(&g, p.text?));
+            assert!(text.is_none_or(|t| t == "Part 2. A cat & a mouse"));
+        }
+    }
+    // A guide without programmes leaves the earlier one alone.
+    std::fs::write(&file, &good).unwrap();
+    assert!(guide::build(std::io::Cursor::new("<tv></tv>"), &file, 0).is_err());
+    assert_eq!(std::fs::read(&file).unwrap(), good);
+    let _ = std::fs::remove_file(&file);
 }
 
 #[test]
@@ -196,6 +231,9 @@ fn storage_is_encrypted() {
     assert_eq!(got, [("One  HD", "live", "News", "x/live/11".into()), ("Film", "mkv", "Films", "x/movie/21".into())]);
     assert!(list.item(1).url.ends_with("/movie/someone/p%26ss%2F9/21.mkv"));
     history_survives(&dir);
+    tv_guide(&dir);
+    saved_guides();
+    descriptions_from_the_provider();
     // Tampering is noticed.
     let file = m3u("").playlist_file();
     let mut b = std::fs::read(&file).unwrap();
@@ -706,7 +744,7 @@ fn sorting() {
 
 #[test]
 fn finding_covers() {
-    use crate::finder::{About, read_tmdb, read_tvmaze};
+    use crate::finder::{About, Want::*, read_tmdb, read_tvmaze};
     let film = |t: &str| About::film(t).map(|a| (a.name, a.year));
     let is = |n: &str, y| Some((n.to_string(), y));
     assert_eq!(film("SE - Sagan om ringen (2001) 4K"), is("Sagan om ringen", Some(2001)));
@@ -716,14 +754,16 @@ fn finding_covers() {
     let alex = About::show("Alex (2017)").unwrap();
     let maze = br#"[{"score":1,"show":{"name":"Alexander","premiered":"2017-01-01","image":{"medium":"https://i.test/0.jpg"}}},
         {"score":0.9,"show":{"name":"Alex","premiered":"1999-01-01","image":{"medium":"https://i.test/1.jpg"}}},
-        {"score":0.8,"show":{"name":"ALEX","premiered":"2017-09-01","image":{"medium":"https://i.test/2.jpg"}}},
+        {"score":0.8,"show":{"name":"ALEX","premiered":"2017-09-01","summary":"<p>A <b>doctor</b> &amp; her town.</p>","image":{"medium":"https://i.test/2.jpg"}}},
         {"score":0.7,"show":{"name":"Alex","premiered":null,"image":null}}]"#;
-    assert_eq!(read_tvmaze(maze, &alex).as_deref(), Some("https://i.test/2.jpg"));
-    assert_eq!((read_tvmaze(b"[]", &alex), read_tvmaze(b"<html>", &alex)), (None, None));
+    assert_eq!(read_tvmaze(maze, &alex, Cover).as_deref(), Some("https://i.test/2.jpg"));
+    assert_eq!(read_tvmaze(maze, &alex, Plot).as_deref(), Some("A doctor & her town."));
+    assert_eq!((read_tvmaze(b"[]", &alex, Cover), read_tvmaze(b"<html>", &alex, Plot)), (None, None));
     let tmdb = r#"{"results":[{"title":"Else","original_title":"Other","release_date":"2001-12-10","poster_path":"/a.jpg"},
-        {"title":"The Ring","original_title":"Ringen","release_date":"2002-01-10","poster_path":"/b.jpg"}]}"#;
-    assert_eq!(read_tmdb(tmdb.as_bytes(), &About::film("Ringen (2001)").unwrap()).as_deref(), Some("https://image.tmdb.org/t/p/w342/b.jpg"));
-    assert_eq!(read_tmdb(tmdb.as_bytes(), &About::film("Ringen (1995)").unwrap()), None);
+        {"title":"The Ring","original_title":"Ringen","release_date":"2002-01-10","poster_path":"/b.jpg","overview":"A ring."}]}"#;
+    assert_eq!(read_tmdb(tmdb.as_bytes(), &About::film("Ringen (2001)").unwrap(), Cover).as_deref(), Some("https://image.tmdb.org/t/p/w342/b.jpg"));
+    assert_eq!(read_tmdb(tmdb.as_bytes(), &About::film("Ringen (1995)").unwrap(), Cover), None);
+    assert_eq!(read_tmdb(tmdb.as_bytes(), &About::film("Ringen (2001)").unwrap(), Plot).as_deref(), Some("A ring."));
     // The two services give different answers, so neither stands in for the other.
     assert!(alex.id("") != alex.id("k") && !About::film("Film").unwrap().possible("") && alex.possible(""));
 }
@@ -823,4 +863,114 @@ fn series_with_new_episodes() {
     // Favourites saved by an earlier version still open.
     let picks: Picks = serde_json::from_str(r#"{"favourites":[],"order":["A"],"hidden":[]}"#).unwrap();
     assert!(picks.order.len() == 1 && picks.series.is_empty());
+}
+
+#[test]
+fn descriptions() {
+    use crate::info::{self, number, read_film, read_list, read_series};
+    assert_eq!((number("a/movie/5"), number("a/series/77"), number("a/link/00ff00ff00ff00ff"), number("a/show/12")), (Some(5), Some(77), None, Some(12)));
+    let film = read_film(br#"{"info":{"plot":" Two\r\n words &amp; more ","genre":"Drama","releasedate":"2023-02-01","duration":"01:58:00","director":"A B","cast":["C","D"]},"movie_data":{}}"#).unwrap();
+    assert_eq!((film.plot.as_str(), film.year.as_str(), film.length, film.cast.as_str()), ("Two words & more", "2023", 7080, "C, D"));
+    // A film that the provider knows nothing about is an answer. A page with an error is not.
+    assert_eq!(read_film(br#"{"info":[],"movie_data":{}}"#), Some(info::Info::default()));
+    assert_eq!((read_film(b"<html>"), read_film(b"[]"), read_series(b"{}")), (None, None, None));
+    let series = |episodes: &str| read_series(format!(r#"{{"info":{{"plot":"All"}},"episodes":{episodes}}}"#).as_bytes()).unwrap();
+    let one = r#"[{"id":"5","title":"Alex - S01E02 - The Key","info":{"plot":"A key.","duration_secs":2820}},{"id":6,"title":"Alex - S01E03","info":{"plot":"All"}},{"id":7,"info":[]}]"#;
+    for s in [series(&format!(r#"{{"1":{one}}}"#)), series(&format!("[{one}]"))] {
+        let e = |n| s.episodes.get(&n).map(|e: &info::Episode| (e.name.as_str(), e.plot.as_str(), e.length));
+        assert_eq!((e(5), e(6), e(7), e(8)), (Some(("The Key", "A key.", 2820)), Some(("", "", 0)), Some(("", "", 0)), None));
+    }
+    let list = read_list(br#"[{"name":"Leif &amp; Billy","series_id":7},{"name":"LEIF OCH BILLY","series_id":"8"},{"name":null,"series_id":9}]"#).unwrap();
+    assert_eq!((list.len(), list[0].0 == list[1].0, list[1].1), (2, true, 8));
+    for (title, name) in [("Alex S01E02", ""), ("Alex - S01 E02 - The Key", "The Key"), ("Alex 1x02: Two. Three", "Two. Three"), ("EP03 - Jakten", "Jakten"), ("Alex Season 1 Episode 2 (Key)", "Key"), ("Päivä S01E02 – Yö", "Yö"), ("Film", "Film")] {
+        assert_eq!(shows::episode_name(title), name, "{title}");
+    }
+}
+
+fn saved_guides() {
+    let soon = |minutes: i64| chrono::DateTime::from_timestamp(chrono::Utc::now().timestamp() + minutes * 60, 0).unwrap().format("%Y%m%d%H%M%S +0000").to_string();
+    let xml = |title: &str| format!(r#"<tv><programme start="{}" stop="{}" channel="one"><title>{title}</title><desc>About {title}</desc></programme></tv>"#, soon(-5), soon(30));
+    let now = chrono::Utc::now().timestamp();
+    let title = |g: Result<guide::Guide, String>| { let g = g.ok()?; let p = g.on_now("one", now)?; Some((p.title.to_string(), guide::text_now(&g, p.text?)?)) };
+    let is = |t: &str| Some((t.to_string(), format!("About {t}")));
+    let mut a = m3u("");
+    a.id = "guides".into();
+    // The form of earlier versions is taken over, with its age.
+    let mut gz = flate2::write::GzEncoder::new(vec![], flate2::Compression::fast());
+    gz.write_all(xml("Old").as_bytes()).unwrap();
+    std::fs::write(a.old_guide_file(0), gz.finish().unwrap()).unwrap();
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(50_000);
+    std::fs::OpenOptions::new().write(true).open(a.old_guide_file(0)).unwrap().set_modified(then).unwrap();
+    assert_eq!(title(net::read_guides(&a)), is("Old"));
+    assert!(!a.old_guide_file(0).exists() && std::fs::metadata(a.guide_file(0)).unwrap().modified().unwrap().elapsed().unwrap().as_secs() >= 49_990);
+    // A guide that breaks off, or is none, does not replace it.
+    for (body, drops) in [(xml("Half").into_bytes(), 1), (b"<html>".to_vec(), 0)] {
+        let (url, _) = server(body, drops, false);
+        assert_eq!(title(net::fetch_guides(&a, &[url])), is("Old"));
+    }
+    let (url, _) = server(xml("New").into_bytes(), 0, false);
+    assert_eq!(title(net::fetch_guides(&a, &[url])), is("New"));
+    assert_eq!(title(net::read_guides(&a)), is("New"));
+    // A damaged one is removed, so that it is fetched again.
+    std::fs::write(a.guide_file(0), b"IPanaTG1 but not really").unwrap();
+    assert!(net::read_guides(&a).is_err() && !a.guide_file(0).exists());
+}
+
+fn descriptions_from_the_provider() {
+    use crate::info::{Ask, Info, Infos, What};
+    let asked = Arc::new(std::sync::Mutex::new(vec![]));
+    let log = asked.clone();
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = format!("http://{}", l.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let mut s = s.unwrap();
+            let mut b = [0; 4096];
+            let n = s.read(&mut b).unwrap();
+            let req = String::from_utf8_lossy(&b[..n]).into_owned();
+            let action = req.split("action=").nth(1).and_then(|r| r.split(' ').next()).unwrap_or("").to_string();
+            let body = match action.as_str() {
+                "get_vod_info&vod_id=5" => r#"{"info":{"plot":"A film."}}"#,
+                "get_series" => r#"[{"name":"Alex","series_id":1},{"name":"Alex","series_id":2}]"#,
+                "get_series_info&series_id=1" => r#"{"info":{"plot":"Wrong"},"episodes":{"1":[{"id":"70"}]}}"#,
+                "get_series_info&series_id=2" => r#"{"info":{"plot":"Right"},"episodes":{"1":[{"id":"77"}]}}"#,
+                _ => "",
+            };
+            log.lock().unwrap().push(action);
+            let code = if body.is_empty() { "500 Error" } else { "200 OK" };
+            let _ = s.write_all(format!("HTTP/1.1 {code}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+        }
+    });
+    let mut account = xtream(&server);
+    account.id = format!("info{}", std::process::id());
+    let ask = |key: &str, what| Ask { key: format!("{}/{key}", account.id), what, about: None };
+    let wait = |infos: &mut Infos, a: &Ask, rest: bool, playing: bool| {
+        let mut last = None;
+        for _ in 0..80 {
+            infos.update();
+            last = infos.saved(&account, &a.key, || Some(a.clone())).or(last);
+            if rest {
+                infos.rest_on(&account, a.clone(), playing, None);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        last.map(|i: Arc<Info>| i.plot.clone())
+    };
+    let (film, bad, show) = (ask("movie/5", What::Film(5)), ask("movie/6", What::Film(6)), ask("show/1", What::Series("ALEX".into(), 77)));
+    let mut infos = Infos::new(|| ());
+    // Passing by asks nobody.
+    assert_eq!((wait(&mut infos, &film, false, false), asked.lock().unwrap().len()), (None, 0));
+    assert_eq!(wait(&mut infos, &film, true, false).as_deref(), Some("A film."));
+    // The long list of series is not fetched while a stream needs the connection.
+    assert_eq!((wait(&mut infos, &show, true, true), asked.lock().unwrap().len()), (None, 1));
+    infos.clear();
+    assert_eq!(wait(&mut infos, &show, true, false).as_deref(), Some("Right"));
+    // A failure is tried once, not again and again.
+    let before = asked.lock().unwrap().len();
+    assert_eq!((wait(&mut infos, &bad, true, false), asked.lock().unwrap().len()), (None, before + 1));
+    // Next time everything comes from the disk.
+    let mut later = Infos::new(|| ());
+    assert_eq!(wait(&mut later, &film, true, false).as_deref(), Some("A film."));
+    assert_eq!(wait(&mut later, &show, true, false).as_deref(), Some("Right"));
+    assert_eq!(asked.lock().unwrap().len(), before + 1);
 }
