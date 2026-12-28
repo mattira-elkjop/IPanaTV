@@ -6,8 +6,9 @@ use crate::names::{self, Names, Own};
 use crate::order::{self, Only, Sort};
 use crate::shows::{self, Progress};
 use crate::store::{AllPicks, Downloads, Favourite, History, Known, Picks, Settings, Watched};
-use crate::now;
+use crate::{now, when};
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 #[derive(Clone, PartialEq, Debug, Default)]
 pub enum View {
@@ -32,6 +33,26 @@ pub enum Row {
     Season(u16),
     /// A downloaded file.
     File(usize),
+}
+
+/// What a row of the list says.
+#[derive(Default, Clone, PartialEq, Debug)]
+pub struct Line {
+    /// At the left. Channels can be counted, episodes have a number of their own.
+    pub number: String,
+    /// None where there is no room for one, and empty if the title has none.
+    pub logo: Option<String>,
+    pub title: String,
+    /// Beside the title, such as the programme that is on.
+    pub sub: String,
+    /// At the right.
+    pub end: String,
+    pub text: Option<Arc<str>>,
+    /// How far it has been watched.
+    pub part: Option<f32>,
+    pub star: Option<bool>,
+    pub playing: bool,
+    pub new: bool,
 }
 
 /// Which part of what the user has decided about a series to undo.
@@ -111,6 +132,12 @@ impl Library {
         if let Some(key) = show {
             // The series may have another number now, or be gone.
             self.view = self.find_show(&key).map_or(View::All, View::Show);
+        }
+        if let View::Group(name) = &self.view
+            && !self.playlist.groups.iter().any(|g| g.name == *name && g.count(self.section()) > 0)
+        {
+            // The provider has renamed or removed the category. An empty list would look like a fault.
+            self.view = View::All;
         }
     }
 
@@ -547,6 +574,22 @@ impl Library {
         self.own_history().filter(|(_, e)| !e.live).map(|(_, e)| (e.key.clone(), e.ever_seen())).collect()
     }
 
+    /// These episodes of a series have been before somebody's eyes, so they are no news any more.
+    pub fn saw(&mut self, show: usize, items: &[usize]) {
+        let ids: Vec<String> = self.playlist.shows[show].episodes.iter().filter(|e| items.contains(&(e.item as usize))).map(|e| shows::id(e, self.playlist.item(e.item as usize).title)).collect();
+        let key = self.key_of(Row::Show(show));
+        let Some(known) = self.picks.0.get_mut(&self.account.id).and_then(|p| p.series.get_mut(&key)) else { return };
+        let before = known.unseen.len();
+        known.unseen.retain(|id| !ids.contains(id));
+        let left = known.unseen.len();
+        if left == 0 {
+            self.news.retain(|n| *n != show);
+        }
+        if left != before {
+            self.save_picks();
+        }
+    }
+
     /// How far each season of a series has been watched.
     pub fn progress_by_season(&self, show: usize) -> Vec<(u16, Progress)> {
         let opened = self.opened_keys();
@@ -633,6 +676,56 @@ impl Library {
             Row::Item(n) => self.playlist.item(n).section,
             Row::Show(_) => Section::Series,
             Row::Past(_) | Row::File(_) | Row::Season(_) => Section::All,
+        }
+    }
+
+    /// What a row says. `opened` are the `opened_keys`, and `new` the `new_items`.
+    pub fn line<'a>(&self, r: usize, opened: impl FnOnce() -> &'a HashMap<String, bool>, new: &[usize]) -> Line {
+        let row = self.rows[r];
+        let text = |s: &str| Some(s).filter(|s| !s.is_empty()).map(Arc::from);
+        let logo = || Some(self.found.get(r).copied().flatten().map_or("", |n| self.playlist.item(n).logo).into());
+        let part = |e: &Watched| e.resume().map(|at| at as f32 / e.length.max(1) as f32).filter(|_| e.length > 0);
+        let end = |e: &Watched| if e.resume().is_some() && e.length > 0 { left(e.length - e.position) } else { watched_text(e) };
+        match row {
+            Row::Item(n) => {
+                let i = self.playlist.item(n);
+                let group = text(&self.playlist.groups[i.group].name);
+                let mut line = Line { logo: Some(i.logo.into()), title: i.title.into(), star: Some(self.is_favourite(row)), text: group, ..Default::default() };
+                if i.is_live() {
+                    return line;
+                }
+                match self.history.get(&self.key_of(row)) {
+                    Some(e) => (line.part, line.end) = (part(e), end(e)),
+                    None => line.new = new.contains(&n),
+                }
+                if let View::Show(show) = self.view {
+                    let number = self.playlist.shows[show].episodes.iter().find(|e| e.item as usize == n).map_or(0, |e| e.number);
+                    (line.logo, line.text) = (None, None);
+                    if number > 0 && number != shows::WHOLE {
+                        let name = shows::episode_name(i.title);
+                        (line.number, line.title) = (number.to_string(), if name.is_empty() { format!("Episode {number}") } else { name.into() });
+                    }
+                    // Copies of one episode look alike otherwise.
+                    line.sub = data::quality(i.title);
+                }
+                line
+            }
+            Row::Show(n) => {
+                let show = &self.playlist.shows[n];
+                let group = text(&self.playlist.groups[show.group].name);
+                Line { logo: Some(self.playlist.show_logo(n).into()), title: show.name.clone(), end: self.show_note(n, opened()), text: group, star: Some(self.is_favourite(row)), ..Default::default() }
+            }
+            Row::Season(s) => Line { title: shows::season_name(s), ..Default::default() },
+            Row::Past(n) => {
+                let e = &self.history.entries[n];
+                let last = format!("Last watched {}", when(e.last, "%a %d %b %Y, %H:%M"));
+                Line { logo: logo(), title: e.title.clone(), end: end(e), text: text(&last), part: part(e), ..Default::default() }
+            }
+            Row::File(n) => {
+                let f = &self.downloads.files[n];
+                let place = f.path.parent().map_or(String::new(), |p| p.display().to_string());
+                Line { logo: logo(), title: self.title_of(row).into(), end: if f.done { String::new() } else { "Not complete".into() }, text: text(&place), ..Default::default() }
+            }
         }
     }
 
@@ -739,4 +832,23 @@ pub fn watched_text(e: &Watched) -> String {
         e if e.length > 0 => format!("{} of {}", data::clock(e.position), data::clock(e.length)),
         e => data::clock(e.position),
     }
+}
+
+/// "54 min left"
+pub fn left(ms: i64) -> String {
+    let minutes = (ms + 59_999) / 60_000;
+    if minutes >= 60 { format!("{} h {} min left", minutes / 60, minutes % 60) } else { format!("{minutes} min left") }
+}
+
+/// "18,402"
+pub fn count(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }

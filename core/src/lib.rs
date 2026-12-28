@@ -17,6 +17,7 @@ pub mod store;
 #[cfg(test)]
 mod tests;
 pub mod themes;
+pub mod tv;
 
 use chrono::{Local, TimeZone};
 

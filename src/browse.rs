@@ -5,7 +5,9 @@ use crate::look::{self, Look, bold, plain};
 use crate::order::{Only, Sort};
 use crate::player_page::Start;
 use crate::settings::Page;
-use crate::{Act, App, Change, Row, View, about, data, media, net, now, order, opened, shows, subscription, vlc, watched_text, when};
+use crate::{Act, App, Change, Row, View, about, data, media, net, now, order, opened, shows, subscription, vlc, when};
+use crate::library::Line;
+pub use crate::library::left;
 use data::Section;
 use eframe::egui::{self, Align, Key, Layout, Margin, Panel, Rect, Sense, Stroke, StrokeKind, TextEdit, Ui, pos2, vec2};
 use std::cell::OnceCell;
@@ -26,30 +28,6 @@ const LOGO: egui::Vec2 = vec2(56.0, 36.0);
 const SHAPE: f32 = 1.5;
 const COVER_TEXT: f32 = 50.0;
 const GAP: f32 = 12.0;
-
-/// What a row of the list says.
-#[derive(Default)]
-struct Line {
-    /// At the left. Channels are counted, episodes have a number of their own.
-    number: String,
-    logo: Option<String>,
-    title: String,
-    /// Beside the title, such as the programme that is on.
-    sub: String,
-    /// At the right.
-    end: String,
-    text: Option<Arc<str>>,
-    part: Option<f32>,
-    star: Option<bool>,
-    playing: bool,
-    new: bool,
-}
-
-/// "54 min left"
-pub fn left(ms: i64) -> String {
-    let minutes = (ms + 59_999) / 60_000;
-    if minutes >= 60 { format!("{} h {} min left", minutes / 60, minutes % 60) } else { format!("{minutes} min left") }
-}
 
 pub fn length(seconds: u32) -> String {
     let minutes = (seconds + 30) / 60;
@@ -754,79 +732,49 @@ impl App {
 
     // --- the list ---
 
+    /// What a row says, with what the TV guide and the provider tell about it.
     fn line_of(&mut self, r: usize, time: i64, seen: &OnceCell<HashMap<String, bool>>, new: &[usize]) -> Line {
         let row = self.rows[r];
-        let playing = |key: &str| self.playing.as_ref().is_some_and(|p| p.key == key);
+        let mut line = self.line(r, || seen.get_or_init(|| self.opened_keys()), new);
+        line.playing = self.playing.as_ref().is_some_and(|p| p.key == self.key_of(row));
         let text = |s: &str| Some(s).filter(|s| !s.is_empty()).map(Arc::from);
         match row {
-            Row::Item(n) => {
-                let i = self.playlist.item(n);
-                let key = data::key(&self.account.id, i.url);
-                let star = Some(self.is_favourite(row));
-                let mut line = Line { logo: Some(i.logo.into()), title: i.title.into(), star, playing: playing(&key), ..Default::default() };
-                if i.is_live() {
-                    if self.can_have_guide() {
-                        line.number = look::count(r + 1);
-                    }
-                    if let Some(p) = self.guide.on_now(i.guide_id, time) {
-                        (line.sub, line.end, line.part) = (p.title.into(), when(p.stop, "%H:%M"), Some(p.part(time)));
-                        line.text = self.texts.get(&self.guide, p.text);
-                    }
-                    return line;
+            Row::Item(n) if self.playlist.item(n).is_live() => {
+                if self.can_have_guide() {
+                    line.number = look::count(r + 1);
                 }
-                let past = self.history.get(&key).cloned();
-                if let Some(e) = &past {
-                    line.part = e.resume().map(|at| at as f32 / e.length.max(1) as f32).filter(|_| e.length > 0);
-                    line.end = if e.resume().is_some() && e.length > 0 { left(e.length - e.position) } else { watched_text(e) };
+                line.text = None;
+                let id = self.playlist.item(n).guide_id;
+                if let Some(p) = self.guide.on_now(id, time) {
+                    (line.sub, line.end, line.part) = (p.title.into(), when(p.stop, "%H:%M"), Some(p.part(time)));
+                    line.text = self.texts.get(&self.guide, p.text);
                 }
-                line.new = past.is_none() && new.contains(&n);
+            }
+            Row::Item(_) => {
                 if let View::Show(show) = self.view {
-                    let number = self.playlist.shows[show].episodes.iter().find(|e| e.item as usize == n).map_or(0, |e| e.number);
-                    let number = if number == shows::WHOLE { 0 } else { number };
-                    (line.logo, line.number) = (None, if number > 0 { number.to_string() } else { String::new() });
-                    let own = shows::episode_name(&line.title).to_string();
                     let info = self.info_of(Row::Show(show));
-                    let known = info.as_ref().and_then(|i| i.episodes.get(&crate::info::number(&key)?));
+                    let known = info.as_ref().and_then(|i| i.episodes.get(&crate::info::number(&self.key_of(row))?));
                     if let Some(e) = known {
                         line.text = text(&e.plot);
                         if line.end.is_empty() && e.length > 0 {
                             line.end = length(e.length);
                         }
+                        if !line.number.is_empty() && !e.name.is_empty() {
+                            line.title = e.name.clone();
+                        }
                     }
-                    let name = known.map(|e| e.name.as_str()).filter(|n| !n.is_empty()).unwrap_or(&own);
-                    if number > 0 {
-                        line.title = if name.is_empty() { format!("Episode {number}") } else { name.into() };
-                    }
-                    // Copies of one episode look alike otherwise.
-                    line.sub = data::quality(self.playlist.item(n).title);
-                } else {
-                    let plot = self.info_of(row).map(|i| i.plot.clone()).unwrap_or_default();
-                    line.text = text(&plot).or_else(|| text(&self.playlist.groups[self.playlist.item(n).group].name));
+                } else if let Some(i) = self.info_of(row) {
+                    line.text = text(&i.plot).or(line.text);
                 }
-                line
             }
-            Row::Show(n) => {
-                let note = self.show_note(n, seen.get_or_init(|| self.opened_keys()));
-                let plot = self.info_of(row).map(|i| i.plot.clone()).unwrap_or_default();
-                let show = &self.playlist.shows[n];
-                let text = text(&plot).or_else(|| text(&self.playlist.groups[show.group].name));
-                Line { logo: Some(self.playlist.show_logo(n).into()), title: show.name.clone(), end: note, text, star: Some(self.is_favourite(row)), ..Default::default() }
+            Row::Show(_) => {
+                if let Some(i) = self.info_of(row) {
+                    line.text = text(&i.plot).or(line.text);
+                }
             }
-            Row::Season(s) => Line { title: shows::season_name(s), ..Default::default() },
-            Row::Past(n) => {
-                let e = &self.history.entries[n];
-                let part = e.resume().map(|at| at as f32 / e.length.max(1) as f32).filter(|_| e.length > 0);
-                let end = if e.resume().is_some() && e.length > 0 { left(e.length - e.position) } else { watched_text(e) };
-                let last = format!("Last watched {}", when(e.last, "%a %d %b %Y, %H:%M"));
-                Line { logo: Some(self.found[r].map_or("", |n| self.playlist.item(n).logo).into()), title: e.title.clone(), end, text: text(&last), part, playing: playing(&e.key), ..Default::default() }
-            }
-            Row::File(n) => {
-                let f = &self.downloads.files[n];
-                let end = if f.done { String::new() } else { "Not complete".into() };
-                let place = f.path.parent().map_or(String::new(), |p| p.display().to_string());
-                Line { logo: Some(self.found[r].map_or("", |n| self.playlist.item(n).logo).into()), title: self.title_of(row).into(), end, text: text(&place), playing: playing(&f.key), ..Default::default() }
-            }
+            Row::Past(_) | Row::File(_) | Row::Season(_) => {}
         }
+        line
     }
 
     /// The rows of the list. `full` is the narrow one over the picture in full screen.

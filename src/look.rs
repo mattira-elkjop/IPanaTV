@@ -3,6 +3,8 @@
 use crate::icons::{self, Icon};
 use eframe::egui::{self, Align2, Color32, FontFamily, FontId, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
+use ipanatv_core::themes::{self, Colours};
+pub use ipanatv_core::library::count;
 pub use ipanatv_core::themes::{ACCENTS, Rgb, THEMES};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -23,46 +25,21 @@ pub struct Look {
     pub dark: bool,
 }
 
-fn light(c: Color32) -> f32 {
-    let part = |v: u8| {
-        let v = v as f32 / 255.0;
-        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-    };
-    0.2126 * part(c.r()) + 0.7152 * part(c.g()) + 0.0722 * part(c.b())
-}
-
-/// From 1, the same, to 21, black on white. Text needs 4.5.
-pub fn contrast(a: Color32, b: Color32) -> f32 {
-    let (a, b) = (light(a), light(b));
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
-}
-
 pub fn mix(a: Color32, b: Color32, part: f32) -> Color32 {
-    let m = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * part).round() as u8;
-    Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
+    let [a, b] = [a, b].map(|c| [c.r(), c.g(), c.b()]);
+    of(themes::mix(a, b, part))
+}
+
+fn of([r, g, b]: Rgb) -> Color32 {
+    Color32::from_rgb(r, g, b)
 }
 
 impl Look {
     pub fn new(background: Rgb, accent: Rgb) -> Self {
-        let [bg, accent] = [background, accent].map(|[r, g, b]| Color32::from_rgb(r, g, b));
-        let (black, white) = (Color32::BLACK, Color32::WHITE);
-        let dark = contrast(white, bg) >= contrast(black, bg);
-        let (top, other) = if dark { (white, black) } else { (black, white) };
-        // Surfaces step towards the text, unless that would leave too little contrast for it.
-        let step = if contrast(top, mix(bg, top, 0.09)) >= 6.0 { top } else { other };
-        let (panel, raised) = (mix(bg, step, 0.035), mix(bg, step, 0.09));
-        let readable = |c: Color32, least: f32| {
-            let fits = |c: Color32| [bg, panel, raised].iter().all(|s| contrast(c, *s) >= least);
-            (0..=20).map(|n| mix(c, top, n as f32 / 20.0)).find(|c| fits(*c)).unwrap_or(top)
-        };
+        let c = Colours::new(background, accent);
         Look {
-            bg, panel, raised, accent, dark,
-            line: mix(bg, top, 0.16),
-            text: readable(mix(top, bg, 0.05), 7.0),
-            muted: readable(mix(bg, top, 0.55), 4.5),
-            accent_line: readable(accent, 4.5),
-            ink: if contrast(black, accent) >= contrast(white, accent) { black } else { white },
-            alert: readable(Color32::from_rgb(0xFF, 0x7A, 0x5C), 4.5),
+            bg: of(c.bg), panel: of(c.panel), raised: of(c.raised), line: of(c.line), text: of(c.text), muted: of(c.muted),
+            accent: of(c.accent), accent_line: of(c.accent_line), ink: of(c.ink), alert: of(c.alert), dark: c.dark,
         }
     }
 
@@ -242,19 +219,6 @@ pub fn label(ui: &mut Ui, text: &str, width: Option<f32>, height: f32) {
     let g = ui.painter().layout_no_wrap(text.to_string(), plain(14.0), ui.visuals().weak_text_color());
     let (rect, _) = ui.allocate_exact_size(vec2(width.unwrap_or(g.size().x + 4.0), height), Sense::hover());
     ui.painter().galley(pos2(rect.left(), rect.center().y - g.size().y / 2.0), g, Color32::PLACEHOLDER);
-}
-
-/// "18,402"
-pub fn count(n: usize) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
 }
 
 /// "1 channel", "1,284 channels"

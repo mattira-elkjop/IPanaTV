@@ -13,7 +13,7 @@ for abi in ${@:-armeabi-v7a arm64-v8a}; do
   esac
   name=${target//-/_}
   export "CC_$name=$bin/$clang" "AR_$name=$bin/llvm-ar" "CARGO_TARGET_${name^^}_LINKER=$bin/$clang"
-  cargo build --release --locked -p ipanatv-android --target $target
+  cargo build --profile android --locked -p ipanatv-android --target $target
   mkdir -p app/src/main/jniLibs/$abi
-  cp ../target/$target/release/libipanatv.so app/src/main/jniLibs/$abi/
+  cp ../target/$target/android/libipanatv.so app/src/main/jniLibs/$abi/
 done

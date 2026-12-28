@@ -97,23 +97,6 @@ fn at_the_end_of_an_episode() {
 
 /// Whatever two colours are chosen, everything can be read on every surface.
 #[test]
-fn every_colour_can_be_read() {
-    const STEPS: [u8; 8] = [0, 51, 102, 119, 128, 153, 204, 255];
-    let any = STEPS.iter().flat_map(|r| STEPS.iter().flat_map(move |g| STEPS.iter().map(move |b| [*r, *g, *b])));
-    let own = crate::look::THEMES.iter().map(|t| (t.1, t.2));
-    for (background, accent) in any.flat_map(|b| crate::look::ACCENTS.into_iter().chain([b, [0; 3], [255, 0, 0], [0, 0, 255]]).map(move |a| (b, a))).chain(own) {
-        let look = crate::look::Look::new(background, accent);
-        for surface in [look.bg, look.panel, look.raised] {
-            for color in [look.text, look.muted, look.accent_line, look.alert] {
-                let c = crate::look::contrast(color, surface);
-                assert!(c >= 4.5, "{color:?} on {surface:?} has {c}, with {background:?} and {accent:?}");
-            }
-        }
-        assert!(crate::look::contrast(look.ink, look.accent) >= 4.5, "{accent:?}");
-    }
-}
-
-#[test]
 fn titles_without_their_year() {
     let short = |t: &'static str| data::without_year(t, 2024);
     assert_eq!([short("Film (2024)"), short("Film [2024]"), short("Film - 2024"), short("Film 2024 ")], ["Film"; 4]);

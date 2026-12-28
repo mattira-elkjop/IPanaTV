@@ -59,9 +59,12 @@ Which devices:
 - Fire OS and many plain boxes have no Google services, so the app must not need them
 
 In this order:
-1. **Shared core**: done, in `core/`. What is still decided inside the Windows app (what plays next, where to resume, the list of actions) moves there as the TV screens come to need it
+1. **Shared core**: done, in `core/`. What the lists show and what is written down moved there with `library.rs`, and what a remote control does is in `tv.rs`. The right-click menu on Windows still decides by itself what it offers, and could use the offers of `tv.rs`
 2. **Trial on real devices**, above all the slowest, such as a Chromecast with Google TV: a small APK that opens a playlist and plays a channel, to settle speed, memory and the engine before any screens are made
-3. **TV screens** for a remote control, then the phone layout
+3. **TV screens** for a remote control, then the phone layout. In steps, with a version to try after each:
+   - Built: lists and covers, series with all seasons, the menu when OK is held, favourites, watch history, resuming, a simple player, refreshing
+   - Next, the player: audio language, subtitles, next episode, skip intro. Then decide whether VLC is worth its size
+   - After that: TV guide, search, sorting and filters, updates inside the app, an own icon and banner, building in GitHub Actions with the key as a secret. Also names for series that the provider's playlist leaves nameless, and descriptions
 4. **Moving history and favourites** between devices with the backup file above
 
 Keeping the two apps in step:
@@ -81,7 +84,6 @@ To remember:
   - Measured on a Chromecast with Google TV (Android 14, 32-bit), live channels, first picture and memory with the lists: HD in H.264 1.0 s and 151 MB with Media3, 1.7 s and 179 MB with libVLC; a small one in H.265 0.6 s and 142 MB against 0.7 s and 161 MB. No pictures lost with either. 288,000 titles were fetched in 8.6 s, and 25,000 listed in 76 ms
   - Films and episodes with Media3 on the same device: 720p in H.264, 4K in H.265 and 4K in Dolby Vision, each with its first picture after 1.1 s and none lost in the first seconds, with 158, 247 and 192 MB
   - So Media3 goes first and libVLC takes over by itself for what it can't play. Whether libVLC is worth its size depends on subtitles, the choice of audio track, Dolby and DTS sound and longer viewing, still to be tried
-  - To do with the real player: keep the shape of the picture (the trial stretches wide films to the whole screen with Media3), limit the memory for what is fetched ahead in 4K, and show the kind of sound
   - Nothing of an engine may wait on the thread of the screen, and a stream starts only when the earlier one has closed its connection
 - **Signing key**: updates install only over an app signed with the same key. If it is lost, the app has to be uninstalled, which deletes the watch history. One permanent key from the very first APK, also for trials. Never commit it: GitHub Actions gets it as a secret, and the owner keeps a copy offline. Those who download the APK need no key
 - **Updates without a store**: like on Windows, from the latest release on GitHub: check in the background, download the APK for this device, compare its checksum, and hand it to Android, which asks before it installs. The user allows the app once to install apps

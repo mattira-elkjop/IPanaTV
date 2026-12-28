@@ -24,6 +24,11 @@ lto = true
 codegen-units = 1
 strip = true
 
+# A TV device is slow, and VLC beside it is so large that small code gains nothing.
+[profile.android]
+inherits = "release"
+opt-level = 3
+
 # For trying changes: builds much faster, runs almost as fast.
 [profile.quick]
 inherits = "release"

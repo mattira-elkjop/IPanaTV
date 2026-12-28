@@ -1,26 +1,34 @@
 //! The core for the Android app: what `Core.kt` calls, and Android's safe for the key.
 #![cfg(target_os = "android")]
-use ipanatv_core::{accounts::{Account, Kind}, data::{Playlist, Section, filter}, net, secret::{self, Closed, Keeper}, store::{self, Settings}};
+use ipanatv_core::{accounts::{Account, Kind}, data::{self, Playlist}, net, secret::{self, Closed, Keeper}, store, tv::{Deed, Offer, Place, Play, Then, Tv}};
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue};
-use jni::sys::{jboolean, jint, jobjectArray, jstring};
+use jni::sys::{jboolean, jbyteArray, jint, jintArray, jlong, jobjectArray, jstring};
 use jni::{JNIEnv, JavaVM};
-use std::sync::{Mutex, MutexGuard};
-use std::time::Instant;
+use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::time::Duration;
 
-#[derive(Default)]
-struct State {
-    list: Playlist,
-    /// The titles on screen, by their number in the playlist.
-    rows: Vec<usize>,
-    /// How the playlist came, and how long it took.
-    took: String,
+static TV: Mutex<Option<Tv>> = Mutex::new(None);
+/// A newer playlist that waits to be shown.
+static NEWER: Mutex<Option<(String, Playlist)>> = Mutex::new(None);
+
+fn locked<T>(m: &'static Mutex<Option<T>>) -> MutexGuard<'static, Option<T>> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-static STATE: Mutex<Option<State>> = Mutex::new(None);
+fn with<T>(work: impl FnOnce(&mut Tv) -> T) -> T {
+    work(locked(&TV).get_or_insert_default())
+}
 
-fn with<T>(work: impl FnOnce(&mut State) -> T) -> T {
-    let mut state: MutexGuard<Option<State>> = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    work(state.get_or_insert_default())
+/// For what the screen asks while it draws: nothing, if something slow is going on.
+fn quickly<T>(work: impl FnOnce(&mut Tv) -> T) -> Option<T> {
+    for _ in 0..8 {
+        match TV.try_lock() {
+            Ok(mut tv) => return Some(work(tv.get_or_insert_default())),
+            Err(TryLockError::Poisoned(e)) => return Some(work(e.into_inner().get_or_insert_default())),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(2)),
+        }
+    }
+    None
 }
 
 /// `Safe.kt`, which uses Android's Keystore.
@@ -68,114 +76,399 @@ fn give(env: &JNIEnv, s: &str) -> jstring {
     env.new_string(s).map_or(std::ptr::null_mut(), |s| s.into_raw())
 }
 
-fn section(n: jint) -> Section {
-    match n {
-        1 => Section::Movies,
-        2 => Section::Series,
-        _ => Section::Live,
-    }
-}
-
-fn account() -> Option<Account> {
-    let s = Settings::load();
-    s.accounts.iter().find(|a| a.id == s.active).or(s.accounts.first()).cloned()
-}
-
-/// Before anything else. Whether there is a playlist already.
-#[unsafe(no_mangle)]
-extern "system" fn Java_io_github_mattira_1elkjop_ipanatv_Core_start(mut env: JNIEnv, _: JObject, folder: JString, safe: JClass) -> jboolean {
-    let folder = text(&mut env, &folder);
-    if let (Ok(vm), Ok(class)) = (env.get_java_vm(), env.new_global_ref(safe)) {
-        store::keep_in(folder.into());
-        secret::protect_with(Box::new(Safe { vm, class }));
-    }
-    account().is_some() as jboolean
-}
-
-/// Adds a playlist in place of the earlier one, if it can be fetched. Returns what is wrong, or nothing.
-#[unsafe(no_mangle)]
-extern "system" fn Java_io_github_mattira_1elkjop_ipanatv_Core_add(mut env: JNIEnv, _: JObject, link: JString, user: JString, password: JString) -> jstring {
-    let [link, user, password] = [link, user, password].map(|s| text(&mut env, &s));
-    let mut new = Account::new(if user.trim().is_empty() { Kind::M3u } else { Kind::Xtream });
-    (new.link, new.user, new.password) = (link, user, password);
-    let problem = new.check().map_err(str::to_string).and_then(|_| fetch(&new)).err();
-    if problem.is_none() {
-        let mut s = Settings::load();
-        if let Some(old) = s.accounts.first() {
-            let _ = std::fs::remove_file(old.playlist_file());
-        }
-        (s.active, s.accounts) = (new.id.clone(), vec![new]);
-        s.save_after_delete();
-    }
-    give(&env, &problem.unwrap_or_default())
-}
-
-fn fetch(account: &Account) -> Result<(), String> {
-    let start = Instant::now();
-    let list = net::fetch_playlist(account)?;
-    take(list, "Fetched", start);
-    Ok(())
-}
-
-fn take(list: Playlist, how: &str, start: Instant) {
-    let took = format!("{how} {} titles in {:.1} s", list.len(), start.elapsed().as_secs_f32());
-    with(|s| *s = State { list, rows: vec![], took });
-}
-
-/// The playlist as saved, or from the provider. Returns what is wrong, or nothing.
-#[unsafe(no_mangle)]
-extern "system" fn Java_io_github_mattira_1elkjop_ipanatv_Core_load(env: JNIEnv, _: JObject, refresh: jboolean) -> jstring {
-    let start = Instant::now();
-    let done = match account() {
-        None => Err("There is no playlist yet.".into()),
-        Some(a) if refresh != 0 => fetch(&a),
-        Some(a) => net::read_playlist(&a).map(|list| take(list, "Opened", start)).or_else(|_| fetch(&a)),
-    };
-    give(&env, &done.err().unwrap_or_default())
-}
-
-#[unsafe(no_mangle)]
-extern "system" fn Java_io_github_mattira_1elkjop_ipanatv_Core_took(env: JNIEnv, _: JObject) -> jstring {
-    give(&env, &with(|s| s.took.clone()))
-}
-
-/// The categories of a section: number, name and how many titles, with tabs between.
-#[unsafe(no_mangle)]
-extern "system" fn Java_io_github_mattira_1elkjop_ipanatv_Core_groups(mut env: JNIEnv, _: JObject, of: jint) -> jobjectArray {
-    let of = section(of);
-    let groups: Vec<String> = with(|s| s.list.groups.iter().enumerate().filter(|(_, g)| g.count(of) > 0).map(|(n, g)| format!("{n}\t{}\t{}", g.name, g.count(of))).collect());
+fn strings(env: &mut JNIEnv, all: &[String]) -> jobjectArray {
     let make = |env: &mut JNIEnv| {
-        let array = env.new_object_array(groups.len() as i32, "java/lang/String", JObject::null())?;
-        for (n, g) in groups.iter().enumerate() {
-            let g = env.new_string(g)?;
-            env.set_object_array_element(&array, n as i32, &g)?;
-            env.delete_local_ref(g)?;
+        let array = env.new_object_array(all.len() as i32, "java/lang/String", JObject::null())?;
+        for (n, s) in all.iter().enumerate() {
+            let s = env.new_string(s)?;
+            env.set_object_array_element(&array, n as i32, &s)?;
+            env.delete_local_ref(s)?;
         }
         Ok::<_, jni::errors::Error>(array.into_raw())
     };
-    make(&mut env).unwrap_or(std::ptr::null_mut())
+    make(env).unwrap_or(std::ptr::null_mut())
 }
 
-/// Shows a category, or all of the section for -1. Returns how many titles that is.
-#[unsafe(no_mangle)]
-extern "system" fn Java_io_github_mattira_1elkjop_ipanatv_Core_show(mut env: JNIEnv, _: JObject, of: jint, group: jint, search: JString) -> jint {
-    let search = text(&mut env, &search);
-    with(|s| {
-        s.rows = filter(&s.list, section(of), |g| group < 0 || g == group as usize, &search);
-        s.rows.len() as jint
-    })
+fn numbers(env: &JNIEnv, all: &[i32]) -> jintArray {
+    let make = || {
+        let array = env.new_int_array(all.len() as i32)?;
+        env.set_int_array_region(&array, 0, all)?;
+        Ok::<_, jni::errors::Error>(array.into_raw())
+    };
+    make().unwrap_or(std::ptr::null_mut())
 }
 
-fn row<T: Default>(n: jint, of: impl FnOnce(&Playlist, usize) -> T) -> T {
-    with(|s| s.rows.get(n as usize).map(|i| of(&s.list, *i)).unwrap_or_default())
+/// Fields that belong together, with this between them. Titles never contain it: it is taken out.
+const APART: char = '\u{1f}';
+
+fn fields<const N: usize>(all: [&str; N]) -> String {
+    all.map(|f| f.replace(APART, " ")).join("\u{1f}")
 }
 
-#[unsafe(no_mangle)]
-extern "system" fn Java_io_github_mattira_1elkjop_ipanatv_Core_title(env: JNIEnv, _: JObject, n: jint) -> jstring {
-    give(&env, &row(n, |l, i| l.item(i).title.to_string()))
+fn yes(b: bool) -> &'static str {
+    if b { "1" } else { "" }
 }
 
-#[unsafe(no_mangle)]
-extern "system" fn Java_io_github_mattira_1elkjop_ipanatv_Core_link(env: JNIEnv, _: JObject, n: jint) -> jstring {
-    give(&env, &row(n, |l, i| l.item(i).url.to_string()))
+fn row_from(n: jint) -> usize {
+    usize::try_from(n).unwrap_or(0)
+}
+
+/// Declares a function that `Core.kt` calls. A mistake in the core must not take the app down in the
+/// middle of a film, so a panic is answered with what `$none` says.
+macro_rules! export {
+    ($(#[$doc:meta])* fn $name:ident($env:ident $(, $arg:ident: $kind:ty)*) -> $out:ty, or $none:expr, $body:block) => {
+        $(#[$doc])*
+        #[unsafe(no_mangle)]
+        #[allow(unused_mut)]
+        extern "system" fn $name(mut $env: JNIEnv, _: JObject $(, $arg: $kind)*) -> $out {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| $body)).unwrap_or($none)
+        }
+    };
+}
+
+const NOTHING: *mut jni::sys::_jobject = std::ptr::null_mut();
+
+export! {
+    /// Before anything else. 0 without a playlist, 1 with one, and 2 if what is saved can't be opened now.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_start(env, folder: JString, safe: JClass) -> jint, or 2, {
+        let folder = text(&mut env, &folder);
+        if let (Ok(vm), Ok(class)) = (env.get_java_vm(), env.new_global_ref(safe)) {
+            store::keep_in(folder.into());
+            secret::protect_with(Box::new(Safe { vm, class }));
+        }
+        if !secret::ready(&store::folder()) {
+            return 2;
+        }
+        with(|tv| tv.open().is_some() as jint)
+    }
+}
+
+export! {
+    /// Adds a playlist and shows it, if it can be fetched. Returns what is wrong, or nothing.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_add(env, link: JString, user: JString, password: JString) -> jstring, or NOTHING, {
+        let [link, user, password] = [link, user, password].map(|s| text(&mut env, &s));
+        let mut new = Account::new(if user.trim().is_empty() { Kind::M3u } else { Kind::Xtream });
+        (new.link, new.user, new.password) = (link, user, password);
+        let done = new.check().map_err(str::to_string).and_then(|_| {
+            let new = with(|tv| tv.known_as(new));
+            let list = net::fetch_playlist(&new)?;
+            with(|tv| tv.use_account(new, list));
+            Ok(())
+        });
+        give(&env, &done.err().unwrap_or_default())
+    }
+}
+
+export! {
+    /// Shows the playlist as it is saved, or fetches it if that can't be. Returns what is wrong, or nothing.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_load(env, key: JString) -> jstring, or NOTHING, {
+        let key = text(&mut env, &key);
+        let account = with(|tv| tv.lib.account.clone());
+        let list = net::read_playlist(&account).or_else(|_| net::fetch_playlist(&account));
+        give(&env, &list.map(|l| with(|tv| tv.take(l, &key))).err().unwrap_or_default())
+    }
+}
+
+export! {
+    /// Goes to the next of several playlists. Returns what is wrong, or nothing.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_other(env) -> jstring, or NOTHING, {
+        let Some(account) = with(|tv| tv.next_account()) else { return give(&env, "") };
+        let list = net::read_playlist(&account).or_else(|_| net::fetch_playlist(&account));
+        give(&env, &list.map(|l| with(|tv| tv.use_account(account, l))).err().unwrap_or_default())
+    }
+}
+
+export! {
+    /// Whether the playlist should be fetched again now.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_due(_env, starting: jboolean) -> jboolean, or 0, {
+        with(|tv| tv.due(starting != 0)) as jboolean
+    }
+}
+
+export! {
+    /// Fetches the playlist again, beside whatever else goes on. `take` shows it then. Returns
+    /// what is wrong, or nothing.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_fetch(env) -> jstring, or NOTHING, {
+        let account = with(|tv| tv.lib.account.clone());
+        let problem = match net::fetch_playlist(&account) {
+            Ok(list) => {
+                *locked(&NEWER) = Some((account.id.clone(), list));
+                String::new()
+            }
+            Err(e) => {
+                let e = format!("Could not refresh the playlist: {e}. The earlier copy is kept.");
+                with(|tv| tv.tell(e.clone()));
+                e
+            }
+        };
+        if let Some(end) = net::fetch_expiry(&account) {
+            with(|tv| if tv.lib.account.id == account.id { tv.expires(end) });
+        }
+        give(&env, &problem)
+    }
+}
+
+export! {
+    /// Shows what was fetched. `key` is the title that is chosen now: returns its row, or -1 if there was nothing.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_take(env, key: JString) -> jint, or -1, {
+        let key = text(&mut env, &key);
+        let Some((id, list)) = locked(&NEWER).take() else { return -1 };
+        with(|tv| {
+            if tv.lib.account.id != id {
+                return -1;
+            }
+            tv.tell("The playlist is up to date.".into());
+            tv.take(list, &key) as jint
+        })
+    }
+}
+
+export! {
+    /// Lets go of what was fetched, to have the memory for a film. It is saved: `load` shows it later.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_drop(_env) -> (), or (), {
+        *locked(&NEWER) = None;
+    }
+}
+
+export! {
+    /// The colours: background, panel, raised, line, text, muted, accent, accent as a line, on the accent, alert.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_colours(env) -> jintArray, or NOTHING, {
+        let c = with(|tv| tv.colours());
+        let all = [c.bg, c.panel, c.raised, c.line, c.text, c.muted, c.accent, c.accent_line, c.ink, c.alert];
+        numbers(&env, &all.map(|[r, g, b]| i32::from_be_bytes([255, r, g, b])))
+    }
+}
+
+export! {
+    /// The place that is shown, and for every place whether it has anything.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_places(env) -> jintArray, or NOTHING, {
+        let all = with(|tv| std::iter::once(tv.place() as i32).chain(Place::EVERY.map(|p| tv.has(p) as i32)).collect::<Vec<_>>());
+        numbers(&env, &all)
+    }
+}
+
+export! {
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_go(_env, place: jint) -> (), or (), {
+        if let Some(place) = Place::EVERY.get(row_from(place)) {
+            with(|tv| tv.go(*place));
+        }
+    }
+}
+
+export! {
+    /// What stands beside the list: name, note, and whether it has news.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_side(env) -> jobjectArray, or NOTHING, {
+        let all: Vec<String> = with(|tv| tv.side()).iter().map(|s| fields([&s.name, &s.note, yes(s.news)])).collect();
+        strings(&mut env, &all)
+    }
+}
+
+export! {
+    /// Shows what an entry beside the list stands for, and returns the row to choose.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_chooseSide(_env, n: jint) -> jint, or 0, {
+        with(|tv| tv.choose_side(row_from(n)) as jint)
+    }
+}
+
+export! {
+    /// The list: how many rows, 1 if it shows covers, and which entry beside it is shown. Then the
+    /// rows that are headings.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_list(env, row: jint) -> jintArray, or NOTHING, {
+        let all = with(|tv| [tv.lib.rows.len(), tv.covers() as usize, tv.side_at(row_from(row))].into_iter().chain(tv.headings()).map(|n| n as i32).collect::<Vec<_>>());
+        numbers(&env, &all)
+    }
+}
+
+export! {
+    /// The entry beside the list that goes with a row, while a series is open.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_sideAt(_env, row: jint) -> jint, or -1, {
+        quickly(|tv| tv.side_at(row_from(row)) as jint).unwrap_or(-1)
+    }
+}
+
+export! {
+    /// What a row says: key, number, title, beside it, at the right, below, how far in thousandths,
+    /// favourite, new, whether there is room for a picture, and its address. Null while the core is busy.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_row(env, n: jint) -> jstring, or NOTHING, {
+        let row = quickly(|tv| {
+            let l = tv.line(row_from(n))?;
+            let part = l.part.map_or(String::new(), |p| ((p * 1000.0) as i32).to_string());
+            let logo = l.logo.as_deref().unwrap_or("");
+            let logo = if tv.may_load(logo) { logo } else { "" };
+            Some(fields([&tv.key_at(row_from(n)), &l.number, &l.title, &l.sub, &l.end, l.text.as_deref().unwrap_or(""), &part, yes(l.star == Some(true)), yes(l.new), yes(l.logo.is_some()), logo]))
+        });
+        match row {
+            Some(row) => give(&env, &row.unwrap_or_default()),
+            None => NOTHING,
+        }
+    }
+}
+
+export! {
+    /// The name of the open series, or nothing.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_series(env) -> jstring, or NOTHING, {
+        give(&env, &with(|tv| tv.show_name().unwrap_or("").to_string()))
+    }
+}
+
+export! {
+    /// Leaves the open series. Returns the row to choose, or -1 if none was open.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_leave(_env) -> jint, or -1, {
+        with(|tv| tv.leave_show().map_or(-1, |r| r as jint))
+    }
+}
+
+export! {
+    /// These rows have been on screen for a while.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_saw(_env, first: jint, end: jint) -> (), or (), {
+        with(|tv| tv.saw(row_from(first)..row_from(end)))
+    }
+}
+
+/// What to do now, and with which row.
+fn then(what: Option<Then>) -> [i32; 2] {
+    match what {
+        None => [0, 0],
+        Some(Then::Lists(row)) => [1, row as i32],
+        Some(Then::Menu) => [2, 0],
+        Some(Then::Play(row, begin)) => [if begin { 4 } else { 3 }, row as i32],
+        Some(Then::Opened(row)) => [5, row as i32],
+    }
+}
+
+export! {
+    /// What pressing OK on a row does, as `choose`.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_press(env, row: jint, key: JString) -> jintArray, or NOTHING, {
+        let key = text(&mut env, &key);
+        numbers(&env, &then(with(|tv| tv.press(tv.meant(row_from(row), &key)))))
+    }
+}
+
+fn menu(env: &mut JNIEnv, offers: &[Offer]) -> jobjectArray {
+    let all: Vec<String> = offers.iter().map(|o| fields([&o.name, yes(matches!(o.what, Deed::More(_)))])).collect();
+    strings(env, &all)
+}
+
+export! {
+    /// Makes the menu of a row, or of an entry beside the list, or of neither for -1. Each: name, and
+    /// whether it leads to another menu.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_menu(env, row: jint, key: JString, side: jint, playing: jboolean) -> jobjectArray, or NOTHING, {
+        let key = text(&mut env, &key);
+        let offers = with(|tv| {
+            let row = if row < 0 { usize::MAX } else { tv.meant(row as usize, &key) };
+            if side >= 0 {
+                tv.menu_of_side(side as usize)
+            } else if playing != 0 {
+                tv.menu_while_playing(row)
+            } else {
+                tv.menu_of_row(row)
+            }
+            .to_vec()
+        });
+        menu(&mut env, &offers)
+    }
+}
+
+export! {
+    /// The menu that followed.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_more(env) -> jobjectArray, or NOTHING, {
+        let offers = with(|tv| tv.menu().to_vec());
+        menu(&mut env, &offers)
+    }
+}
+
+export! {
+    /// Does what the menu offers. Returns what is to be done then, and the row that goes with it:
+    /// 0 nothing, 1 draw the lists, 2 show the next menu, 3 play, 4 play from the beginning, 5 a series was opened.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_choose(env, offer: jint, row: jint) -> jintArray, or NOTHING, {
+        numbers(&env, &then(Some(with(|tv| tv.choose(row_from(offer), row_from(row))))))
+    }
+}
+
+fn play(env: &JNIEnv, p: Option<Play>) -> jstring {
+    let p = p.map(|p| fields([&p.row.to_string(), &p.key, &p.title, yes(p.live), &p.start.to_string(), &p.length.to_string(), &p.url]));
+    give(env, &p.unwrap_or_default())
+}
+
+export! {
+    /// What to play for a row: row, key, title, live, start and length in milliseconds, and the address.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_play(env, row: jint, begin: jboolean) -> jstring, or NOTHING, {
+        play(&env, with(|tv| tv.play(row_from(row), begin != 0)))
+    }
+}
+
+export! {
+    /// The next or the earlier channel.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_step(env, key: JString, forward: jboolean) -> jstring, or NOTHING, {
+        let key = text(&mut env, &key);
+        play(&env, with(|tv| tv.step(&key, forward != 0)))
+    }
+}
+
+export! {
+    /// Writes down where something is being watched. When it returns, that is on the disk.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_record(env, key: JString, title: JString, live: jboolean, position: jlong, length: jlong) -> (), or (), {
+        let [key, title] = [key, title].map(|s| text(&mut env, &s));
+        with(|tv| tv.record(&key, &title, live != 0, position, length));
+    }
+}
+
+export! {
+    /// Brings the lists up to date after playing. Returns the row of that title.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_played(env, key: JString, row: jint) -> jint, or 0, {
+        let key = text(&mut env, &key);
+        with(|tv| tv.played(&key, row_from(row)) as jint)
+    }
+}
+
+export! {
+    /// Name and value of every setting.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_settings(env) -> jobjectArray, or NOTHING, {
+        let all: Vec<String> = with(|tv| tv.settings()).iter().map(|(name, value)| fields([name, value])).collect();
+        strings(&mut env, &all)
+    }
+}
+
+export! {
+    /// Changes a setting to its next value.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_change(_env, n: jint) -> (), or (), {
+        with(|tv| tv.change(row_from(n)))
+    }
+}
+
+export! {
+    /// How many titles, what there is to tell, the state of the playlist, whether there are several
+    /// playlists, and how many milliseconds a channel is fetched ahead.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_status(env) -> jobjectArray, or NOTHING, {
+        let all = with(|tv| {
+            let [count, note, state] = tv.status();
+            [count, note, state, yes(tv.next_account().is_some()).into(), ((tv.lib.settings.live_buffer * 1000.0) as i32).to_string()]
+        });
+        strings(&mut env, &all)
+    }
+}
+
+export! {
+    /// Something that the bottom line should tell, or nothing any more.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_tell(env, note: JString) -> (), or (), {
+        let note = text(&mut env, &note);
+        with(|tv| tv.tell(note));
+    }
+}
+
+export! {
+    /// A cover or logo. This waits for its server.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_image(env, url: JString) -> jbyteArray, or NOTHING, {
+        let url = text(&mut env, &url);
+        let bytes = net::image(&url).unwrap_or_default();
+        env.byte_array_from_slice(&bytes).map_or(NOTHING, |b| b.into_raw())
+    }
+}
+
+export! {
+    /// A name for a file that tells nothing about the address.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_nameOf(env, url: JString) -> jstring, or NOTHING, {
+        let url = text(&mut env, &url);
+        give(&env, &format!("{:016x}", data::hash(&url)))
+    }
 }

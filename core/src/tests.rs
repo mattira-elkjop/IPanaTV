@@ -1,5 +1,5 @@
 use crate::accounts::{Account, Kind};
-use crate::{data::{self, Section}, guide, intro, media::{self, Length}, order, net, shows, store::{self, History, Picks, Watched}};
+use crate::{data::{self, Section}, guide, intro, media::{self, Length}, order, net, shows, themes, store::{self, History, Picks, Watched}};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
@@ -263,6 +263,7 @@ fn storage_is_encrypted() {
     names_from_the_provider();
     a_library_goes_on_after_a_refresh();
     a_library_names_and_joins_series();
+    a_tv_walks_through_the_lists();
     // Tampering is noticed.
     let file = m3u("").playlist_file();
     let mut b = std::fs::read(&file).unwrap();
@@ -1236,6 +1237,15 @@ fn a_library_goes_on_after_a_refresh() {
     lib.own_picks().toggle(&key, "Alex");
     lib.own_picks().toggle("a/movie/7", "A Film (2020)");
 
+    // A category that the provider removes is not left open with nothing in it.
+    let group = lib.playlist.groups.iter().find(|g| g.count(Section::Series) > 0).unwrap().name.clone();
+    lib.view = View::Group(group.clone());
+    lib.take(None);
+    assert_eq!(lib.view, View::Group(group));
+    lib.view = View::Group("Gone".into());
+    lib.take(None);
+    assert_eq!(lib.view, View::All);
+
     // The provider numbers everything anew, and adds an episode. The series is open meanwhile.
     lib.view = View::Show(0);
     let newer = series(&[(91, "Alex S01E01"), (92, "Alex S01E02"), (93, "Alex S02E01"), (94, "Alex S02E02")]).replace("/7.mkv", "/97.mkv");
@@ -1277,4 +1287,127 @@ fn a_library_names_and_joins_series() {
     assert!(lib.undo_naming(&alex, Undo::Name) && lib.undo_naming(&other, Undo::Join));
     lib.take(None);
     assert!(show(&lib, "Alex").is_some() && show(&lib, "Alex UK").is_some());
+}
+
+#[test]
+fn every_colour_can_be_read() {
+    const STEPS: [u8; 8] = [0, 51, 102, 119, 128, 153, 204, 255];
+    let any = STEPS.iter().flat_map(|r| STEPS.iter().flat_map(move |g| STEPS.iter().map(move |b| [*r, *g, *b])));
+    let own = themes::THEMES.iter().map(|t| (t.1, t.2));
+    for (background, accent) in any.flat_map(|b| themes::ACCENTS.into_iter().chain([b, [0; 3], [255, 0, 0], [0, 0, 255]]).map(move |a| (b, a))).chain(own) {
+        let look = themes::Colours::new(background, accent);
+        for surface in [look.bg, look.panel, look.raised] {
+            for color in [look.text, look.muted, look.accent_line, look.alert] {
+                let c = themes::contrast(color, surface);
+                assert!(c >= 4.5, "{color:?} on {surface:?} has {c}, with {background:?} and {accent:?}");
+            }
+        }
+        assert!(themes::contrast(look.ink, look.accent) >= 4.5, "{accent:?}");
+    }
+}
+
+#[test]
+fn a_playlist_that_is_entered_again() {
+    let m3u = |link: &str| Account { link: link.into(), ..Account::new(Kind::M3u) };
+    let xtream = |link: &str, user: &str, password: &str| Account { link: link.into(), user: user.into(), password: password.into(), ..Account::new(Kind::Xtream) };
+    let a = m3u("http://h.test/get.php?username=me&password=one&type=m3u_plus");
+    // Another password, another port, or the login instead of the link.
+    assert!(a.same_as(&m3u("http://H.test/get.php?username=me&password=two&type=m3u")));
+    assert!(a.same_as(&xtream("http://h.test", "me", "three")));
+    assert!(!a.same_as(&xtream("http://h.test", "you", "one")) && !a.same_as(&xtream("http://g.test", "me", "one")));
+    assert!(m3u("http://h.test/a.m3u").same_as(&m3u("http://h.test/a.m3u")) && !m3u("http://h.test/a.m3u").same_as(&m3u("http://h.test/b.m3u")));
+}
+
+fn a_tv_walks_through_the_lists() {
+    use crate::tv::{Deed, Place, Then, Tv};
+    // Whatever other tests have saved is not wanted here.
+    for f in ["history", "picks", "settings"] {
+        for copy in ["dat", "last", "opened", "new"] {
+            let _ = std::fs::remove_file(store::file(&format!("{f}.{copy}")));
+        }
+    }
+    let channels = |n: std::ops::Range<u32>| n.map(|n| format!("#EXTINF:-1 group-title=\"News {}\",Channel {n}\nhttp://h.test/live/u/p/{n}.ts\n", n % 2)).collect::<String>();
+    let list = |more: &str| data::parse_playlist(series(&[(1, "Alex S01E01"), (2, "Alex S01E02"), (3, "Alex S02E01 The End")]) + &channels(10..14) + more);
+    let account = Account { link: "http://h.test".into(), user: "u".into(), password: "p".into(), ..Account::new(Kind::Xtream) };
+    let mut tv = Tv::default();
+    assert!(tv.open().is_none());
+    tv.use_account(account.clone(), list(""));
+    let sides = |tv: &Tv| tv.side().into_iter().map(|s| format!("{} {}", s.name, s.note)).collect::<Vec<_>>();
+    assert_eq!((tv.place(), tv.covers(), sides(&tv)), (Place::Live, false, vec!["All channels 4".into(), "News 0 2".into(), "News 1 2".into()]));
+    assert_eq!(tv.choose_side(2), 0);
+    assert_eq!((tv.line(0).unwrap().title, tv.lib.rows.len(), tv.side_at(0)), ("Channel 11".into(), 2, 2));
+    // Channels one after the other, within the list.
+    let one = tv.play(0, false).unwrap();
+    let two = tv.step(&one.key, true).unwrap();
+    assert_eq!((one.live, two.title.as_str(), tv.step(&two.key, true).is_none(), tv.step(&two.key, false)), (true, "Channel 13", true, Some(one)));
+
+    // A series: all seasons in one list, and where to go on.
+    tv.go(Place::Series);
+    assert!(tv.covers());
+    assert_eq!(tv.press(0), Some(Then::Opened(1)));
+    assert_eq!((tv.show_name(), tv.headings(), sides(&tv)), (Some("Alex"), vec![0, 3], vec!["Season 1 2".into(), "Season 2 1".into()]));
+    assert_eq!((tv.choose_side(1), tv.side_at(4), tv.side_at(2)), (4, 1, 0));
+    assert_eq!((tv.line(4).unwrap().title, tv.line(1).unwrap().title), ("The End".into(), "Episode 1".into()));
+    assert_eq!(tv.press(2), Some(Then::Play(2, false)));
+    let p = tv.play(2, false).unwrap();
+    tv.record(&p.key, &p.title, p.live, 600_000, 1_000_000);
+    assert_eq!(tv.played(&p.key, 0), 2);
+    assert_eq!(tv.line(2).unwrap().part, Some(0.595));
+    // Further back in the list once more, and then on where it was left.
+    assert_eq!(tv.leave_show(), Some(0));
+    assert_eq!(tv.press(0), Some(Then::Opened(2)));
+    assert_eq!((tv.play(2, false).unwrap().start, tv.play(2, true).unwrap().start), (595_000, 0));
+
+    // The menu.
+    let names = |tv: &mut Tv, row| tv.menu_of_row(row).iter().map(|o| o.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&mut tv, 2), ["Continue from 9:55", "Play from the beginning", "Add to favourites", "Mark as watched", "Whole series and seasons", "Remove from history"]);
+    let playing: Vec<_> = tv.menu_while_playing(2).iter().map(|o| o.name.clone()).collect();
+    assert_eq!((playing, tv.choose(0, 2)), (vec!["Play from the beginning".into(), "Add to favourites".to_string()], Then::Play(2, true)));
+    names(&mut tv, 2);
+    let before = tv.menu().iter().position(|o| matches!(o.what, Deed::More(_))).unwrap();
+    assert_eq!(tv.choose(before, 2), Then::Menu);
+    assert!(tv.menu()[0].name.starts_with("This and all before"));
+    assert_eq!(tv.choose(0, 2), Then::Lists(2));
+    assert_eq!(sides(&tv), ["Season 1 Watched", "Season 2 1"]);
+    assert_eq!(names(&mut tv, 0), [""; 0]);
+
+    // A newer playlist while the menu is open: what it offered no longer counts, and the episode stays chosen.
+    tv.menu_of_row(4);
+    let key = tv.key_at(4);
+    let row = tv.take(list("#EXTINF:-1 group-title=\"Shows\",Alex S01E03\nhttp://h.test/series/u/p/4.mkv\n"), &key);
+    assert_eq!((row, tv.choose(0, row), tv.meant(4, &key), tv.meant(4, "gone")), (5, Then::Lists(5), 5, usize::MAX));
+    assert!(tv.side()[0].news && tv.line(3).unwrap().new);
+    tv.saw(0..6);
+    assert!(!tv.side()[0].news);
+    tv.go(Place::Continue);
+    assert_eq!((sides(&tv).len(), tv.lib.rows.len()), (2, 0));
+
+    // Categories can be moved, hidden and shown again.
+    tv.go(Place::Live);
+    tv.menu_of_side(2);
+    assert_eq!(tv.menu()[0].name, "Move to the top");
+    tv.choose(0, 0);
+    assert_eq!(sides(&tv)[1], "News 1 2");
+    let hide = |tv: &mut Tv, n, name: &str| {
+        let at = tv.menu_of_side(n).iter().position(|o| o.name.starts_with(name)).unwrap();
+        tv.choose(at, 0)
+    };
+    hide(&mut tv, 1, "Hide");
+    assert_eq!(sides(&tv), ["All channels 2", "News 0 2"]);
+    assert_eq!(hide(&mut tv, 0, "Show a hidden"), Then::Menu);
+    tv.choose(0, 0);
+    assert_eq!(sides(&tv).len(), 3);
+
+    // Closed and opened again, and the same login entered with another password: all is still there.
+    let mut tv = Tv::default();
+    let old = tv.open().unwrap();
+    let again = tv.known_as(Account { password: "new".into(), ..Account { id: "other".into(), ..account.clone() } });
+    assert_eq!((old.id == account.id, again.id == account.id), (true, true));
+    tv.use_account(again, list(""));
+    assert_eq!((tv.lib.settings.accounts.len(), tv.lib.settings.accounts[0].password.as_str(), tv.next_account().is_none()), (1, "new", true));
+    tv.go(Place::Continue);
+    tv.choose_side(1);
+    assert_eq!(tv.lib.history.entries.iter().filter(|e| e.seen()).count(), 2);
+    assert_eq!(tv.lib.rows.len(), 1);
+    assert!(tv.may_load("http://pics.test/a.png") && !tv.may_load("file:///a.png"));
 }

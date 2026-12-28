@@ -1,0 +1,202 @@
+package io.github.mattira_elkjop.ipanatv
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.RectF
+import android.view.GestureDetector
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/**
+ * A list or a field of covers that draws only what is on screen, however long it is. One entry is
+ * always chosen, and the remote control moves it. Everything on screen but the player is one of these.
+ */
+@SuppressLint("ViewConstructor")
+class Lines(context: Context, private val height: Float, private val gap: Float = 0f, private val draw: (Canvas, RectF, Int, Boolean) -> Unit) : View(context) {
+    private val dp = resources.displayMetrics.density
+    var count = 0
+        private set
+    var columns = 1
+        private set
+    var at = 0
+        private set
+    /** Entries that are passed over. */
+    var skip: (Int) -> Boolean = { false }
+    var press: (Int) -> Unit = {}
+    var hold: (Int) -> Unit = {}
+    var moved: (Int) -> Unit = {}
+    /** Called at an edge, with -1 to the left and 1 to the right. */
+    var edge: (Int) -> Unit = {}
+    /** What a screen reader says about an entry. */
+    var say: (Int) -> String = { "" }
+
+    private var top = 0f
+    private var cell = 0f
+    private val box = RectF()
+
+    init {
+        isFocusable = true
+        isFocusableInTouchMode = true
+        isClickable = true
+        isLongClickable = true
+        defaultFocusHighlightEnabled = false
+        setOnClickListener { if (at < count) press(at) }
+        setOnLongClickListener {
+            if (at < count) hold(at)
+            true
+        }
+    }
+
+    /** Fills it anew. `cell` is the height of an entry if it differs from the usual one. */
+    fun fill(count: Int, at: Int, columns: Int = 1, cell: Float = height) {
+        val same = this.columns == columns && this.cell == cell
+        this.count = count
+        this.columns = columns
+        this.cell = cell
+        this.at = free(at.coerceIn(0, maxOf(count - 1, 0)), 1)
+        if (!same || abs(goal() - top) > getHeight()) top = goal()
+        tell()
+        invalidate()
+    }
+
+    /** Chooses an entry. `lead` brings it to the top of the list. */
+    fun choose(n: Int, lead: Boolean = false) {
+        if (n !in 0 until count || n == at && !lead) return
+        at = free(n, 1)
+        if (lead) top = (at / columns - 1) * step
+        if (abs(goal() - top) > 2 * getHeight()) top = goal()
+        tell()
+        invalidate()
+    }
+
+    /** The entry itself, or the nearest one that can be chosen, first in this direction. */
+    private fun free(n: Int, step: Int): Int {
+        var i = n
+        while (i in 0 until count && skip(i)) i += step
+        if (i in 0 until count) return i
+        i = n
+        while (i in 0 until count && skip(i)) i -= step
+        return i.coerceIn(0, maxOf(count - 1, 0))
+    }
+
+    private fun tell() {
+        contentDescription = if (at < count) say(at) else ""
+    }
+
+    private val step get() = (cell + gap) * dp
+
+    /** Where the list should be: the chosen entry in sight, with something before and after it. */
+    private fun goal(): Float {
+        val line = at / columns
+        val near = if (getHeight() > 3.5 * step) 1 else 0
+        val end = maxOf(0f, ((count + columns - 1) / columns) * step - gap * dp - getHeight())
+        val low = (line + 1 + near) * step - gap * dp - getHeight()
+        val high = (line - near) * step
+        return top.coerceIn(minOf(low, high), high).coerceIn(0f, end)
+    }
+
+    /** The entries that are whole on screen. */
+    fun shown(): IntRange {
+        if (cell == 0f) return IntRange.EMPTY
+        val first = ((top / step) + 0.2f).roundToInt() * columns
+        val last = (((top + getHeight()) / step) - 0.2f).toInt() * columns + columns - 1
+        return first..minOf(last, count - 1)
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldW: Int, oldH: Int) {
+        if (cell > 0) top = goal()
+    }
+
+    override fun onDraw(c: Canvas) {
+        if (count == 0) return
+        val goal = if (dragged) top else goal()
+        val still = abs(goal - top) < 1
+        top = if (still) goal else top + (goal - top) * 0.35f
+        val wide = (width - gap * dp * (columns - 1)) / columns
+        val first = (top / step).toInt() * columns
+        for (n in first until count) {
+            val y = (n / columns) * step - top
+            if (y > getHeight()) break
+            val x = (n % columns) * (wide + gap * dp)
+            box.set(x, y, x + wide, y + cell * dp)
+            draw(c, box, n, n == at)
+        }
+        if (!still) postInvalidateOnAnimation()
+    }
+
+    override fun onFocusChanged(gain: Boolean, direction: Int, before: android.graphics.Rect?) {
+        super.onFocusChanged(gain, direction, before)
+        invalidate()
+    }
+
+    private fun go(by: Int) {
+        val to = (at + by).coerceIn(0, maxOf(count - 1, 0))
+        // From the last full line down to the end of a shorter one, but not sideways at the end.
+        if (abs(by) == columns && columns > 1 && to / columns == at / columns) return
+        val free = free(to, if (by < 0) -1 else 1)
+        if (free == at) return
+        at = free
+        tell()
+        invalidate()
+        moved(at)
+    }
+
+    override fun onKeyDown(code: Int, event: KeyEvent): Boolean {
+        dragged = false
+        // The longer a key is held in a long list, the faster it goes.
+        val fast = if (count < 200 * columns) 1 else when (event.repeatCount) {
+            in 0..15 -> 1
+            in 16..40 -> 3
+            in 41..80 -> 10
+            else -> 40
+        }
+        when (code) {
+            KeyEvent.KEYCODE_DPAD_UP -> go(-columns * fast)
+            KeyEvent.KEYCODE_DPAD_DOWN -> go(columns * fast)
+            KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP -> go(-columns * page())
+            KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> go(columns * page())
+            KeyEvent.KEYCODE_DPAD_LEFT -> if (at % columns > 0) go(-1) else if (event.repeatCount == 0) edge(-1)
+            KeyEvent.KEYCODE_DPAD_RIGHT -> if (at % columns < columns - 1 && at < count - 1) go(1) else if (event.repeatCount == 0) edge(1)
+            else -> return super.onKeyDown(code, event)
+        }
+        return true
+    }
+
+    private fun page() = maxOf(1, (getHeight() / step).toInt() - 1)
+
+    // A finger, for phones and tablets.
+
+    private var dragged = false
+    private val touch = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+        private fun under(e: MotionEvent): Int {
+            val n = ((e.y + top) / step).toInt() * columns + (e.x * columns / width).toInt().coerceIn(0, columns - 1)
+            return if (n in 0 until count && !skip(n)) n else -1
+        }
+
+        override fun onDown(e: MotionEvent) = true
+
+        override fun onSingleTapUp(e: MotionEvent): Boolean {
+            under(e).let { if (it >= 0) { at = it; requestFocus(); invalidate(); press(it) } }
+            return true
+        }
+
+        override fun onLongPress(e: MotionEvent) {
+            under(e).let { if (it >= 0) { at = it; requestFocus(); invalidate(); hold(it) } }
+        }
+
+        override fun onScroll(from: MotionEvent?, e: MotionEvent, x: Float, y: Float): Boolean {
+            dragged = true
+            val end = maxOf(0f, ((count + columns - 1) / columns) * step - gap * dp - getHeight())
+            top = (top + y).coerceIn(0f, end)
+            invalidate()
+            return true
+        }
+    })
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(event: MotionEvent) = touch.onTouchEvent(event)
+}

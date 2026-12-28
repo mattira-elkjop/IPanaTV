@@ -1,0 +1,141 @@
+package io.github.mattira_elkjop.ipanatv
+
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.text.TextPaint
+import android.text.TextUtils
+
+/** The colours, as the PC app has them, and the small parts that everything on screen is made of. */
+class Look(c: IntArray, private val dp: Float) {
+    val bg = c[0]
+    val panel = c[1]
+    val raised = c[2]
+    val line = c[3]
+    val text = c[4]
+    val muted = c[5]
+    val accent = c[6]
+    val accentLine = c[7]
+    val ink = c[8]
+    val alert = c[9]
+
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val letters = TextPaint(Paint.ANTI_ALIAS_FLAG)
+    private val box = RectF()
+
+    fun fill(c: Canvas, r: RectF, color: Int, round: Float = 8f) {
+        fill.color = color
+        c.drawRoundRect(r, round * dp, round * dp, fill)
+    }
+
+    fun frame(c: Canvas, r: RectF, color: Int, width: Float = 2f, round: Float = 8f) {
+        stroke.color = color
+        stroke.strokeWidth = width * dp
+        box.set(r)
+        box.inset(width * dp / 2, width * dp / 2)
+        c.drawRoundRect(box, round * dp, round * dp, stroke)
+    }
+
+    private fun set(size: Float, color: Int, bold: Boolean) {
+        letters.textSize = size * dp
+        letters.color = color
+        letters.typeface = if (bold) BOLD else Typeface.DEFAULT
+    }
+
+    /** One line of text that ends with "…" where the room does. `y` is half its height. Returns its width. */
+    fun text(c: Canvas, x: Float, y: Float, room: Float, text: String, size: Float, color: Int, bold: Boolean = false): Float {
+        if (room < 8 * dp || text.isEmpty()) return 0f
+        set(size, color, bold)
+        val whole = letters.measureText(text)
+        val shown = if (whole <= room) text else TextUtils.ellipsize(text, letters, room, TextUtils.TruncateAt.END).toString()
+        c.drawText(shown, x, y - (letters.ascent() + letters.descent()) / 2, letters)
+        return minOf(whole, room)
+    }
+
+    /** The same, ending at `x` and never cut. */
+    fun textEnd(c: Canvas, x: Float, y: Float, text: String, size: Float, color: Int, bold: Boolean = false): Float {
+        if (text.isEmpty()) return 0f
+        set(size, color, bold)
+        val width = letters.measureText(text)
+        c.drawText(text, x - width, y - (letters.ascent() + letters.descent()) / 2, letters)
+        return width
+    }
+
+    fun textMiddle(c: Canvas, x: Float, y: Float, text: String, size: Float, color: Int, bold: Boolean = false) {
+        set(size, color, bold)
+        c.drawText(text, x - letters.measureText(text) / 2, y - (letters.ascent() + letters.descent()) / 2, letters)
+    }
+
+    /** How far something is, as a thin line. */
+    fun progress(c: Canvas, left: Float, top: Float, right: Float, part: Float, color: Int, back: Int = line, height: Float = 3f) {
+        box.set(left, top, right, top + height * dp)
+        fill(c, box, back, height / 2)
+        box.right = left + (right - left) * part.coerceIn(0f, 1f)
+        if (box.width() > 1) fill(c, box, color, height / 2)
+    }
+
+    fun dot(c: Canvas, x: Float, y: Float) {
+        fill.color = accentLine
+        c.drawCircle(x, y, 4 * dp, fill)
+    }
+
+    fun rule(c: Canvas, x1: Float, y1: Float, x2: Float, y2: Float) {
+        stroke.color = line
+        stroke.strokeWidth = dp
+        c.drawLine(x1, y1, x2, y2, stroke)
+    }
+
+    fun icon(c: Canvas, icon: Icon, x: Float, y: Float, size: Float, color: Int) {
+        val k = size * dp / 24
+        c.save()
+        c.translate(x - 12 * k, y - 12 * k)
+        c.scale(k, k)
+        val paint = if (icon.full) fill else stroke
+        paint.color = color
+        stroke.strokeWidth = 1.75f
+        c.drawPath(icon.path, paint)
+        c.restore()
+    }
+
+    companion object {
+        private val BOLD: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    }
+}
+
+/** The PC app's own icons, `src/icons.rs`, on a field of 24 by 24: lines, closed and full shapes, and
+ *  boxes with the radius of their corners. */
+enum class Icon(shape: String) {
+    LIVE("B 3 5 18 12 2; L 8 21 16 21"),
+    MOVIES("B 3 4 18 16 2; L 8 4 8 20; L 16 4 16 20; L 3 9.3 8 9.3; L 3 14.7 8 14.7; L 16 9.3 21 9.3; L 16 14.7 21 14.7"),
+    SERIES("B 3 9 18 11 2; L 5.5 6 18.5 6; L 8 3 16 3"),
+    STAR("C 12 3.5 14.6 8.9 20.5 9.7 16.2 13.8 17.2 19.7 12 16.9 6.8 19.7 7.8 13.8 3.5 9.7 9.4 8.9"),
+    STAR_FULL("F 12 3.5 14.6 8.9 20.5 9.7 16.2 13.8 17.2 19.7 12 16.9 6.8 19.7 7.8 13.8 3.5 9.7 9.4 8.9"),
+    CLOCK("O 12 12 8.8; L 12 7 12 12 15.5 14"),
+    SETTINGS("L 4 7 13.5 7; O 16 7 2.5; L 18.5 7 20 7; L 4 17 5.5 17; O 8 17 2.5; L 10.5 17 20 17"),
+    PLAY("F 7.5 5.5 18.5 12 7.5 18.5"),
+    PAUSE("L 8.5 5 8.5 19; L 15.5 5 15.5 19"),
+    RIGHT("L 10 7 15 12 10 17");
+
+    val full = shape.startsWith("F")
+    val path = Path().apply {
+        for (part in shape.split("; ")) {
+            val n = part.drop(2).split(' ').map { it.toFloat() }
+            when (part[0]) {
+                'B' -> addRoundRect(n[0], n[1], n[0] + n[2], n[1] + n[3], n[4], n[4], Path.Direction.CW)
+                'O' -> addCircle(n[0], n[1], n[2], Path.Direction.CW)
+                else -> {
+                    moveTo(n[0], n[1])
+                    for (i in 2 until n.size step 2) lineTo(n[i], n[i + 1])
+                    if (part[0] != 'L') close()
+                }
+            }
+        }
+    }
+}

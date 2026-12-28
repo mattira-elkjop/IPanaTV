@@ -57,7 +57,7 @@ pub fn year(title: &str) -> Option<u16> {
     inside.or_else(|| data::without_quality(title).rsplit_once(' ').and_then(|(name, y)| fits(y).filter(|_| !name.trim().is_empty())))
 }
 
-#[derive(Clone, Copy, PartialEq, Default)]
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub enum Only {
     #[default]
     Everything,

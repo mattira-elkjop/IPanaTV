@@ -13,8 +13,8 @@ android {
         applicationId = "io.github.mattira_elkjop.ipanatv"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "trial 2"
+        versionCode = 3
+        versionName = "trial 3"
     }
     signingConfigs {
         if (key != null) create("own") {
@@ -46,7 +46,7 @@ android {
 
 dependencies {
     implementation("org.videolan.android:libvlc-all:3.7.8")
-    // Only for the trial, to compare the two engines.
+    // Plays first. VLC takes over what it can't.
     implementation("androidx.media3:media3-exoplayer:1.11.2")
     implementation("androidx.media3:media3-exoplayer-hls:1.11.2")
 }

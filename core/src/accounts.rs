@@ -127,6 +127,20 @@ impl Account {
         let (user, password, _) = (parts.next()?, parts.next()?, parts.next()?);
         Some(format!("{server}/player_api.php?username={user}&password={password}"))
     }
+    /// The same subscription, or the same link, even if the password or the form of the link differ.
+    pub fn same_as(&self, other: &Account) -> bool {
+        let user = |a: &Account| {
+            let link = a.status_link()?;
+            let name = link.split_once("username=")?.1.split('&').next()?.to_string();
+            Some((data::host(&link).to_lowercase(), name))
+        };
+        match (user(self), user(other)) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => self.link == other.link,
+            _ => false,
+        }
+    }
+
     pub fn stream_link(&self, section: &str, id: &str, ext: &str) -> String {
         format!("{}/{section}/{}/{}/{id}.{ext}", self.link, escape(&self.user), escape(&self.password))
     }
