@@ -50,7 +50,7 @@ impl App {
                     ui.weak(if a.kind == Kind::Xtream { "Xtream login" } else { "M3U" });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let sure = w.remove.as_ref() == Some(&a.id);
-                        if ui.button(if sure { "Really remove?" } else { "Remove" }).clicked() {
+                        if ui.button(if sure { "Remove with its watch history?" } else { "Remove" }).clicked() {
                             if sure { remove = Some(a.id.clone()) } else { w.remove = Some(a.id.clone()) }
                         }
                         if ui.button("Edit").clicked() {
@@ -71,8 +71,10 @@ impl App {
             if let Some(n) = self.settings.accounts.iter().position(|a| a.id == id) {
                 self.settings.accounts.remove(n).delete_files();
                 self.history.entries.retain(|e| e.key.split('/').next() != Some(&id));
-                self.history.save();
-                self.settings.save();
+                self.save_history_after_delete();
+                self.picks.0.remove(&id);
+                self.save_picks();
+                self.settings.save_after_delete();
                 if id == self.account.id {
                     self.activate("", false);
                 }

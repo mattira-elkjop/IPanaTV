@@ -3,6 +3,7 @@
 mod accounts;
 mod data;
 mod images;
+mod media;
 mod net;
 mod player_page;
 mod playlists;
@@ -10,6 +11,7 @@ mod secret;
 mod store;
 #[cfg(test)]
 mod tests;
+mod update;
 mod vlc;
 
 use chrono::{Local, TimeZone};
@@ -17,12 +19,12 @@ use accounts::Account;
 use data::{Guide, Playlist};
 use eframe::egui::{self, Align, Button, Key, Label, Layout, Panel, RichText, Sense, TextEdit, Ui};
 use egui_extras::{Column, TableBuilder};
-use player_page::Playing;
+use player_page::{Playing, Start};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, atomic::AtomicBool, mpsc};
 use std::time::Duration;
-use store::{Downloads, History, Settings, Watched};
+use store::{AllPicks, Downloads, History, Picks, Settings, Watched};
 use vlc::Source;
 
 const ROW: f32 = 40.0;
@@ -30,6 +32,7 @@ const THUMB: egui::Vec2 = egui::vec2(56.0, 34.0);
 /// A cover with its title in the grid.
 const COVER: egui::Vec2 = egui::vec2(150.0, 225.0);
 const COVER_TEXT: f32 = 44.0;
+const NOT_SAVED: &str = "Your watch history or favourites could not be saved. Is the disk full? The earlier copy is kept.";
 /// Older copies are refreshed when the app opens.
 const MAX_AGE: Duration = Duration::from_secs(3600);
 
@@ -49,6 +52,7 @@ enum What {
 enum View {
     All,
     Group(String),
+    Favourites,
     Continue,
     History,
 }
@@ -57,11 +61,30 @@ enum Act {
     Show(View),
     Select(usize),
     Covers(bool),
-    Play { row: usize, restart: bool },
+    Play { row: usize, start: Start },
     PlayFile(usize),
     Download(usize),
+    /// These four take a number in the playlist, not a row.
+    Favourite(usize),
+    Version(usize),
+    CheckSpeed(usize),
+    DownloadAndPlay(usize),
+    MoveFavourite { row: usize, to: usize },
+    Categories(Change),
     Forget(String),
     ClearHistory,
+}
+
+/// A change to the list of categories. Numbers are places in the user's order.
+enum Change {
+    Move { from: usize, to: usize },
+    Hide(Vec<usize>, bool),
+}
+
+struct SpeedCheck {
+    key: String,
+    cancel: Arc<AtomicBool>,
+    result: Arc<Mutex<Option<Result<net::Speed, String>>>>,
 }
 
 struct App {
@@ -71,6 +94,16 @@ struct App {
     account: Account,
     history: History,
     downloads: Downloads,
+    picks: AllPicks,
+    /// The favourites that are in the playlist, as item numbers.
+    favourites: Vec<usize>,
+    /// Categories in the user's order, and by category whether it is hidden.
+    groups: Vec<usize>,
+    hidden: Vec<bool>,
+    edit_groups: bool,
+    /// The copies of the title with the first number.
+    versions: (Option<usize>, Vec<usize>),
+    speed: Option<SpeedCheck>,
     playlist: Playlist,
     guide: Guide,
     inbox: mpsc::Receiver<Loaded>,
@@ -92,6 +125,10 @@ struct App {
     playlists: Option<playlists::Window>,
     confirm_clear: bool,
     download: Option<net::Download>,
+    /// Play the download as soon as it can be watched without stops.
+    play_when_ready: bool,
+    settings_open: bool,
+    updates: update::Updates,
     images: images::Images,
     playing: Option<Playing>,
     player: Option<vlc::Player>,
@@ -150,6 +187,13 @@ impl App {
             settings,
             history: History::load(),
             downloads: Downloads::load(),
+            picks: AllPicks::load(),
+            favourites: vec![],
+            groups: vec![],
+            hidden: vec![],
+            edit_groups: false,
+            versions: (None, vec![]),
+            speed: None,
             playlist: Playlist::default(),
             guide: Guide::default(),
             inbox,
@@ -168,6 +212,9 @@ impl App {
             status: String::new(),
             confirm_clear: false,
             download: None,
+            play_when_ready: false,
+            settings_open: false,
+            updates: Default::default(),
             playing: None,
             player: None,
             video: 0,
@@ -176,7 +223,19 @@ impl App {
             typing: false,
         };
         app.activate(&app.settings.active.clone(), false);
+        if let Some(problem) = update::last_problem() {
+            app.status = problem;
+        }
+        if app.settings.update_check {
+            app.look_for_update(false);
+        }
         app
+    }
+
+    fn look_for_update(&mut self, asked: bool) {
+        let ctx = self.ctx.clone();
+        let auto = self.settings.update_auto && update::can_install();
+        self.updates.check(asked, auto, move || ctx.request_repaint());
     }
 
     /// Switches to a playlist: shows its saved copy at once, then refreshes it if it is old.
@@ -184,6 +243,7 @@ impl App {
         let accounts = &self.settings.accounts;
         let Some(account) = accounts.iter().find(|a| a.id == id).or(accounts.first()).cloned() else {
             (self.account, self.playlist, self.guide, self.loading) = Default::default();
+            self.arrange();
             self.update_rows();
             return;
         };
@@ -195,6 +255,8 @@ impl App {
         (self.playlist, self.guide) = Default::default();
         (self.view, self.search, self.group_search, self.status) = (View::All, String::new(), String::new(), String::new());
         self.scroll_to = Some(0);
+        self.edit_groups = false;
+        self.arrange();
         self.update_rows();
         self.loading = [false; 2];
         if fetch {
@@ -259,6 +321,8 @@ impl App {
             let result = match what {
                 What::Playlist(r) => r.map(|list| {
                     self.playlist = list;
+                    self.follow_moved();
+                    self.arrange();
                     self.update_rows();
                 }),
                 What::Guide(r) => r.map(|guide| self.guide = guide),
@@ -286,11 +350,134 @@ impl App {
                 net::State::Finished => {
                     self.downloads.set(&d.key, &d.path, true);
                     self.status = format!("Downloaded: {}", d.title);
+                    self.download_ready(&d);
                 }
                 net::State::Stopped(why) => self.status = format!("Download stopped ({why}). Press Download again to continue: {}", d.title),
                 net::State::Running => {}
             }
+            self.play_when_ready = false;
         }
+        if self.play_when_ready
+            && self.download_wait() == Some(0.0)
+            && let Some(d) = self.download.take()
+        {
+            self.download_ready(&d);
+            self.play_when_ready = false;
+            self.download = Some(d);
+        }
+    }
+
+    fn download_ready(&mut self, d: &net::Download) {
+        if !self.play_when_ready {
+        } else if self.playing.is_none() {
+            self.play(d.key.clone(), d.title.clone(), false, String::new(), Source::File(d.path.clone()), Start::Resume);
+        } else {
+            self.status = format!("Can be watched now, with Watch download: {}", d.title);
+        }
+    }
+
+    /// Seconds until the running download can be watched to its end without stops, if that is known.
+    fn download_wait(&self) -> Option<f64> {
+        let d = self.download.as_ref()?;
+        let watched = self.history.get(&d.key);
+        // While it is being watched, its current position counts.
+        let from = self.position_of(&d.key).or(watched.and_then(Watched::resume)).unwrap_or(0);
+        let p = d.progress();
+        let length = match p.length {
+            media::Length::Ms(ms) => ms,
+            media::Length::AtEnd => return None,
+            media::Length::Unknown => watched.map_or(0, |e| e.length),
+        };
+        media::wait(p.bytes, p.total, p.rate, length, from)
+    }
+
+    pub(crate) fn save_history(&mut self) {
+        if !self.history.save() {
+            self.status = NOT_SAVED.into();
+        }
+    }
+
+    pub(crate) fn save_history_after_delete(&mut self) {
+        if !self.history.save_after_delete() {
+            self.status = NOT_SAVED.into();
+        }
+    }
+
+    pub(crate) fn save_picks(&mut self) {
+        if !self.picks.save() {
+            self.status = NOT_SAVED.into();
+        }
+    }
+
+    /// Keeps history and favourites with titles that the provider has given another number.
+    fn follow_moved(&mut self) {
+        let account = &self.account.id;
+        let history = self.own_history().map(|(_, e)| (e.key.as_str(), e.title.as_str()));
+        let new = data::moved(&self.playlist, account, history);
+        let taken: std::collections::HashSet<String> = self.history.entries.iter().map(|e| e.key.clone()).collect();
+        let mut changed = false;
+        for e in &mut self.history.entries {
+            if let Some(key) = new.get(&e.key).filter(|k| !taken.contains(*k)) {
+                (e.key, changed) = (key.clone(), true);
+            }
+        }
+        if changed {
+            self.save_history();
+        }
+        let Some(picks) = self.picks.0.get_mut(&self.account.id) else { return };
+        let new = data::moved(&self.playlist, &self.account.id, picks.favourites.iter().map(|f| (f.key.as_str(), f.title.as_str())));
+        if !new.is_empty() {
+            for f in &mut picks.favourites {
+                if let Some(key) = new.get(&f.key) {
+                    f.key = key.clone();
+                }
+            }
+            self.save_picks();
+        }
+    }
+
+    fn own_picks(&mut self) -> &mut Picks {
+        self.picks.0.entry(self.account.id.clone()).or_default()
+    }
+
+    /// Brings favourites and categories in line with the playlist. Call it when either has changed.
+    fn arrange(&mut self) {
+        let none = Picks::default();
+        let picks = self.picks.0.get(&self.account.id).unwrap_or(&none);
+        self.groups = picks.arrange(self.playlist.groups.iter().map(|g| g.name.as_str()));
+        self.hidden = self.playlist.groups.iter().map(|g| picks.hidden.contains(&g.name)).collect();
+        self.versions = (None, vec![]);
+        let mut left: HashMap<&str, usize> = picks.favourites.iter().enumerate().map(|(n, f)| (f.key.as_str(), n)).collect();
+        let mut found = vec![];
+        if !left.is_empty() {
+            for (n, i) in self.playlist.items().enumerate() {
+                if let Some(place) = left.remove(data::key(&self.account.id, i.url).as_str()) {
+                    found.push((place, n));
+                }
+            }
+        }
+        found.sort();
+        self.favourites = found.into_iter().map(|(_, n)| n).collect();
+    }
+
+    fn is_favourite(&self, url: &str) -> bool {
+        self.picks.0.get(&self.account.id).is_some_and(|p| !p.favourites.is_empty() && p.has(&data::key(&self.account.id, url)))
+    }
+
+    pub(crate) fn toggle_favourite(&mut self, key: &str, title: &str) {
+        self.own_picks().toggle(key, title);
+        self.save_picks();
+        self.arrange();
+        if self.view == View::Favourites {
+            let row = self.selected;
+            self.update_rows();
+            self.selected = row.and_then(|r| Some(r.min(self.rows.len().checked_sub(1)?)));
+        }
+    }
+
+    /// The playlist item with this key.
+    pub(crate) fn find(&self, key: &str) -> Option<usize> {
+        self.playlist.items().position(|i| data::key(&self.account.id, i.url) == key)
     }
 
     /// History entries of the playlist in use.
@@ -307,11 +494,12 @@ impl App {
             self.own_history().filter(|(_, e)| keep(e)).map(|(n, _)| n).collect()
         };
         self.rows = match &self.view {
-            View::All => data::filter(&self.playlist, None, &self.search),
+            View::All => data::filter(&self.playlist, |g| !self.hidden[g], &self.search),
             View::Group(name) => match self.playlist.groups.iter().position(|g| g.name == *name) {
-                Some(g) => data::filter(&self.playlist, Some(g), &self.search),
+                Some(g) => data::filter(&self.playlist, |n| n == g, &self.search),
                 None => vec![],
             },
+            View::Favourites => self.favourites.iter().copied().filter(|n| data::has_words(&self.playlist.item(*n).title.to_lowercase(), &words)).collect(),
             View::Continue => history(true),
             View::History => history(false),
         };
@@ -361,10 +549,10 @@ impl App {
                 self.settings.save();
                 self.scroll_to = self.selected;
             }
-            Act::Play { row, restart } => match self.item_at(row) {
+            Act::Play { row, start } => match self.item_at(row) {
                 Some(n) => {
                     self.selected = Some(row);
-                    self.play_item(n, restart);
+                    self.play_item(n, start);
                 }
                 None => self.status = "That title is no longer in your playlist.".into(),
             },
@@ -373,7 +561,7 @@ impl App {
                 let i = self.playlist.item(n);
                 let key = data::key(&self.account.id, i.url);
                 if let Some(file) = self.downloads.get(&key).map(|f| f.path.clone()) {
-                    self.play(key, i.title.to_string(), false, String::new(), Source::File(file), false);
+                    self.play(key, i.title.to_string(), false, String::new(), Source::File(file), Start::Resume);
                 }
             }
             Act::Download(row) => {
@@ -381,29 +569,96 @@ impl App {
                     self.start_download(n);
                 }
             }
+            Act::Favourite(n) => {
+                let i = self.playlist.item(n);
+                let (key, title) = (data::key(&self.account.id, i.url), i.title.to_string());
+                self.toggle_favourite(&key, &title);
+            }
+            Act::MoveFavourite { row, to } => {
+                let key = |r: usize| data::key(&self.account.id, self.playlist.item(self.rows[r]).url);
+                if row.max(to) < self.rows.len() {
+                    let (key, beside) = (key(row), key(to));
+                    self.own_picks().move_favourite(&key, &beside);
+                    self.save_picks();
+                    self.arrange();
+                    self.update_rows();
+                    (self.selected, self.scroll_to) = (Some(to), Some(to));
+                }
+            }
+            Act::Categories(change) => {
+                let names: Vec<String> = self.groups.iter().map(|g| self.playlist.groups[*g].name.clone()).collect();
+                let picks = self.own_picks();
+                match change {
+                    Change::Move { from, to } => picks.move_category(&names.iter().map(String::as_str).collect::<Vec<_>>(), from, to),
+                    Change::Hide(places, true) => picks.hidden.extend(places.into_iter().map(|p| names[p].clone())),
+                    Change::Hide(places, false) => picks.hidden.retain(|h| !places.iter().any(|p| names[*p] == *h)),
+                }
+                self.save_picks();
+                self.arrange();
+                if self.view == View::All {
+                    self.update_rows();
+                }
+            }
+            Act::Version(n) => {
+                // A film goes on where the copy that is playing is, or where the selected one was left.
+                let key = |n: usize| data::key(&self.account.id, self.playlist.item(n).url);
+                let copies = data::versions(&self.playlist, n);
+                let now = copies.iter().find_map(|c| self.position_of(&key(*c)));
+                let left = || copies.iter().filter_map(|c| self.history.get(&key(*c))).max_by_key(|e| e.last).and_then(Watched::resume);
+                let start = now.or_else(left).map_or(Start::Resume, Start::At);
+                self.play_item(n, start);
+            }
+            Act::CheckSpeed(n) => {
+                let i = self.playlist.item(n);
+                let (url, ctx) = (i.url.to_string(), self.ctx.clone());
+                let check = SpeedCheck { key: data::key(&self.account.id, i.url), cancel: Default::default(), result: Default::default() };
+                let (cancel, result) = (check.cancel.clone(), check.result.clone());
+                std::thread::spawn(move || {
+                    let speed = net::check_speed(&url, &cancel);
+                    *result.lock().unwrap() = Some(speed);
+                    ctx.request_repaint();
+                });
+                self.speed = Some(check);
+            }
+            Act::DownloadAndPlay(n) => self.download_and_play(n),
             Act::Forget(key) => {
                 self.history.entries.retain(|e| e.key != key);
-                self.history.save();
+                self.save_history_after_delete();
                 self.update_rows();
             }
             Act::ClearHistory => {
                 let own = format!("{}/", self.account.id);
                 self.history.entries.retain(|e| !e.key.starts_with(&own));
-                self.history.save();
+                self.save_history_after_delete();
                 self.update_rows();
             }
         }
     }
 
-    fn play_item(&mut self, n: usize, restart: bool) {
+    fn play_item(&mut self, n: usize, start: Start) {
         let i = self.playlist.item(n);
         let (title, guide, url) = (i.title.to_string(), i.guide_id.to_string(), i.url.to_string());
-        self.play(data::key(&self.account.id, i.url), title, i.is_live(), guide, Source::Link(url), restart);
+        self.play(data::key(&self.account.id, i.url), title, i.is_live(), guide, Source::Link(url), start);
+    }
+
+    pub(crate) fn download_and_play(&mut self, n: usize) {
+        let key = data::key(&self.account.id, self.playlist.item(n).url);
+        if let Some(f) = self.downloads.get(&key).filter(|f| f.done) {
+            let (path, title) = (f.path.clone(), self.playlist.item(n).title.to_string());
+            self.play(key, title, false, String::new(), Source::File(path), Start::Resume);
+            return;
+        }
+        self.start_download(n);
+        self.play_when_ready = self.download.as_ref().is_some_and(|d| d.key == key);
     }
 
     fn start_download(&mut self, n: usize) {
         let i = self.playlist.item(n);
-        if i.is_live() || self.download.is_some() {
+        if i.is_live() {
+            return;
+        }
+        if let Some(d) = &self.download {
+            self.status = format!("Another download is running: {}", d.title);
             return;
         }
         let key = data::key(&self.account.id, i.url);
@@ -436,6 +691,9 @@ impl App {
             }
             if ui.add_enabled(!self.loading[1], Button::new("Refresh TV guide")).clicked() {
                 self.refresh_guide();
+            }
+            if ui.button("Settings…").clicked() {
+                self.settings_open = true;
             }
             if ui.button("Playlists…").clicked() {
                 self.playlists = Some(Default::default());
@@ -472,17 +730,74 @@ impl App {
                 acts.push(Act::Show(view));
             }
         };
+        entry(ui, View::Favourites, "★ Favourites", self.favourites.len());
         entry(ui, View::Continue, "Continue watching", waiting);
         entry(ui, View::History, "Watch history", watched);
-        entry(ui, View::All, "All titles", self.playlist.len());
+        let titles = self.playlist.groups.iter().zip(&self.hidden).filter(|(_, hidden)| !**hidden).map(|(g, _)| g.count).sum();
+        entry(ui, View::All, "All titles", titles);
         ui.separator();
-        ui.add(TextEdit::singleline(&mut self.group_search).hint_text("Find a category").desired_width(f32::INFINITY));
+        ui.horizontal(|ui| {
+            let hidden = self.hidden.iter().filter(|h| **h).count();
+            let tip = format!("Hide, show and reorder categories ({hidden} hidden)");
+            if ui.selectable_label(self.edit_groups, if self.edit_groups { "Done" } else { "Edit" }).on_hover_text(tip).clicked() {
+                self.edit_groups = !self.edit_groups;
+            }
+            ui.add(TextEdit::singleline(&mut self.group_search).hint_text("Find a category").desired_width(f32::INFINITY));
+        });
         let words = data::words(&self.group_search);
-        let shown: Vec<_> = self.playlist.groups.iter().filter(|g| data::has_words(&g.search, &words)).collect();
+        // Each with its place among all categories.
+        let fits = |g: usize| (self.edit_groups || !self.hidden[g]) && data::has_words(&self.playlist.groups[g].search, &words);
+        let shown: Vec<(usize, usize)> = self.groups.iter().copied().enumerate().filter(|(_, g)| fits(*g)).collect();
+        if self.edit_groups {
+            ui.horizontal(|ui| {
+                for (hide, name) in [(true, "Hide all"), (false, "Show all")] {
+                    if ui.button(name).on_hover_text("Everything in the list below. Use the search to pick, for example, one country").clicked() {
+                        acts.push(Act::Categories(Change::Hide(shown.iter().map(|(place, _)| *place).collect(), hide)));
+                    }
+                }
+            });
+        }
         let height = ui.spacing().interact_size.y.max(ui.text_style_height(&egui::TextStyle::Button) + 10.0);
         egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, height, shown.len(), |ui, range| {
-            for g in &shown[range] {
-                entry(ui, View::Group(g.name.clone()), &g.name, g.count);
+            for (place, n) in &shown[range] {
+                let (g, place) = (&self.playlist.groups[*n], *place);
+                if !self.edit_groups {
+                    let view = View::Group(g.name.clone());
+                    let text = RichText::new(format!("{}  ({})", g.name, g.count));
+                    let button = ui.add(Button::selectable(self.view == view, text).truncate().min_size(egui::vec2(ui.available_width(), 0.0)));
+                    if button.clicked() {
+                        acts.push(Act::Show(view));
+                    }
+                    button.context_menu(|ui| {
+                        if ui.button("Move to the top").clicked() {
+                            acts.push(Act::Categories(Change::Move { from: place, to: 0 }));
+                        }
+                        if ui.button("Hide").clicked() {
+                            acts.push(Act::Categories(Change::Hide(vec![place], true)));
+                        }
+                    });
+                    continue;
+                }
+                ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), height), Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    ui.spacing_mut().button_padding.x = 5.0;
+                    let mut go = |ui: &mut Ui, on: bool, name: &str, tip: &str, to: usize| {
+                        if ui.add_enabled(on, Button::new(name)).on_hover_text(tip).clicked() {
+                            acts.push(Act::Categories(Change::Move { from: place, to }));
+                        }
+                    };
+                    // One step means little while the search leaves some out.
+                    go(ui, words.is_empty() && place + 1 < self.groups.len(), "↓", "Move down", place + 1);
+                    go(ui, words.is_empty() && place > 0, "↑", "Move up", place.saturating_sub(1));
+                    go(ui, place > 0, "Top", "Move to the top", 0);
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        let mut on = !self.hidden[*n];
+                        if ui.checkbox(&mut on, "").on_hover_text("Show this category").changed() {
+                            acts.push(Act::Categories(Change::Hide(vec![place], !on)));
+                        }
+                        ui.add(Label::new(&g.name).truncate()).on_hover_text(&g.name);
+                    });
+                });
             }
         });
     }
@@ -527,7 +842,13 @@ impl App {
                         row.col(|ui| cell(ui, &when(e.last, "%Y-%m-%d %H:%M")));
                     } else {
                         let i = self.playlist.item(self.rows[r]);
-                        row.col(|ui| thumb(ui, &mut self.images, i.logo, i.title));
+                        let star = self.is_favourite(i.url);
+                        row.col(|ui| {
+                            if ui.add(Button::new(if star { "★" } else { "☆" }).frame(false)).on_hover_text("Favourite").clicked() {
+                                acts.push(Act::Favourite(self.rows[r]));
+                            }
+                            thumb(ui, &mut self.images, i.logo, i.title);
+                        });
                         row.col(|ui| {
                             if i.is_live() {
                                 cell(ui, self.guide.on_now(i.guide_id, time).map_or("", |p| &p.title));
@@ -539,7 +860,7 @@ impl App {
                     }
                     let response = row.response();
                     if opened(&response) {
-                        acts.push(Act::Play { row: r, restart: false });
+                        acts.push(Act::Play { row: r, start: Start::Resume });
                     } else if response.clicked() {
                         acts.push(Act::Select(r));
                     }
@@ -578,6 +899,11 @@ impl App {
                             ui.painter().rect_filled(rect.expand(3.0), 6.0, ui.visuals().widgets.hovered.weak_bg_fill);
                         }
                         self.images.paint(ui, egui::Rect::from_min_size(rect.min, COVER), logo, title);
+                        if !self.in_history() && self.is_favourite(self.playlist.item(self.rows[r]).url) {
+                            let at = rect.min + egui::vec2(COVER.x - 16.0, 16.0);
+                            ui.painter().circle_filled(at, 13.0, egui::Color32::from_black_alpha(180));
+                            ui.painter().text(at, egui::Align2::CENTER_CENTER, "★", egui::FontId::proportional(18.0), egui::Color32::GOLD);
+                        }
                         let text = egui::Rect::from_min_max(rect.min + egui::vec2(2.0, COVER.y + 2.0), rect.max);
                         let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(text).layout(Layout::top_down(Align::Min)));
                         inner.spacing_mut().item_spacing.y = 0.0;
@@ -585,7 +911,7 @@ impl App {
                         inner.add(Label::new(RichText::new(note).small().weak()).selectable(false).truncate());
                         let response = response.on_hover_text(title);
                         if opened(&response) {
-                            acts.push(Act::Play { row: r, restart: false });
+                            acts.push(Act::Play { row: r, start: Start::Resume });
                         } else if response.clicked() {
                             acts.push(Act::Select(r));
                         }
@@ -597,12 +923,13 @@ impl App {
     }
 
     /// The selected title: its cover, and the TV guide for a channel.
-    fn details(&mut self, ui: &mut Ui) {
+    fn details(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
         let Some(n) = self.selected.and_then(|r| self.item_at(r)) else {
             ui.weak("Select a title to see its cover, or a live channel to see its TV guide.");
             ui.allocate_space(ui.available_size());
             return;
         };
+        self.choices(ui, n, acts);
         let item = self.playlist.item(n);
         let (logo, title) = (item.logo.to_string(), item.title.to_string());
         let (width, height) = (ui.available_width(), ui.available_height() - 4.0);
@@ -613,6 +940,58 @@ impl App {
             self.images.paint(ui, rect, &logo, &title);
             let item = self.playlist.item(n);
             ui.vertical(|ui| self.programmes(ui, item));
+        });
+    }
+
+    /// Other copies of the title, and whether the connection is fast enough for it.
+    fn choices(&mut self, ui: &mut Ui, n: usize, acts: &mut Vec<Act>) {
+        if self.versions.0 != Some(n) {
+            self.versions = (Some(n), data::versions(&self.playlist, n));
+        }
+        let item = self.playlist.item(n);
+        let key = data::key(&self.account.id, item.url);
+        if self.versions.1.len() > 1 {
+            ui.horizontal_wrapped(|ui| {
+                ui.weak("Versions");
+                for v in self.versions.1.iter().take(12) {
+                    let i = self.playlist.item(*v);
+                    let quality = data::quality(i.title);
+                    let name = if quality.is_empty() { "Standard" } else { &quality };
+                    let on = self.position_of(&data::key(&self.account.id, i.url)).is_some();
+                    let tip = format!("{}\n{}", i.title, self.playlist.groups[i.group].name);
+                    if ui.selectable_label(on, name).on_hover_text(tip).clicked() && !on {
+                        acts.push(Act::Version(*v));
+                    }
+                }
+            });
+        }
+        if item.is_live() {
+            return;
+        }
+        let check = self.speed.as_ref().filter(|c| c.key == key);
+        let running = self.speed.as_ref().is_some_and(|c| c.result.lock().unwrap().is_none());
+        ui.horizontal_wrapped(|ui| {
+            let free = !running && self.playing.is_none() && self.download.is_none();
+            let button = ui.add_enabled(free, Button::new("Check speed")).on_hover_text("Takes 8 seconds");
+            if button.on_disabled_hover_text("Stop the video and the download first: they would share the speed").clicked() {
+                acts.push(Act::CheckSpeed(n));
+            }
+            match check.map(|c| c.result.lock().unwrap().clone()) {
+                None => {}
+                Some(None) => drop(ui.weak("Checking…")),
+                Some(Some(Err(e))) => drop(ui.weak(format!("Could not check: {e}."))),
+                Some(Some(Ok(s))) => {
+                    let watched = self.history.get(&key).map_or(0, |e| e.length);
+                    let length = if let media::Length::Ms(ms) = s.length { ms } else { watched };
+                    ui.label(media::verdict(s.rate, s.size, length));
+                    if s.length == media::Length::AtEnd {
+                        ui.label("A download of this file only plays once it is complete.");
+                    }
+                    if s.rate < media::needed(s.size, length) * 1.3 && ui.add_enabled(free, Button::new("Download and play when ready")).clicked() {
+                        acts.push(Act::DownloadAndPlay(n));
+                    }
+                }
+            }
         });
     }
 
@@ -644,14 +1023,24 @@ impl App {
     fn bottom_bar(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
         if let Some(d) = &self.download {
             let p = d.progress();
+            let ready = match self.download_wait() {
+                _ if self.position_of(&d.key).is_some() => String::new(),
+                Some(0.0) => ", can be watched now".into(),
+                Some(s) => format!(", can be watched in {}", media::minutes(s)),
+                None if p.length == media::Length::AtEnd => ", can be watched when complete".into(),
+                None => String::new(),
+            };
             ui.horizontal(|ui| {
                 if ui.button("Stop download").clicked() {
                     d.stop();
                 }
+                if self.playing.is_none() {
+                    ui.checkbox(&mut self.play_when_ready, "Play when ready");
+                }
                 let done = if p.total > 0 { p.bytes as f32 / p.total as f32 } else { 0.0 };
                 let mb = |b: u64| b / 1_000_000;
                 let left = if p.rate > 0.0 && p.total > p.bytes { format!(", {} left", data::clock(((p.total - p.bytes) as f64 / p.rate * 1000.0) as i64)) } else { String::new() };
-                let text = format!("{} of {} MB, {:.1} MB/s{left} – {}", mb(p.bytes), mb(p.total), p.rate / 1e6, d.title);
+                let text = format!("{} of {} MB, {}{left}{ready} – {}", mb(p.bytes), mb(p.total), media::speed(p.rate), d.title);
                 ui.add(egui::ProgressBar::new(done).text(text));
             });
         }
@@ -663,10 +1052,21 @@ impl App {
             let resume = self.history.get(&key).and_then(Watched::resume);
             let play = resume.map_or("▶ Play".to_string(), |ms| format!("▶ Resume at {}", data::clock(ms)));
             if ui.add_enabled(item.is_some(), Button::new(play)).clicked() {
-                acts.push(Act::Play { row: row.unwrap(), restart: false });
+                acts.push(Act::Play { row: row.unwrap(), start: Start::Resume });
             }
             if resume.is_some() && ui.button("Start over").clicked() {
-                acts.push(Act::Play { row: row.unwrap(), restart: true });
+                acts.push(Act::Play { row: row.unwrap(), start: Start::Beginning });
+            }
+            let star = item.is_some_and(|i| self.is_favourite(i.url));
+            if ui.add_enabled(item.is_some(), Button::new(if star { "★ Favourite" } else { "☆ Favourite" })).on_hover_text("S").clicked() {
+                acts.extend(row.and_then(|r| self.item_at(r)).map(Act::Favourite));
+            }
+            if let (true, true, Some(row)) = (self.view == View::Favourites, self.search.trim().is_empty(), row) {
+                for (on, name, to) in [(row > 0, "↑", row.wrapping_sub(1)), (row + 1 < self.rows.len(), "↓", row + 1)] {
+                    if ui.add_enabled(on, Button::new(name)).on_hover_text("Move in the favourites").clicked() {
+                        acts.push(Act::MoveFavourite { row, to });
+                    }
+                }
             }
             if ui.add_enabled(film && self.download.is_none(), Button::new("Download")).clicked() {
                 acts.push(Act::Download(row.unwrap()));
@@ -689,9 +1089,109 @@ impl App {
         });
     }
 
+    fn settings_window(&mut self, ctx: &egui::Context) {
+        if !self.settings_open {
+            return;
+        }
+        egui::Modal::new(egui::Id::unique("settings")).show(ctx, |ui| {
+            ui.set_width(560.0);
+            ui.heading("Settings");
+            ui.add_space(6.0);
+            ui.label("How much video is fetched ahead, in seconds");
+            let settings = &mut self.settings;
+            for (name, value, choices) in [("Live channels", &mut settings.live_buffer, [2, 5, 10, 20, 30]), ("Films and episodes", &mut settings.film_buffer, [5, 10, 20, 30, 60])] {
+                ui.horizontal(|ui| {
+                    ui.add_sized([150.0, 20.0], Label::new(name));
+                    for s in choices {
+                        ui.selectable_value(value, s, format!("{s} s"));
+                    }
+                });
+            }
+            ui.add_space(4.0);
+            ui.weak("Less starts sooner and changes channels faster. More rides out short slow moments, but not a provider that is always too slow. It applies from the next title you play.");
+            ui.add_space(8.0);
+            ui.separator();
+            ui.label(format!("Updates (this is version {})", update::VERSION));
+            ui.checkbox(&mut self.settings.update_check, "Look for a new version when the app opens");
+            ui.add_enabled(self.settings.update_check, egui::Checkbox::new(&mut self.settings.update_auto, "Update automatically, after I close the app"));
+            ui.horizontal(|ui| {
+                if ui.button("Look now").clicked() {
+                    self.updates.dismissed = false;
+                    self.look_for_update(true);
+                }
+                match self.updates.stage() {
+                    update::Stage::None => {}
+                    update::Stage::UpToDate => drop(ui.weak("You have the latest version.")),
+                    update::Stage::Available(r) => drop(ui.label(format!("Version {} is available.", r.version))),
+                    update::Stage::Downloading(r) => drop(ui.label(format!("Downloading version {}…", r.version))),
+                    update::Stage::Ready(r) => drop(ui.label(format!("Version {} is installed when you close the app.", r.version))),
+                    update::Stage::Failed(e) => drop(ui.weak(e)),
+                }
+            });
+            ui.weak("Updates come from the app's page on GitHub. Nothing about you or your playlists is sent.");
+            ui.add_space(8.0);
+            if ui.button("Close").clicked() {
+                self.settings_open = false;
+                self.settings.save();
+            }
+        });
+    }
+
+    /// A small message in the corner away from the video. It never takes the keyboard.
+    fn update_toast(&mut self, ctx: &egui::Context) {
+        use update::Stage;
+        let stage = self.updates.stage();
+        if let (Stage::Ready(_), true, true) = (&stage, self.updates.now, self.playing.is_none()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        if self.updates.dismissed {
+            return;
+        }
+        let text = match &stage {
+            Stage::Available(r) => format!("IPanaTV {} is available", r.version),
+            Stage::Downloading(r) => format!("Downloading IPanaTV {}…", r.version),
+            Stage::Ready(r) => format!("IPanaTV {} is installed when you close the app", r.version),
+            Stage::Failed(e) => e.clone(),
+            Stage::None | Stage::UpToDate => return,
+        };
+        egui::Area::new(egui::Id::unique("update")).anchor(egui::Align2::LEFT_BOTTOM, [12.0, -56.0]).order(egui::Order::Foreground).show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_max_width(330.0);
+                ui.label(text);
+                let mut fetch = None;
+                ui.horizontal(|ui| {
+                    match &stage {
+                        Stage::Available(r) if update::can_install() => {
+                            for (name, now) in [("Update now", true), ("When I close the app", false)] {
+                                if ui.button(name).clicked() {
+                                    fetch = Some((r.clone(), now));
+                                }
+                            }
+                        }
+                        Stage::Available(_) => drop(ui.weak(format!("Get it from {}", update::PAGE))),
+                        Stage::Ready(_) if ui.button("Restart now").clicked() => {
+                            if self.playing.is_some() {
+                                self.close_player();
+                            }
+                            self.updates.now = true;
+                        }
+                        _ => {}
+                    }
+                    self.updates.dismissed = ui.button(if matches!(stage, Stage::Available(_)) { "Later" } else { "OK" }).clicked();
+                });
+                if let Some((release, now)) = fetch {
+                    self.updates.now = now;
+                    let ctx = ctx.clone();
+                    self.updates.fetch(release, move || ctx.request_repaint());
+                }
+            });
+        });
+    }
+
     fn browse(&mut self, ui: &mut Ui, status: Option<&vlc::Status>) {
         let mut acts = vec![];
-        let modal = self.playlists.is_some() || self.confirm_clear;
+        let modal = self.playlists.is_some() || self.confirm_clear || self.settings_open;
         // Esc has already left the text field when it gets here, and must not also stop the player.
         let wants = ui.ctx().egui_wants_keyboard_input();
         let typing = std::mem::replace(&mut self.typing, wants) || wants;
@@ -718,7 +1218,10 @@ impl App {
                 (self.selected, self.scroll_to) = (to, to);
             }
             if let (true, Some(row)) = (press(Key::Enter), at) {
-                acts.push(Act::Play { row, restart: false });
+                acts.push(Act::Play { row, start: Start::Resume });
+            }
+            if press(Key::S) {
+                acts.extend(at.and_then(|r| self.item_at(r)).map(Act::Favourite));
             }
         }
         ui.add_enabled_ui(!modal, |ui| {
@@ -732,10 +1235,10 @@ impl App {
                 if let Some(s) = status.filter(|_| self.playing.is_some()) {
                     self.player_side(ui, s, modal);
                 }
-                self.details(ui);
+                self.details(ui, &mut acts);
             });
             egui::CentralPanel::default().show(ui, |ui| {
-                let hint = if self.view == View::All || self.in_history() { "Search titles" } else { "Search in this category" };
+                let hint = if !matches!(self.view, View::Group(_)) { "Search titles" } else { "Search in this category" };
                 ui.horizontal(|ui| {
                     for (on, name) in [(false, "List"), (true, "Covers")] {
                         if ui.selectable_label(self.settings.covers == on, name).clicked() {
@@ -761,6 +1264,10 @@ impl App {
         });
         acts.into_iter().for_each(|a| self.act(a));
         self.playlists_window(ui.ctx().clone());
+        self.settings_window(ui.ctx());
+        if !modal {
+            self.update_toast(ui.ctx());
+        }
         if self.confirm_clear {
             egui::Modal::new(egui::Id::unique("clear")).show(ui.ctx(), |ui| {
                 ui.label("Clear the watch history of this playlist? You also lose the places where you stopped.");
@@ -793,7 +1300,8 @@ fn thumb(ui: &mut Ui, images: &mut images::Images, logo: &str, title: &str) {
 fn watched_text(e: &Watched) -> String {
     match e {
         e if e.live => "Live".into(),
-        e if e.finished() => "Watched".into(),
+        e if e.finished() || (e.done && e.resume().is_none()) => "Watched".into(),
+        e if e.done => format!("Watched, now at {}", data::clock(e.position)),
         e if e.length > 0 => format!("{} of {}", data::clock(e.position), data::clock(e.length)),
         e => data::clock(e.position),
     }
@@ -825,13 +1333,46 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.remember(true);
         self.settings.save();
+        self.updates.install(self.updates.now);
         // Everything is saved. Leave at once rather than wait for a slow stream to close.
         use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
         unsafe { TerminateProcess(GetCurrentProcess(), 0) };
     }
 }
 
+/// False if the app is already open with the same data. Its window is brought to the front.
+fn only_one() -> bool {
+    use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow};
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let name = wide(&format!("IPanaTV {:016x}", data::hash(&store::folder().to_string_lossy().to_lowercase())));
+    unsafe {
+        // Kept until the app ends.
+        CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        if GetLastError() != ERROR_ALREADY_EXISTS {
+            return true;
+        }
+        let window = FindWindowW(std::ptr::null(), wide("IPanaTV").as_ptr());
+        if !window.is_null() {
+            if IsIconic(window) != 0 {
+                ShowWindow(window, SW_RESTORE);
+            }
+            SetForegroundWindow(window);
+        }
+        false
+    }
+}
+
 fn main() -> eframe::Result {
+    if update::installer() {
+        return Ok(());
+    }
+    // Two windows would overwrite each other's watch history. Show the one that is open instead.
+    if !only_one() {
+        return Ok(());
+    }
+    std::thread::spawn(update::tidy);
     let icon = egui::IconData { rgba: include_bytes!("../icon.rgba").to_vec(), width: 64, height: 64 };
     let viewport = egui::ViewportBuilder::default().with_title("IPanaTV").with_inner_size([1360.0, 800.0]).with_min_inner_size([900.0, 560.0]).with_icon(icon);
     let options = eframe::NativeOptions { viewport, ..Default::default() };

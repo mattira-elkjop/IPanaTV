@@ -162,9 +162,10 @@ pub fn has_words(text: &str, words: &[String]) -> bool {
     words.iter().all(|w| text.contains(w.as_str()))
 }
 
-pub fn filter(list: &Playlist, group: Option<usize>, search: &str) -> Vec<usize> {
+/// The titles in the groups that `group` accepts, and that contain all words of the search.
+pub fn filter(list: &Playlist, group: impl Fn(usize) -> bool, search: &str) -> Vec<usize> {
     let words = words(search);
-    let hit = |i: &Item| group.is_none_or(|g| g == i.group) && (words.is_empty() || has_words(&i.title.to_lowercase(), &words));
+    let hit = |i: &Item| group(i.group) && (words.is_empty() || has_words(&i.title.to_lowercase(), &words));
     list.items().enumerate().filter(|(_, i)| hit(i)).map(|(n, _)| n).collect()
 }
 
@@ -327,4 +328,72 @@ pub fn hash(text: &str) -> u64 {
 pub fn clock(ms: i64) -> String {
     let s = ms.max(0) / 1000;
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
+}
+
+/// New keys for titles that are gone from the playlist but are there again under the same name.
+/// Providers renumber their films, and links that hold a login change with it.
+pub fn moved<'a>(list: &Playlist, account: &str, known: impl Iterator<Item = (&'a str, &'a str)>) -> HashMap<String, String> {
+    let mut gone: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (key, title) in known {
+        gone.entry(title).or_default().push(key);
+    }
+    if gone.is_empty() || list.len() == 0 {
+        return HashMap::new();
+    }
+    // Only titles with a known name need their key worked out.
+    let mut there: HashMap<&str, Vec<String>> = HashMap::new();
+    let wanted: std::collections::HashSet<&str> = gone.values().flatten().copied().collect();
+    let mut found = std::collections::HashSet::new();
+    for i in list.items() {
+        let key = key(account, i.url);
+        if wanted.contains(key.as_str()) {
+            found.insert(key);
+        } else if gone.contains_key(i.title) {
+            there.entry(i.title).or_default().push(key);
+        }
+    }
+    let mut out = HashMap::new();
+    for (title, keys) in gone {
+        let new = there.remove(title).unwrap_or_default();
+        out.extend(keys.into_iter().filter(|k| !found.contains(*k)).map(str::to_string).zip(new));
+    }
+    out
+}
+
+/// Words that say how a copy is encoded, not what it is. Some providers write them in small capitals.
+const QUALITY: [&str; 34] = [
+    "4k", "8k", "uhd", "fhd", "qhd", "hd", "sd", "lq", "hq", "hevc", "h264", "h265", "x264", "x265", "avc", "av1", "hdr", "hdr10",
+    "2160p", "1440p", "1080p", "1080i", "720p", "576p", "480p", "50fps", "60fps", "ᴴᴰ", "ᶠᴴᴰ", "ᵁᴴᴰ", "ˢᴰ", "⁴ᴷ", "ᴴᴱⱽᶜ", "ᴿᴬᵂ",
+];
+
+/// The words of a title, each with whether it only tells the quality. "+" counts: "TV4+" is not "TV4".
+fn title_words(title: &str) -> impl Iterator<Item = (&str, bool)> {
+    title.split(|c: char| !c.is_alphanumeric() && c != '+').filter(|w| !w.is_empty()).map(|w| (w, QUALITY.iter().any(|q| q.eq_ignore_ascii_case(w))))
+}
+
+fn same_title(a: &str, b: &str) -> bool {
+    let name = |t| title_words(t).filter(|(_, quality)| !quality).map(|(w, _)| w);
+    let same = |(a, b): (&str, &str)| a.chars().flat_map(char::to_lowercase).eq(b.chars().flat_map(char::to_lowercase));
+    let (mut a, mut b) = (name(a), name(b));
+    let mut any = false;
+    loop {
+        match (a.next(), b.next()) {
+            (None, None) => return any,
+            (Some(x), Some(y)) if same((x, y)) => any = true,
+            _ => return false,
+        }
+    }
+}
+
+/// "4K HEVC" for "Film 4K (HEVC)". Empty if the title doesn't say.
+pub fn quality(title: &str) -> String {
+    title_words(title).filter(|(_, quality)| *quality).map(|(w, _)| w.to_uppercase()).collect::<Vec<_>>().join(" ")
+}
+
+/// All copies of a title in the playlist, itself included.
+pub fn versions(list: &Playlist, n: usize) -> Vec<usize> {
+    let i = list.item(n);
+    let mut seen = std::collections::HashSet::new();
+    let same = |o: &Item| o.is_live() == i.is_live() && same_title(o.title, i.title);
+    list.items().enumerate().filter(|(_, o)| same(o)).filter(|(_, o)| seen.insert(o.url)).map(|(n, _)| n).collect()
 }

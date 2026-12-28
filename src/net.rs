@@ -1,6 +1,6 @@
 //! Fetching the playlist and guide, and resumable downloads.
 use crate::accounts::{Account, Kind};
-use crate::{data, secret, store};
+use crate::{data, media, secret, store};
 use serde_json::Value;
 use std::collections::HashMap;
 use flate2::{Compression, read::ZlibDecoder, write::{GzEncoder, ZlibEncoder}};
@@ -65,7 +65,7 @@ fn reason(e: &ureq::Error) -> String {
     .to_string()
 }
 
-fn source(link: &str) -> Result<Box<dyn Read>, String> {
+pub fn source(link: &str) -> Result<Box<dyn Read>, String> {
     if !data::is_web_link(link) {
         return Ok(Box::new(File::open(link).map_err(|e| e.to_string())?));
     }
@@ -93,7 +93,7 @@ pub fn fetch_playlist(account: &Account) -> Result<data::Playlist, String> {
     Ok(list)
 }
 
-fn fetch_bytes(link: &str) -> Result<Vec<u8>, String> {
+pub fn fetch_bytes(link: &str) -> Result<Vec<u8>, String> {
     let mut bytes = vec![];
     source(link)?.read_to_end(&mut bytes).map_err(|_| LOST)?;
     Ok(bytes)
@@ -214,8 +214,10 @@ pub enum State {
 pub struct Progress {
     pub bytes: u64,
     pub total: u64,
-    /// Bytes per second.
+    /// Bytes per second, averaged over the last seconds.
     pub rate: f64,
+    /// Playing time of the film, once it is known.
+    pub length: media::Length,
     pub state: State,
 }
 
@@ -227,6 +229,46 @@ pub struct Download {
     cancel: Arc<AtomicBool>,
 }
 
+#[derive(Clone)]
+pub struct Speed {
+    /// Bytes per second.
+    pub rate: f64,
+    pub size: u64,
+    pub length: media::Length,
+}
+
+/// Fetches a film for a few seconds to see how fast it comes. Nothing is stored.
+pub fn check_speed(url: &str, cancel: &AtomicBool) -> Result<Speed, String> {
+    const LONGEST: Duration = Duration::from_secs(8);
+    let limit = Some(LONGEST + Duration::from_secs(12));
+    let response = AGENT.get(encode(url)).config().timeout_global(limit).build().call().map_err(|e| reason(&e))?;
+    if !response.status().is_success() {
+        return Err(format!("the server refused it ({})", response.status().as_u16()));
+    }
+    let size = header(&response, "content-length").parse().unwrap_or(0);
+    let mut body = response.into_body().into_reader();
+    let (mut start, mut buf) = (vec![], vec![0u8; 128 * 1024]);
+    let (began, mut bytes) = (Instant::now(), 0u64);
+    // Many servers send the first part fast and then slow down, so only the later part counts.
+    let mut settled = None;
+    while began.elapsed() < LONGEST && !cancel.load(Ordering::Relaxed) {
+        let n = body.read(&mut buf).map_err(|_| LOST)?;
+        if n == 0 {
+            break;
+        }
+        bytes += n as u64;
+        if start.len() < media::START {
+            start.extend_from_slice(&buf[..n]);
+        }
+        if settled.is_none() && began.elapsed() > LONGEST / 2 {
+            settled = Some((Instant::now(), bytes));
+        }
+    }
+    let (from, before) = settled.unwrap_or((began, 0));
+    let rate = (bytes - before) as f64 / from.elapsed().as_secs_f64().max(0.001);
+    Ok(Speed { rate, size, length: media::length(&start) })
+}
+
 enum Problem {
     Retry(String),
     GiveUp(String),
@@ -235,7 +277,7 @@ enum Problem {
 impl Download {
     /// Continues the file at `path` if it exists, so only pass a path that belongs to this title.
     pub fn start(url: String, key: String, title: String, path: PathBuf, wake: impl Fn() + Send + 'static) -> Self {
-        let progress = Arc::new(Mutex::new(Progress { bytes: 0, total: 0, rate: 0.0, state: State::Running }));
+        let progress = Arc::new(Mutex::new(Progress { bytes: 0, total: 0, rate: 0.0, length: Default::default(), state: State::Running }));
         let cancel = Arc::new(AtomicBool::new(false));
         let (p, c, file) = (progress.clone(), cancel.clone(), path.clone());
         std::thread::spawn(move || {
@@ -314,7 +356,8 @@ fn attempt(url: &str, path: &Path, progress: &Mutex<Progress>, cancel: &AtomicBo
             let mut p = progress.lock().unwrap();
             (p.bytes, p.total) = (bytes, total);
             if t >= 1.0 {
-                p.rate = (bytes - mark_bytes) as f64 / t;
+                let new = (bytes - mark_bytes) as f64 / t;
+                p.rate = if p.rate > 0.0 { p.rate * 0.8 + new * 0.2 } else { new };
                 (mark, mark_bytes) = (Instant::now(), bytes);
             }
             drop(p);
@@ -322,7 +365,21 @@ fn attempt(url: &str, path: &Path, progress: &Mutex<Progress>, cancel: &AtomicBo
         }
     };
     report(bytes, true);
+    let mut look_at = 0;
     loop {
+        // The start of the file tells the length of the film. More of it may be needed than there is yet.
+        if bytes >= look_at && look_at <= media::START as u64 {
+            look_at = (bytes + 1).max(look_at * 2).max(1 << 18);
+            let length = File::open(path).map_or(media::Length::Unknown, |f| {
+                let mut start = vec![];
+                let _ = f.take(media::START as u64).read_to_end(&mut start);
+                media::length(&start)
+            });
+            if length != media::Length::Unknown {
+                progress.lock().unwrap().length = length;
+                look_at = u64::MAX;
+            }
+        }
         if cancel.load(Ordering::Relaxed) {
             report(bytes, true);
             return Ok(false);

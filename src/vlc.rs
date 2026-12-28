@@ -15,6 +15,16 @@ struct Track {
     next: *mut Track,
 }
 
+/// libvlc_media_stats_t. The byte counters wrap around in large films.
+#[repr(C)]
+#[derive(Default)]
+struct Stats {
+    read: u32,
+    _read_rate: f32,
+    demuxed: u32,
+    _rest: [u32; 12],
+}
+
 macro_rules! api {
     ($($name:ident($($arg:ty),*) $(-> $ret:ty)?;)*) => {
         #[allow(non_snake_case)]
@@ -34,8 +44,10 @@ api! {
     media_new_path(Ptr, *const c_char) -> Ptr;
     media_add_option(Ptr, *const c_char);
     media_release(Ptr);
+    media_get_stats(Ptr, *mut Stats) -> c_int;
     media_player_new(Ptr) -> Ptr;
     media_player_set_media(Ptr, Ptr);
+    media_player_get_media(Ptr) -> Ptr;
     media_player_set_hwnd(Ptr, Ptr);
     media_player_play(Ptr) -> c_int;
     media_player_set_pause(Ptr, c_int);
@@ -64,8 +76,8 @@ pub enum Source {
 }
 
 pub enum Command {
-    /// `start` in milliseconds. `id` comes back in `Status`, to tell old and new streams apart.
-    Play { id: u64, source: Source, start: i64 },
+    /// `start` in milliseconds, `buffer` in seconds. `id` comes back in `Status`, to tell old and new streams apart.
+    Play { id: u64, source: Source, start: i64, buffer: u32 },
     Pause(bool),
     Seek(i64),
     Volume(i32),
@@ -98,8 +110,45 @@ pub struct Status {
     pub audio_now: i32,
     pub subtitles: Vec<(i32, String)>,
     pub subtitle_now: i32,
+    /// Bytes per second that arrive now, and that the stream has used on average. Zero if not known.
+    pub arriving: f64,
+    pub needed: f64,
     /// Set when the engine itself could not start.
     pub error: Option<String>,
+}
+
+/// Works out speeds from the engine's counters.
+#[derive(Default)]
+pub struct Meter {
+    last: Option<(Instant, u32, u32, i64)>,
+    pub arriving: f64,
+    used: f64,
+    played: i64,
+}
+
+impl Meter {
+    /// `time` is the position in milliseconds while playing, otherwise 0.
+    pub fn add(&mut self, now: Instant, read: u32, demuxed: u32, time: i64) {
+        let Some((at, r, d, t)) = self.last else {
+            self.last = Some((now, read, demuxed, time));
+            return;
+        };
+        let seconds = (now - at).as_secs_f64();
+        if seconds < 2.0 {
+            return;
+        }
+        self.arriving = read.wrapping_sub(r) as f64 / seconds;
+        // After a jump the position says nothing about how much was played.
+        if t > 0 && (0..=(seconds * 1500.0) as i64).contains(&(time - t)) {
+            self.used += demuxed.wrapping_sub(d) as f64;
+            self.played += time - t;
+        }
+        self.last = Some((now, read, demuxed, time));
+    }
+    /// Known after 20 seconds of playing.
+    pub fn needed(&self) -> f64 {
+        if self.played >= 20_000 { self.used * 1000.0 / self.played as f64 } else { 0.0 }
+    }
 }
 
 pub struct Player {
@@ -157,7 +206,7 @@ pub fn file_link(path: &Path) -> String {
 
 fn work(window: isize, inbox: mpsc::Receiver<Command>, shared: &Mutex<Status>, wake: &dyn Fn()) -> Result<(), String> {
     let api = load()?;
-    let args: Vec<CString> = ["--quiet", "--no-video-title-show", "--no-osd", "--no-stats", "--network-caching=10000"].map(text).into();
+    let args: Vec<CString> = ["--quiet", "--no-video-title-show", "--no-osd"].map(text).into();
     let args: Vec<_> = args.iter().map(|a| a.as_ptr()).collect();
     unsafe {
         let vlc = (api.new)(args.len() as c_int, args.as_ptr());
@@ -175,6 +224,7 @@ fn work(window: isize, inbox: mpsc::Receiver<Command>, shared: &Mutex<Status>, w
         let mut volume = 100;
         let mut was_playing = false;
         let mut tracks_at = Instant::now();
+        let mut meter = Meter::default();
         loop {
             let first = match inbox.recv_timeout(Duration::from_millis(if active { 200 } else { 60_000 })) {
                 Ok(c) => Some(c),
@@ -183,22 +233,31 @@ fn work(window: isize, inbox: mpsc::Receiver<Command>, shared: &Mutex<Status>, w
             };
             for command in first.into_iter().chain(inbox.try_iter()) {
                 match command {
-                    Command::Play { id: new, source, start } => {
+                    Command::Play { id: new, source, start, buffer } => {
                         id = new;
                         let media = match &source {
                             Source::Link(l) => (api.media_new_location)(vlc, text(l).as_ptr()),
-                            Source::File(f) => (api.media_new_path)(vlc, text(&f.to_string_lossy()).as_ptr()),
+                            Source::File(f) => (api.media_new_path)(vlc, text(&f.to_string_lossy().replace('/', "\\")).as_ptr()),
                         };
+                        if media.is_null() {
+                            // An address that the engine can't make sense of.
+                            (api.media_player_stop)(player);
+                            active = false;
+                            *shared.lock().unwrap() = Status { id, state: State::Failed, ..Default::default() };
+                            wake();
+                            continue;
+                        }
                         *shared.lock().unwrap() = Status { id, state: State::Opening, ..Default::default() };
                         wake();
                         if start > 0 {
                             (api.media_add_option)(media, text(&format!(":start-time={}", start / 1000)).as_ptr());
                         }
+                        (api.media_add_option)(media, text(&format!(":network-caching={}", buffer.clamp(1, 60) * 1000)).as_ptr());
                         (api.media_player_stop)(player);
                         (api.media_player_set_media)(player, media);
                         (api.media_release)(media);
                         (api.media_player_play)(player);
-                        (active, was_playing) = (true, false);
+                        (active, was_playing, meter) = (true, false, Meter::default());
                     }
                     Command::Pause(on) => (api.media_player_set_pause)(player, on as c_int),
                     Command::Seek(ms) => (api.media_player_set_time)(player, ms),
@@ -253,7 +312,16 @@ fn work(window: isize, inbox: mpsc::Receiver<Command>, shared: &Mutex<Status>, w
                 (api.audio_set_volume)(player, volume);
                 (list((api.audio_get_track_description)(player)), (api.audio_get_track)(player), list((api.video_get_spu_description)(player)), (api.video_get_spu)(player))
             });
+            let media = (api.media_player_get_media)(player);
+            if !media.is_null() {
+                let mut stats = Stats::default();
+                if (api.media_get_stats)(media, &mut stats) != 0 {
+                    meter.add(Instant::now(), stats.read, stats.demuxed, if state == State::Playing { time } else { 0 });
+                }
+                (api.media_release)(media);
+            }
             let mut s = shared.lock().unwrap();
+            (s.arriving, s.needed) = (meter.arriving, meter.needed());
             (s.state, s.length) = (state, length.max(s.length));
             if time > 0 {
                 s.time = time;

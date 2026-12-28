@@ -7,8 +7,15 @@ A light Windows IPTV player in Rust: egui for the window, libVLC (loaded from `v
 - Everything saved locally is encrypted (`secret.rs`). Never print or commit a playlist, link or login. Tests use made-up data.
 - Keep the app as light as possible: few dependencies, small files, little memory. Playlists can have 300,000 titles.
 - Films and episodes resume where they stopped. Live channels always start at the live moment, also after a pause.
+- The watch history and resume points must never be lost: not by a crash, a power cut, a damaged file, an update or the provider's changes. Keep the tests that damage and interrupt it, and add one for every new way it could fail.
+- The repository is public. Never commit the owner's name, email, PC paths, playlists or provider. Commit as `mattira-elkjop` with GitHub's noreply address.
+- Update checks and downloads must never delay opening the app or a stream. Updates are installed only after the app has closed.
 - The video plays beside the lists, and can go full screen.
 - Everything needed for playback is bundled, so nothing has to be installed on another PC.
+
+## Versions
+- Ideas are kept in `BACKLOG.md`. Move them to `CHANGELOG.md` when they are built.
+- For a new version: raise it in `Cargo.toml` and `icon.rc`, make `icon.o` again, run `cargo update -w`, and describe it in `CHANGELOG.md`. A push to `main` with a version that has no release yet makes one (`.github/workflows/build.yml`). The app updates itself from the latest release and needs the asset `IPanaTV-<version>.zip`.
 
 ## Commands
 - Windows: `cargo test`, `cargo build --profile quick` (fast, for trying changes), `tools\package.ps1` (release folder and zip in `dist\`).
@@ -18,6 +25,7 @@ A light Windows IPTV player in Rust: egui for the window, libVLC (loaded from `v
 ## Code
 - `main.rs` window, lists, details, downloads · `player_page.rs` video, controls, resume · `vlc.rs` libVLC on its own thread
 - `playlists.rs` playlist dialog · `accounts.rs` M3U and Xtream logins · `net.rs` fetching and downloads · `data.rs` playlist and guide parsing
-- `images.rs` covers and logos · `store.rs` settings, history, downloads · `secret.rs` encryption · `tests.rs`
+- `images.rs` covers and logos · `store.rs` settings, history, downloads · `secret.rs` encryption · `media.rs` film length and speed sums · `update.rs` new versions · `tests.rs`
 - VLC draws in its own child window that covers anything egui paints there, so pop-ups must not overlap the video.
+- Saved files have earlier copies (`COPIES` in `store.rs`). After the user deletes something, use the `save_after_delete` functions so that it does not live on in those.
 - `icon.o` holds the exe's icon and version; `icon.rc` says how to make it again.

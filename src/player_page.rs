@@ -1,7 +1,7 @@
 //! The player beside the lists or in full screen: video, controls, and remembering the position.
 use crate::store::Watched;
 use crate::vlc::{Command, Player, Source, State, Status};
-use crate::{App, data, now};
+use crate::{App, data, media, net, now};
 use eframe::egui::{self, Button, Key, Label, Panel, RichText, Slider, Ui, ViewportCommand};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -11,6 +11,16 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 enum Origin {
     Link(String),
     File(std::path::PathBuf),
+}
+
+/// Where a title starts.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Start {
+    /// Where it was left.
+    Resume,
+    Beginning,
+    /// In milliseconds.
+    At(i64),
 }
 
 const SUBTITLES: [&str; 6] = ["srt", "ass", "ssa", "vtt", "sub", "ttml"];
@@ -53,6 +63,10 @@ pub struct Playing {
     retry_at: Option<Instant>,
     good_since: Option<Instant>,
     message: Option<String>,
+    /// The last new position and when it came, to notice when the stream stops to buffer.
+    moved: (i64, Instant),
+    stalled: bool,
+    stalls: u32,
     paused_live: bool,
     tracks: bool,
     /// The remembered subtitle choice has been applied to this stream.
@@ -64,13 +78,24 @@ pub struct Playing {
 }
 
 impl App {
-    pub(crate) fn play(&mut self, key: String, title: String, live: bool, guide_id: String, source: Source, restart: bool) {
+    pub(crate) fn play(&mut self, key: String, title: String, live: bool, guide_id: String, source: Source, start: Start) {
         // A third quick click on a title that has just been opened.
-        if !restart && self.playing.as_ref().is_some_and(|p| p.key == key && p.saved.elapsed() < Duration::from_secs(1)) {
+        if start == Start::Resume && self.playing.as_ref().is_some_and(|p| p.key == key && p.saved.elapsed() < Duration::from_secs(1)) {
             return;
         }
         self.remember(true);
-        let resume = if restart || live { None } else { self.history.get(&key).and_then(Watched::resume) };
+        // A speed check would take part of the connection.
+        if let Some(check) = &self.speed {
+            check.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            if check.result.lock().unwrap().is_none() {
+                self.speed = None;
+            }
+        }
+        let resume = match start {
+            Start::At(ms) if !live => Some(ms),
+            Start::Resume if !live => self.history.get(&key).and_then(Watched::resume),
+            _ => None,
+        };
         let origin = match source {
             Source::Link(l) => Origin::Link(l),
             Source::File(f) => Origin::File(f),
@@ -82,6 +107,7 @@ impl App {
             id: 0, key, title, live, guide_id, origin, length, fullscreen,
             position: resume.unwrap_or(0),
             target: None, saved: time, retries: 0, retry_at: None, good_since: None, message: None,
+            moved: (0, time), stalled: false, stalls: 0,
             paused_live: false, tracks: false, subtitle_set: false, subtitle_delay: 0, mouse: time, placed: [0; 4],
         });
         if self.player.is_none() {
@@ -121,8 +147,10 @@ impl App {
             Origin::File(f) => Source::File(f),
         };
         let start = if p.live { 0 } else { p.position };
+        (p.moved, p.stalled) = ((0, Instant::now()), false);
         let id = p.id;
-        self.send(Command::Play { id, source, start });
+        let buffer = if p.live { self.settings.live_buffer } else { self.settings.film_buffer };
+        self.send(Command::Play { id, source, start, buffer });
     }
 
     /// Stores the current position in the history.
@@ -134,18 +162,30 @@ impl App {
         }
         p.saved = Instant::now();
         let (position, length) = if p.live { (0, 0) } else { (p.position, p.length) };
-        let entry = Watched { key: p.key.clone(), title: p.title.clone(), live: p.live, position, length, last: now() };
+        let entry = Watched { key: p.key.clone(), title: p.title.clone(), live: p.live, position, length, last: now(), done: false };
         if self.in_history() && self.history.entries.first().is_none_or(|e| e.key != entry.key) {
             // The list on screen changes its order.
             self.keep_selection(|app| app.history.record(entry));
         } else {
             self.history.record(entry);
         }
-        self.history.save();
+        self.save_history();
     }
 
     pub(crate) fn plays_from(&self, account: &str) -> bool {
         self.playing.as_ref().is_some_and(|p| p.key.split('/').next() == Some(account))
+    }
+
+    /// The current position if this title is playing.
+    pub(crate) fn position_of(&self, key: &str) -> Option<i64> {
+        self.playing.as_ref().filter(|p| p.key == key).map(|p| p.position)
+    }
+
+    /// The progress of the download that is being watched while it runs.
+    fn growing(&self) -> Option<net::Progress> {
+        let (p, d) = (self.playing.as_ref()?, self.download.as_ref()?);
+        let same = matches!(&p.origin, Origin::File(f) if *f == d.path);
+        Some(d.progress()).filter(|g| same && g.state == net::State::Running)
     }
 
     pub(crate) fn fullscreen(&self) -> bool {
@@ -165,11 +205,14 @@ impl App {
     }
 
     fn seek(&mut self, ms: i64) {
+        // Not past what has been downloaded.
+        let there = self.growing().filter(|g| g.total > 0).map_or(1.0, |g| g.bytes as f64 / g.total as f64);
         let Some(p) = &mut self.playing else { return };
         if p.live || p.good_since.is_none() {
             return;
         }
         let ms = ms.clamp(0, (p.length - 2_000).max(0));
+        let ms = if there < 1.0 { ms.min((p.length as f64 * there) as i64 - 30_000).max(0) } else { ms };
         (p.position, p.target) = (ms, Some((ms, Instant::now())));
         self.send(Command::Seek(ms));
     }
@@ -221,7 +264,7 @@ impl App {
         if let Some(row) = row {
             if let Some(r) = next(&self.rows, row, &|_| true) {
                 (self.selected, self.scroll_to) = (Some(r), Some(r));
-                self.play_item(self.rows[r], false);
+                self.play_item(self.rows[r], Start::Resume);
             }
             return;
         }
@@ -229,11 +272,13 @@ impl App {
         let Some(at) = all.iter().position(|n| current(*n)) else { return };
         let group = list.item(at).group;
         if let Some(n) = next(&all, at, &|n| list.item(n).group == group) {
-            self.play_item(n, false);
+            self.play_item(n, Start::Resume);
         }
     }
 
     fn follow(&mut self, s: &Status) {
+        let growing = self.growing().is_some();
+        let wait = if growing { self.download_wait() } else { None };
         let Some(p) = &mut self.playing else { return };
         if s.id != p.id {
             return;
@@ -249,6 +294,12 @@ impl App {
                 }
                 if p.good_since.is_some_and(|t| t.elapsed() > Duration::from_secs(30)) {
                     p.retries = 0;
+                }
+                if s.time != p.moved.0 || s.state == State::Paused || p.target.is_some() || p.good_since.is_none() {
+                    (p.moved, p.stalled) = ((s.time, Instant::now()), false);
+                } else if !p.stalled && p.moved.1.elapsed() > Duration::from_secs(2) && (p.live || p.position < p.length - 10_000) {
+                    p.stalled = true;
+                    p.stalls += 1;
                 }
                 let mut choose = None;
                 if !p.subtitle_set && s.subtitles.len() > 1 {
@@ -276,6 +327,12 @@ impl App {
             State::Ended if !p.live && p.length > 0 && p.position >= p.length / 100 * 95 => {
                 p.position = p.length;
                 p.message = Some("The end. Press Play to watch it again.".into());
+            }
+            State::Ended if growing && p.retry_at.is_none() => {
+                // Caught up with the download.
+                let pause = wait.unwrap_or(60.0).clamp(10.0, 3600.0);
+                p.retry_at = Some(Instant::now() + Duration::from_secs_f64(pause));
+                p.message = Some(format!("Waiting for the download. Continues in about {}.", media::minutes(pause)));
             }
             State::Ended | State::Failed if p.retry_at.is_none() && p.message.is_none() | (p.retries > 0 && p.retries < 6) => {
                 // The connection was lost, or a download was caught up with: reopen where it stopped.
@@ -416,10 +473,20 @@ impl App {
             Some(m) => m.clone(),
             None if p.paused_live => "Paused. Play continues live.".into(),
             None if s.state == State::Paused => "Paused".into(),
-            None if p.good_since.is_none() || p.target.is_some() => "Buffering…".into(),
+            None if p.good_since.is_none() || p.target.is_some() || p.stalled => "Buffering…".into(),
             None => String::new(),
         };
         let on_now = self.guide.on_now(&p.guide_id, now()).filter(|_| live).map(|p| p.title.clone());
+        let slow = (p.stalls >= 2 && matches!(p.origin, Origin::Link(_))).then(|| {
+            let what = if live { "channel" } else { "film" };
+            let facts = if s.needed > 0.0 && s.arriving > 0.0 && s.arriving < s.needed {
+                format!("{} arrives and this {what} needs {}.", media::speed(s.arriving), media::speed(s.needed))
+            } else {
+                format!("This {what} has stopped to buffer {} times.", p.stalls)
+            };
+            format!("{facts} Try a lighter version{}", if live { ", or a larger buffer under Settings…" } else { ", or" })
+        });
+        let (key, p_title) = (p.key.clone(), p.title.clone());
         let (running, tracks, fullscreen) = (s.state == State::Playing && !p.paused_live, p.tracks, p.fullscreen);
         ui.add_space(4.0);
         ui.horizontal(|ui| {
@@ -447,10 +514,20 @@ impl App {
                 ui.monospace(data::clock(length));
             });
         }
-        let mut stop = false;
+        let (mut stop, mut download) = (false, false);
+        if let Some(text) = slow {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(text).color(ui.visuals().warn_fg_color));
+                download = !live && ui.button("Download and play when ready").on_hover_text("Stops now, and goes on from here once enough is there").clicked();
+            });
+        }
         ui.horizontal_wrapped(|ui| {
             if ui.add(Button::new(if running { "⏸ Pause" } else { "▶ Play" }).min_size(egui::vec2(84.0, 0.0))).on_hover_text("Space").clicked() {
                 self.toggle_pause(s);
+            }
+            let star = self.picks.0.get(&self.account.id).is_some_and(|f| f.has(&key));
+            if self.plays_from(&self.account.id) && ui.button(if star { "★" } else { "☆" }).on_hover_text("Favourite").clicked() {
+                self.toggle_favourite(&key, &p_title);
             }
             stop = ui.button("■ Stop").on_hover_text(if fullscreen { "Stop and return to the lists" } else { "Esc" }).clicked();
             if live {
@@ -484,8 +561,13 @@ impl App {
             }
             volume.surrender_focus();
         });
-        if stop {
+        if stop || download {
             self.close_player();
+            match self.find(&key) {
+                Some(n) if download => self.download_and_play(n),
+                None if download => self.status = "That title is no longer in your playlist.".into(),
+                _ => {}
+            }
             return;
         }
         if tracks {

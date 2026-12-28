@@ -1,6 +1,7 @@
-//! Settings, watch history and the list of downloads, kept as small files in the user's profile.
+//! Settings, watch history, favourites and the list of downloads, kept as small files in the user's profile.
 use crate::{accounts::Account, secret};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 pub fn folder() -> PathBuf {
@@ -14,22 +15,70 @@ pub fn file(name: &str) -> PathBuf {
     folder().join(name)
 }
 
-/// Replaces a file in one step, so a crash can't leave a half-written one.
-pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    std::fs::create_dir_all(folder())?;
-    let new = path.with_extension("new");
-    std::fs::write(&new, bytes)?;
-    std::fs::rename(&new, path)
+/// Tries again for a moment, because virus scanners and backup programs may hold a file.
+fn patiently<T>(work: impl Fn() -> std::io::Result<T>) -> std::io::Result<T> {
+    for _ in 0..10 {
+        match work() {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => std::thread::sleep(std::time::Duration::from_millis(50)),
+            done => return done,
+        }
+    }
+    work()
 }
 
+pub fn read(path: &Path) -> std::io::Result<Vec<u8>> {
+    patiently(|| std::fs::read(path))
+}
+
+/// Writes a file next to `path` and makes sure that it has reached the disk.
+fn prepare(path: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let new = path.with_extension("new");
+    patiently(|| {
+        let mut f = std::fs::File::create(&new)?;
+        std::io::Write::write_all(&mut f, bytes)?;
+        f.sync_all()
+    })?;
+    Ok(new)
+}
+
+/// Replaces a file in one step, so that neither a crash nor a power cut can leave a half-written one.
+pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let new = prepare(path, bytes)?;
+    patiently(|| std::fs::rename(&new, path))
+}
+
+/// Where a file's content may be, the newest first: itself, a finished copy that was about to take
+/// its place, the one before it, and the one from when the app was last opened.
+const COPIES: [&str; 4] = ["dat", "new", "last", "opened"];
+
 fn load<T: DeserializeOwned + Default>(name: &str) -> T {
+    if !secret::ready(&folder()) {
+        return T::default();
+    }
     let path = file(&format!("{name}.dat"));
-    if let Ok(sealed) = std::fs::read(&path) {
-        return secret::open(&folder(), &sealed).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| {
-            // Keep an unreadable file for rescue instead of silently overwriting it.
-            let _ = std::fs::rename(&path, path.with_extension("damaged"));
-            T::default()
-        });
+    let read = |copy: &str| {
+        let sealed = read(&path.with_extension(copy)).ok()?;
+        // Encrypted data that was changed in any way does not open, so what opens is whole.
+        serde_json::from_slice(&secret::open(&folder(), &sealed)?).ok()
+    };
+    for copy in COPIES {
+        if let Some(value) = read(copy) {
+            if copy != "dat" && path.exists() {
+                let _ = std::fs::rename(&path, path.with_extension("damaged"));
+            }
+            if copy != "opened" {
+                let _ = std::fs::copy(path.with_extension(copy), path.with_extension("opened"));
+            }
+            return value;
+        }
+    }
+    if path.exists() {
+        // Keep an unreadable file for rescue instead of overwriting it.
+        let _ = std::fs::rename(&path, path.with_extension("damaged"));
+        return T::default();
     }
     // A plain file placed here by hand is taken over: encrypted, and the readable copy removed.
     let plain = file(&format!("{name}.json"));
@@ -37,9 +86,20 @@ fn load<T: DeserializeOwned + Default>(name: &str) -> T {
     serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or_default()
 }
 
+/// False if it could not be saved. The earlier copy is still there then.
 fn save<T: Serialize>(name: &str, value: &T) -> bool {
     let Some(sealed) = serde_json::to_vec(value).ok().and_then(|b| secret::seal(&folder(), &b)) else { return false };
-    write(&file(&format!("{name}.dat")), &sealed).is_ok()
+    let path = file(&format!("{name}.dat"));
+    let Ok(new) = prepare(&path, &sealed) else { return false };
+    let _ = std::fs::rename(&path, path.with_extension("last"));
+    patiently(|| std::fs::rename(&new, &path)).is_ok()
+}
+
+/// After the user has deleted something, it must not live on in the earlier copies.
+fn drop_copies(name: &str) {
+    for copy in &COPIES[1..] {
+        let _ = std::fs::remove_file(file(&format!("{name}.{copy}")));
+    }
 }
 
 fn take_over<T: Serialize>(name: &str, value: &T) {
@@ -64,11 +124,17 @@ pub struct Settings {
     pub images: bool,
     /// Share of the window's width used by the video and the TV guide.
     pub side: f32,
+    /// Seconds of video fetched ahead. More rides out a slow moment, less starts sooner.
+    pub live_buffer: u32,
+    pub film_buffer: u32,
+    /// Look for a new version of the app, and install it without asking when the app closes.
+    pub update_check: bool,
+    pub update_auto: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { accounts: vec![], active: String::new(), volume: 100, covers: false, subtitle: None, images: true, side: 0.42 }
+        Self { accounts: vec![], active: String::new(), volume: 100, covers: false, subtitle: None, images: true, side: 0.42, live_buffer: 10, film_buffer: 10, update_check: true, update_auto: false }
     }
 }
 
@@ -80,6 +146,11 @@ impl Settings {
     }
     pub fn save(&self) {
         save("settings", self);
+    }
+    pub fn save_after_delete(&self) {
+        if save("settings", self) {
+            drop_copies("settings");
+        }
     }
 }
 
@@ -94,6 +165,8 @@ pub struct Watched {
     pub length: i64,
     /// Unix time of the last viewing.
     pub last: i64,
+    /// Watched to the end at least once. Watching it again does not change that.
+    pub done: bool,
 }
 
 impl Watched {
@@ -107,6 +180,9 @@ impl Watched {
     }
 }
 
+/// Below this a title counts as opened by mistake: it does not replace an earlier position.
+const GLANCE: i64 = 60_000;
+
 /// Most recently watched first.
 #[derive(Serialize, Deserialize, Default)]
 #[serde(transparent)]
@@ -118,15 +194,110 @@ impl History {
     pub fn load() -> Self {
         load("history")
     }
-    pub fn save(&self) {
-        save("history", self);
+    #[must_use]
+    pub fn save(&self) -> bool {
+        save("history", self)
+    }
+    #[must_use]
+    pub fn save_after_delete(&self) -> bool {
+        let saved = save("history", self);
+        if saved {
+            drop_copies("history");
+        }
+        saved
     }
     pub fn get(&self, key: &str) -> Option<&Watched> {
         self.entries.iter().find(|e| e.key == key)
     }
-    pub fn record(&mut self, entry: Watched) {
+    pub fn record(&mut self, mut entry: Watched) {
+        if let Some(old) = self.get(&entry.key) {
+            if entry.length == 0 {
+                entry.length = old.length;
+            }
+            if entry.position < GLANCE && !entry.finished() && old.resume().is_some_and(|ms| ms > entry.position) {
+                (entry.position, entry.length) = (old.position, old.length);
+            }
+            entry.done = old.done;
+        }
+        entry.done |= entry.finished();
         self.entries.retain(|e| e.key != entry.key);
         self.entries.insert(0, entry);
+    }
+}
+
+#[derive(Serialize, Deserialize, Default, Debug, PartialEq)]
+#[serde(default)]
+pub struct Favourite {
+    pub key: String,
+    /// Finds it again if the provider gives it another number.
+    pub title: String,
+}
+
+/// What the user has picked and arranged in one playlist.
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Picks {
+    /// Keys of titles, in the order shown.
+    pub favourites: Vec<Favourite>,
+    /// Names of the categories that come first, in this order. The others follow as in the playlist.
+    pub order: Vec<String>,
+    pub hidden: BTreeSet<String>,
+}
+
+impl Picks {
+    pub fn has(&self, key: &str) -> bool {
+        self.favourites.iter().any(|f| f.key == key)
+    }
+
+    pub fn toggle(&mut self, key: &str, title: &str) {
+        match self.favourites.iter().position(|f| f.key == key) {
+            Some(n) => drop(self.favourites.remove(n)),
+            None => self.favourites.push(Favourite { key: key.into(), title: title.into() }),
+        }
+    }
+
+    /// Moves a favourite to just before or after another one.
+    pub fn move_favourite(&mut self, key: &str, beside: &str) {
+        let at = |list: &[Favourite], k: &str| list.iter().position(|f| f.key == k);
+        if let (Some(from), Some(to)) = (at(&self.favourites, key), at(&self.favourites, beside)) {
+            let key = self.favourites.remove(from);
+            self.favourites.insert(to, key);
+        }
+    }
+
+    /// The numbers of `names` in the user's order.
+    pub fn arrange<'a>(&self, names: impl Iterator<Item = &'a str>) -> Vec<usize> {
+        let place: HashMap<&str, usize> = self.order.iter().enumerate().map(|(n, name)| (name.as_str(), n)).collect();
+        let mut all: Vec<(usize, usize)> = names.enumerate().map(|(n, name)| (place.get(name).copied().unwrap_or(usize::MAX), n)).collect();
+        all.sort();
+        all.into_iter().map(|(_, n)| n).collect()
+    }
+
+    /// Moves a category to place `to` of `names`, which are all categories as they are arranged now.
+    pub fn move_category(&mut self, names: &[&str], from: usize, to: usize) {
+        let mut names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+        let to = to.min(names.len() - 1);
+        let name = names.remove(from);
+        names.insert(to, name);
+        // Only as many as needed, so that new categories keep the playlist's order.
+        let placed = names.iter().rposition(|n| self.order.contains(n)).map_or(0, |n| n + 1);
+        names.truncate(placed.max(to + 1));
+        self.order = names;
+    }
+}
+
+/// By playlist id.
+#[derive(Serialize, Deserialize, Default)]
+#[serde(transparent)]
+pub struct AllPicks(pub HashMap<String, Picks>);
+
+impl AllPicks {
+    pub fn load() -> Self {
+        load("picks")
+    }
+    #[must_use]
+    pub fn save(&self) -> bool {
+        save("picks", self)
     }
 }
 

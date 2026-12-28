@@ -1,0 +1,32 @@
+# Backlog
+
+Ideas for IPanaTV that are not built yet. Roughly in the suggested order within each group.
+Everything must keep to the rules in `CLAUDE.md`: private, light, and with nothing else to install.
+
+## Everyday use
+- **Previous channel and channel keys**: switch channels in full screen with the keyboard, and jump back to the last one
+- **Remember the audio language**, as is already done for subtitles
+- **Playback speed, picture shape and sleep timer**
+- **Series by season, with "next episode"**: one entry per series, and the next episode can start by itself
+- **TV guide grid**: channels down the side, time across the top
+- **Search the TV guide** across all channels, with an optional reminder
+- **Catch-up**: play programmes that have already aired. First check that the provider keeps recordings (`tv_archive` / `catchup`)
+- **Mini player**: a small video window that stays on top
+- **Record live TV**: may use a second connection if something else is watched meanwhile
+
+## Privacy and moving to another computer
+- **Backup file with a password**: playlists, favourites, categories and watch history
+- **PIN lock** for chosen categories or the whole app
+- **Account status**: expiry date and allowed connections, for Xtream logins
+
+## Other devices
+Possible ports, not decided:
+- **Android**: phones and tablets, Android TV / Google TV, and Chromecasts that run Google TV. Older Chromecasts only receive a stream sent by another device
+- **Tizen**: Samsung TVs
+
+To think through first:
+- The app is one Windows program today. `data.rs`, `media.rs`, `accounts.rs` and most of `net.rs` and `store.rs` hold no Windows interface and could become a shared core. The window, `vlc.rs` and `secret.rs` would be made anew for each system
+- Android has libVLC and Media3 (ExoPlayer) as engines, and its Keystore in place of Windows' DPAPI
+- Tizen TV apps are web apps that use Samsung's own player (AVPlay), so the core would have to run as WebAssembly or be written again. Installing outside Samsung's store needs developer mode on the TV
+- A TV needs an interface for a remote control: large, and with a clear focus
+- Moving history and favourites between devices without a server of our own: see the backup file above

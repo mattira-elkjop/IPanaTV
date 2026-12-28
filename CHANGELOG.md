@@ -1,0 +1,27 @@
+# Changes
+
+## 1.1.0
+
+**Favourites and categories**
+- Star channels, films and episodes with ☆, the S key or the button below the list, and put them in your own order
+- Hide, show and reorder categories with **Edit** above the category list, or by right-clicking one
+
+**Better playback**
+- Choose how much video is fetched ahead, separately for channels and films
+- **Check speed** tells whether your provider sends a film fast enough
+- A notice when a stream keeps stopping, with what arrives and what is needed
+- **Download and play when ready** starts a film as soon as it can be watched to the end without stops
+- Other versions of a title (4K, HD, SD…) are listed beside it, and a film goes on where the other version was
+
+**Safer watch history**
+- Earlier copies of the history, favourites, settings and their key are kept and used if a file is damaged or a save is interrupted
+- A film stays "Watched" when it is opened again, and a place is not lost by opening the film for a moment
+- History and favourites follow titles that the provider gives another number
+- Opening the app twice shows the open window, so that two windows can't overwrite each other's history
+
+**Updates**
+- A small message tells when there is a new version. It can be installed at once, or automatically after the app has closed
+
+## 1.0.0
+
+First version.

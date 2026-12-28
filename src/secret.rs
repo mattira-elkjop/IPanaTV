@@ -1,5 +1,6 @@
 //! Encryption for everything the app stores. AES-256-GCM from Windows itself, with a random key that
 //! Windows protects (DPAPI) so that only this Windows account on this computer can use it.
+use crate::store;
 use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
@@ -37,18 +38,46 @@ fn dpapi(data: &[u8], protect: bool) -> Option<Vec<u8>> {
 /// The key, created on first use.
 fn key(folder: &Path) -> Option<&'static [u8]> {
     static KEY: OnceLock<Option<Vec<u8>>> = OnceLock::new();
-    KEY.get_or_init(|| {
-        let file = folder.join("key.dat");
-        if let Some(k) = std::fs::read(&file).ok().and_then(|b| dpapi(&b, false)).filter(|k| k.len() == 32) {
-            return Some(k);
+    KEY.get_or_init(|| load_key(folder)).as_deref()
+}
+
+/// False while the key can't be read. Nothing stored can be judged or saved then.
+pub fn ready(folder: &Path) -> bool {
+    key(folder).is_some()
+}
+
+/// Without the key everything stored is lost, so there are two copies, and a new one is only made
+/// when there is none or when neither belongs to this Windows account.
+pub fn load_key(folder: &Path) -> Option<Vec<u8>> {
+    let (file, copy) = (folder.join("key.dat"), folder.join("key.copy"));
+    let mut locked = false;
+    for f in [&file, &copy] {
+        match store::read(f) {
+            Ok(sealed) => {
+                if let Some(k) = dpapi(&sealed, false).filter(|k| k.len() == 32) {
+                    for other in [&file, &copy] {
+                        if other != f && std::fs::read(other).ok().as_ref() != Some(&sealed) {
+                            let _ = store::write(other, &sealed);
+                        }
+                    }
+                    return Some(k);
+                }
+            }
+            Err(e) => locked |= e.kind() != std::io::ErrorKind::NotFound,
         }
-        // An unusable key comes from another account or computer: nothing here could be read with it anyway.
-        let new = random::<32>().to_vec();
-        std::fs::create_dir_all(folder).ok()?;
-        std::fs::write(&file, dpapi(&new, true)?).ok()?;
-        Some(new)
-    })
-    .as_deref()
+    }
+    if locked {
+        // It may well be good: better to save nothing now than to replace it.
+        return None;
+    }
+    if file.exists() {
+        let _ = std::fs::rename(&file, folder.join("key.damaged"));
+    }
+    let new = random::<32>().to_vec();
+    let sealed = dpapi(&new, true)?;
+    store::write(&file, &sealed).ok()?;
+    let _ = store::write(&copy, &sealed);
+    Some(new)
 }
 
 fn aes(key: &[u8], nonce: &[u8; 12], tag: &mut [u8; 16], data: &[u8], encrypt: bool) -> Option<Vec<u8>> {
@@ -70,6 +99,14 @@ fn aes(key: &[u8], nonce: &[u8; 12], tag: &mut [u8; 16], data: &[u8], encrypt: b
         BCryptDestroyKey(handle);
         (status == 0).then_some(out)
     }
+}
+
+/// In hexadecimal.
+pub fn sha256(data: &[u8]) -> Option<String> {
+    let mut out = [0u8; 32];
+    let size = u32::try_from(data.len()).ok()?;
+    let status = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, null(), 0, data.as_ptr(), size, out.as_mut_ptr(), 32) };
+    (status == 0).then(|| out.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 pub fn seal(folder: &Path, data: &[u8]) -> Option<Vec<u8>> {

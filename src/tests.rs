@@ -1,5 +1,5 @@
 use crate::accounts::{Account, Kind};
-use crate::{data, net, store::{self, Watched}};
+use crate::{data, media::{self, Length}, net, store::{self, History, Picks, Watched}, update, vlc::Meter};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
@@ -16,8 +16,8 @@ fn playlist() {
     let titles: Vec<_> = l.items().map(|i| (i.title, i.kind, l.groups[i.group].name.as_str())).collect();
     assert_eq!(titles, [("Sample, One: Päivä", "live", "News, 24h"), ("Film (2024)", "mkv", "Movies"), ("Plain", "live", "(no category)")]);
     assert_eq!((l.item(0).logo, l.item(1).logo, l.item(0).guide_id), ("http://h.test/one.png", "", "One.FI"));
-    assert_eq!(data::filter(&l, None, "PÄIVÄ sample"), [0]);
-    assert_eq!(data::filter(&l, Some(1), ""), [1]);
+    assert_eq!(data::filter(&l, |_| true, "PÄIVÄ sample"), [0]);
+    assert_eq!(data::filter(&l, |g| g == 1, ""), [1]);
 }
 
 #[test]
@@ -195,6 +195,7 @@ fn storage_is_encrypted() {
     let got: Vec<_> = list.items().map(|i| (i.title, i.kind, list.groups[i.group].name.as_str(), data::key("x", i.url))).collect();
     assert_eq!(got, [("One  HD", "live", "News", "x/live/11".into()), ("Film", "mkv", "Films", "x/movie/21".into())]);
     assert!(list.item(1).url.ends_with("/movie/someone/p%26ss%2F9/21.mkv"));
+    history_survives(&dir);
     // Tampering is noticed.
     let file = m3u("").playlist_file();
     let mut b = std::fs::read(&file).unwrap();
@@ -211,4 +212,265 @@ fn login_stays_with_the_provider() {
     assert!(own.leaks("http://ads.test/1.png?u=someone"));
     assert!(own.leaks("http://h.test@ads.test/hidden99.png"));
     assert!(!own.leaks("https://images.test/poster.jpg"));
+}
+
+#[test]
+fn versions_of_a_title() {
+    let titles = ["FI: Film (2024)", "FI: Film (2024) 4K", "fi - film 2024 [HEVC 1080p]", "FI: Film 2 (2024)", "SE: Film (2024)", "FI: Film (2024)", "HD", "4K"];
+    let text = titles.iter().enumerate().map(|(n, t)| format!("#EXTINF:-1,{t}\nhttp://h.test/movie/u/p/{}.mkv\n", if n == 5 { 0 } else { n })).collect::<String>();
+    let channels = ["TV4 HD", "TV4 ᶠᴴᴰ", "TV4+ HD", "TV4"].iter().enumerate().map(|(n, t)| format!("#EXTINF:-1,{t}\nhttp://h.test/u/p/{n}\n")).collect::<String>();
+    let l = data::parse_playlist(format!("#EXTM3U\n{text}{channels}"));
+    assert_eq!(data::versions(&l, 0), [0, 1, 2]);
+    assert_eq!(data::versions(&l, 3), [3]);
+    // A title that is nothing but a quality has no copies.
+    assert!(data::versions(&l, 6).is_empty());
+    assert_eq!(data::versions(&l, 8), [8, 9, 11]);
+    assert_eq!((data::quality("Film [HEVC 1080p]"), data::quality("Film")), ("HEVC 1080P".into(), String::new()));
+}
+
+#[test]
+fn favourites_and_categories() {
+    let mut p = Picks::default();
+    ["a", "b", "c", "b"].iter().for_each(|k| p.toggle(k, "t"));
+    let keys = |p: &Picks| p.favourites.iter().map(|f| f.key.clone()).collect::<Vec<_>>();
+    assert_eq!(keys(&p), ["a", "c"]);
+    p.toggle("d", "t");
+    p.move_favourite("d", "a");
+    assert_eq!(keys(&p), ["d", "a", "c"]);
+    p.move_favourite("d", "a");
+    assert_eq!(keys(&p), ["a", "d", "c"]);
+
+    let all = ["A", "B", "C", "D"];
+    let mut p = Picks::default();
+    let shown = |p: &Picks, all: &[&'static str]| p.arrange(all.iter().copied()).into_iter().map(|n| all[n]).collect::<Vec<_>>();
+    p.move_category(&all, 2, 0);
+    assert_eq!((shown(&p, &all), p.order.len()), (vec!["C", "A", "B", "D"], 1));
+    p.move_category(&shown(&p, &all), 0, 1);
+    assert_eq!(shown(&p, &all), ["A", "C", "B", "D"]);
+    p.move_category(&shown(&p, &all), 3, 2);
+    assert_eq!(shown(&p, &all), ["A", "C", "D", "B"]);
+    // A new category keeps its place among those that were never moved.
+    assert_eq!(shown(&p, &["N", "A", "B", "C", "D"]), ["A", "C", "D", "N", "B"]);
+}
+
+#[test]
+fn film_length() {
+    let mut mkv = vec![0x1a, 0x45, 0xdf, 0xa3, 0x82, 0, 0]; // header with two bytes of content
+    mkv.extend([0x18, 0x53, 0x80, 0x67, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]); // segment of unknown size
+    mkv.extend([0xec, 0x83, 1, 2, 3]); // filler
+    mkv.extend([0x15, 0x49, 0xa9, 0x66, 0x80 | 18, 0x2a, 0xd7, 0xb1, 0x83, 0x0f, 0x42, 0x40, 0x44, 0x89, 0x88]);
+    mkv.extend(7_200_000f64.to_be_bytes());
+    assert_eq!(media::length(&mkv), Length::Ms(7_200_000));
+    for n in 0..mkv.len() {
+        media::length(&mkv[..n]); // a partial file must not cause a crash
+    }
+    let part = |name: &[u8], content: &[u8]| [&(content.len() as u32 + 8).to_be_bytes()[..], name, content].concat();
+    let mut head = vec![0; 12];
+    head.extend(1000u32.to_be_bytes());
+    head.extend(5_400_000u32.to_be_bytes());
+    let (start, index) = (part(b"ftyp", b"isom0000"), part(b"moov", &part(b"mvhd", &head)));
+    assert_eq!(media::length(&[start.clone(), index.clone()].concat()), Length::Ms(5_400_000));
+    assert_eq!(media::length(&[start, part(b"mdat", &[0; 50]), index].concat()), Length::AtEnd);
+}
+
+#[test]
+fn when_a_download_can_be_watched() {
+    let (gb, hour) = (1_000_000_000u64, 3_600_000);
+    // 12.2 GB in two hours needs 1.7 MB/s.
+    assert_eq!(media::speed(media::needed(12_200_000_000, 2 * hour)), "1.7 MB/s");
+    // Fast enough: only the first minute has to be there.
+    let w = media::wait(0, 6 * gb, 5e6, 2 * hour, 0).unwrap();
+    assert!((5.0..30.0).contains(&w), "{w}");
+    // Too slow: the end of the download decides. Nothing runs out if it starts then.
+    let w = media::wait(0, 12_200_000_000, 1e6, 2 * hour, 0).unwrap();
+    assert!((w - (12_200.0 / 0.85 - 7200.0)).abs() < 1.0, "{w}");
+    // Further into the film, more has to be there.
+    assert!(media::wait(gb, 12 * gb, 1e6, 2 * hour, hour).unwrap() > media::wait(gb, 12 * gb, 1e6, 2 * hour, 0).unwrap());
+    assert_eq!(media::wait(gb, gb, 0.0, 0, 0), Some(0.0));
+    assert_eq!(media::wait(0, gb, 1e6, 0, 0), None);
+    assert!(media::verdict(1e6, 12_200_000_000, 2 * hour).contains("stop to buffer"));
+    assert!(media::verdict(5e6, 12_200_000_000, 2 * hour).contains("play well"));
+}
+
+#[test]
+fn speeds_of_a_stream() {
+    use std::time::{Duration, Instant};
+    let (start, mut m) = (Instant::now(), Meter::default());
+    // 1 MB/s arrives and is used, with counters that wrap around.
+    for s in 0..40u32 {
+        let bytes = (u32::MAX - 5_000_000).wrapping_add(s * 1_000_000);
+        m.add(start + Duration::from_secs(s as u64), bytes, bytes, 1000 + s as i64 * 1000);
+    }
+    assert!((m.arriving - 1e6).abs() < 1.0 && (m.needed() - 1e6).abs() < 1.0);
+}
+
+#[test]
+fn updates() {
+    for (a, b, is) in [("1.1.0", "1.0.0", true), ("v1.10.0", "1.9.3", true), ("1.0.0", "1.0.0", false), ("0.9", "1.0.0", false)] {
+        assert_eq!(update::newer(a, b), is, "{a} {b}");
+    }
+    let json = r#"{"tag_name":"v2.0.0","assets":[{"name":"notes.txt"},{"name":"IPanaTV-2.0.0.zip","browser_download_url":"https://h.test/a.zip","digest":"sha256:AB"}]}"#;
+    assert_eq!(update::read_release(json.as_bytes()).unwrap().version, "2.0.0");
+    // Without a checksum it is not used.
+    assert!(update::read_release(json.replace("sha256:", "").as_bytes()).is_none());
+    assert_eq!(crate::secret::sha256(b"abc").unwrap(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+
+    let zip = |files: &[(&str, &[u8], bool)]| {
+        let (mut out, mut list) = (vec![], vec![]);
+        for (name, data, pack) in files {
+            let mut e = flate2::write::DeflateEncoder::new(vec![], flate2::Compression::fast());
+            e.write_all(data).unwrap();
+            let packed = if *pack { e.finish().unwrap() } else { data.to_vec() };
+            let method = if *pack { 8u16 } else { 0 };
+            let info = [&method.to_le_bytes()[..], &[0, 0, 0x21, 0x58], &[0; 4], &(packed.len() as u32).to_le_bytes(), &(data.len() as u32).to_le_bytes(), &(name.len() as u16).to_le_bytes(), &[0, 0]].concat();
+            list.extend([b"PK\x01\x02\x14\0\x14\0\0\0", &info[..], &[0; 10], &(out.len() as u32).to_le_bytes(), name.as_bytes()].concat());
+            out.extend([b"PK\x03\x04\x14\0\0\0", &info[..], name.as_bytes(), &packed].concat());
+        }
+        let n = (files.len() as u16).to_le_bytes();
+        let end = [b"PK\x05\x06\0\0\0\0", &n[..], &n, &(list.len() as u32).to_le_bytes(), &(out.len() as u32).to_le_bytes(), &[0, 0]].concat();
+        [out, list, end].concat()
+    };
+    let dir = std::env::temp_dir().join(format!("iptv-update-{}", std::process::id()));
+    let (new, old) = (dir.join("new"), dir.join("old"));
+    let long = vec![7u8; 100_000];
+    update::unzip(&zip(&[("App/", b"", false), ("App/a.exe", &long, true), ("App\\vlc\\b.dll", b"new", false)]), &new).unwrap();
+    assert_eq!((std::fs::read(new.join("a.exe")).unwrap(), std::fs::read(new.join("vlc/b.dll")).unwrap()), (long, b"new".to_vec()));
+    for bad in ["App/../../x", "App/c:/x"] {
+        assert!(update::unzip(&zip(&[(bad, b"x", false)]), &new).is_err());
+    }
+    std::fs::create_dir_all(old.join("vlc")).unwrap();
+    std::fs::write(old.join("vlc/b.dll"), "old").unwrap();
+    std::fs::write(old.join("keep.txt"), "mine").unwrap();
+    update::replace(&new, &old).unwrap();
+    assert_eq!((std::fs::read(old.join("vlc/b.dll")).unwrap(), std::fs::read(old.join("keep.txt")).unwrap()), (b"new".to_vec(), b"mine".to_vec()));
+    assert!(!old.join("vlc/b.new").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn film(key: &str, position: i64) -> Watched {
+    Watched { key: key.into(), title: format!("Film {key}"), position, length: 7_200_000, ..Default::default() }
+}
+
+/// Part of the storage test, because only that one uses the data folder.
+fn history_survives(dir: &std::path::Path) {
+    let positions = || History::load().entries.iter().map(|e| e.position).collect::<Vec<_>>();
+    let at = |copy: &str| dir.join(format!("history.{copy}"));
+    let mut h = History::default();
+    let mut save = |ms: i64| {
+        h.record(film("a/movie/1", ms));
+        assert!(h.save());
+    };
+    save(100_000);
+    save(200_000);
+    assert_eq!(positions(), [200_000]);
+    // A damaged, an empty and a missing file: the one before it is used, and the damaged one is kept.
+    save(300_000);
+    for damage in [Some(&b"rubbish"[..]), Some(b""), None] {
+        match damage {
+            Some(d) => std::fs::write(at("dat"), d).unwrap(),
+            None => drop(std::fs::remove_file(at("dat"))),
+        }
+        assert_eq!(positions(), [200_000], "{damage:?}");
+    }
+    assert!(at("damaged").exists());
+    // Power lost between the two renames: the finished new file counts.
+    save(400_000);
+    std::fs::rename(at("dat"), at("new")).unwrap();
+    assert_eq!(positions(), [400_000]);
+    // The last two are both lost: the copy from when the app was opened is left.
+    std::fs::remove_file(at("new")).unwrap();
+    std::fs::write(at("last"), b"x").unwrap();
+    assert_eq!(positions(), [400_000]);
+    // The disk refuses to save: the user is told, and nothing is lost.
+    save(500_000);
+    std::fs::create_dir(at("new")).unwrap();
+    assert!(!History::default().save());
+    std::fs::remove_dir(at("new")).unwrap();
+    assert_eq!(positions(), [500_000]);
+    // What the user deletes is really gone.
+    assert!(History::default().save_after_delete());
+    assert!(positions().is_empty() && !at("last").exists());
+
+    // The app is killed again and again while it saves.
+    let mut best = 0;
+    for n in 0..12 {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap()).args(["--ignored", "--exact", "tests::saves_until_killed"]).env("IPANATV_DATA", dir).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let from = std::time::Instant::now();
+        while History::load().entries.first().map_or(0, |e| e.position) <= best && from.elapsed().as_secs() < 20 {
+            std::thread::sleep(std::time::Duration::from_millis(20 + n * 7));
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let h = History::load();
+        assert_eq!(h.entries.len(), 300, "round {n}");
+        assert!(h.entries[0].position > best, "round {n}");
+        best = h.entries[0].position;
+    }
+}
+
+#[test]
+#[ignore = "started by history_survives"]
+fn saves_until_killed() {
+    let mut h = History::load();
+    for n in 0..300 {
+        if h.get(&format!("a/movie/{n}")).is_none() {
+            h.record(film(&format!("a/movie/{n}"), 100_000));
+        }
+    }
+    loop {
+        let next = h.entries.iter().map(|e| e.position).max().unwrap() + 1;
+        h.record(film("a/movie/7", next));
+        let _ = h.save();
+    }
+}
+
+#[test]
+fn the_key_is_never_replaced_lightly() {
+    let dir = std::env::temp_dir().join(format!("iptv-key-{}", std::process::id()));
+    let (file, copy) = (dir.join("key.dat"), dir.join("key.copy"));
+    let key = crate::secret::load_key(&dir).unwrap();
+    std::fs::write(&file, b"damaged").unwrap();
+    assert_eq!(crate::secret::load_key(&dir).unwrap(), key);
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(crate::secret::load_key(&dir).unwrap(), key);
+    // The copy is made for keys from before there was one, and damage to it is repaired.
+    std::fs::write(&copy, b"damaged").unwrap();
+    assert_eq!(crate::secret::load_key(&dir).unwrap(), key);
+    assert_eq!(std::fs::read(&file).unwrap(), std::fs::read(&copy).unwrap());
+    // Held by another program: no key for now, instead of a new one.
+    use std::os::windows::fs::OpenOptionsExt;
+    let hold = |f| std::fs::OpenOptions::new().read(true).share_mode(0).open(f).unwrap();
+    let held = (hold(&file), hold(&copy));
+    assert!(crate::secret::load_key(&dir).is_none());
+    drop(held);
+    assert_eq!(crate::secret::load_key(&dir).unwrap(), key);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn watched_stays_watched() {
+    let mut h = History::default();
+    h.record(film("k", 7_100_000));
+    // Opened again by mistake.
+    h.record(film("k", 12_000));
+    assert!(h.entries[0].done && h.entries.len() == 1);
+    // A place is kept when the film is only started over for a moment, or its length is unknown for once.
+    h.record(film("m", 3_600_000));
+    h.record(film("m", 5_000));
+    h.record(Watched { length: 0, ..film("m", 0) });
+    assert_eq!((h.entries[0].position, h.entries[0].length), (3_600_000, 7_200_000));
+    h.record(film("m", 90_000));
+    assert_eq!(h.entries[0].position, 90_000);
+    // History from version 1.0.0.
+    let old: History = serde_json::from_str(r#"[{"key":"a/movie/1","title":"F","live":false,"position":5,"length":9,"last":1}]"#).unwrap();
+    assert!(!old.entries[0].done);
+}
+
+#[test]
+fn history_follows_renumbered_titles() {
+    let list = |items: &[(&str, &str)]| data::parse_playlist(items.iter().fold("#EXTM3U\n".to_string(), |s, (t, u)| s + &format!("#EXTINF:-1,{t}\nhttp://h.test/movie/u/p/{u}.mkv\n")));
+    let known = [("a/movie/1", "Film"), ("a/movie/2", "Other"), ("a/movie/3", "Gone")];
+    let new = data::moved(&list(&[("Film", "91"), ("Film", "92"), ("Other", "2"), ("Other", "93")]), "a", known.into_iter());
+    assert_eq!(new.into_iter().collect::<Vec<_>>(), [("a/movie/1".to_string(), "a/movie/91".to_string())]);
+    assert!(data::moved(&list(&[]), "a", known.into_iter()).is_empty());
 }
