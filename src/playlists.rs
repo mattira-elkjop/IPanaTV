@@ -97,6 +97,7 @@ impl App {
             self.settings.save();
         }
         ui.weak("Links and logins are encrypted and stay on this computer. They are only sent to your own provider.");
+        ui.weak("IPanaTV is only a player. It includes no channels or other content and is not connected to any provider.");
         ui.add_space(6.0);
         if ui.button("Close").clicked() {
             *open = false;

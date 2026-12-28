@@ -1,5 +1,18 @@
 # Changes
 
+## 1.3.0
+
+- **Series are shown as one title each.** Open one to choose the season and episode. It opens where you left off, or at the next episode if you finished the last one. Your watch history is unchanged
+- **Next episode** in the player, also into the next season
+- A whole series can be a favourite
+- **Sorting**: playlist order, name, added, year and last watched, each in both directions. "Added" goes by the numbers that the provider gives to new titles
+- **Show only** what you have not watched, or only 4K
+- Settings can **look for missing covers** in TVmaze (series) or TMDB (films and series, with a free key of your own). Off unless you turn it on, because it sends the names of titles to them. Nothing else is sent
+- **Right-click a title** to add it to or remove it from the favourites, or to remove it from the watch history
+- IPanaTV now has an open source licence (MIT)
+- The README and the playlist window say that IPanaTV is only a player, without content of its own and without ties to any provider
+- Fixed: at some window sizes the video and the controls were moved to the left, over the list
+
 ## 1.2.3
 
 - **How often the playlist and TV guide refresh** can be chosen in Settings: at every start, every 3 to 72 hours, or only by hand. The time also counts while the app is closed. It used to be nearly every start; now it is every 12 hours unless you change it. It never happens during playback

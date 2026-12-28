@@ -3,6 +3,7 @@
 A light Windows IPTV player in Rust: egui for the window, libVLC (loaded from `vlc\` next to the exe) for playback.
 
 ## Rules from the owner
+- IPanaTV is only a player: it includes no content and works with no provider. Keep that stated in the README and where a playlist is added.
 - Privacy comes first. Playlists, links and logins go only to the user's own provider, never anywhere else. No telemetry, no third-party services without asking.
 - Everything saved locally is encrypted (`secret.rs`). Never print or commit a playlist, link or login. Tests use made-up data.
 - Keep the app as light as possible: few dependencies, small files, little memory. Playlists can have 300,000 titles.
@@ -24,8 +25,8 @@ A light Windows IPTV player in Rust: egui for the window, libVLC (loaded from `v
 
 ## Code
 - `main.rs` window, lists, details, downloads · `player_page.rs` video, controls, resume · `overlay.rs` see-through controls in full screen · `vlc.rs` libVLC on its own thread
-- `playlists.rs` playlist dialog · `accounts.rs` M3U and Xtream logins · `net.rs` fetching and downloads · `data.rs` playlist and guide parsing
-- `images.rs` covers and logos · `store.rs` settings, history, downloads · `secret.rs` encryption · `media.rs` film length and speed sums · `update.rs` new versions · `tests.rs`
+- `playlists.rs` playlist dialog · `accounts.rs` M3U and Xtream logins · `net.rs` fetching and downloads · `data.rs` playlist and guide parsing · `shows.rs` episodes into series · `order.rs` sorting and filters
+- `images.rs` covers and logos · `finder.rs` missing covers from public databases, off by default · `store.rs` settings, history, downloads · `secret.rs` encryption · `media.rs` film length and speed sums · `update.rs` new versions · `tests.rs`
 - VLC draws in its own child window that covers anything egui paints there, so pop-ups must not overlap the video.
 - Saved files have earlier copies (`COPIES` in `store.rs`). After the user deletes something, use the `save_after_delete` functions so that it does not live on in those.
 - `icon.o` holds the exe's icon and version; `icon.rc` says how to make it again.

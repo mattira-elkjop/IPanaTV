@@ -16,6 +16,7 @@ try {
     if (Test-Path $folder) { Remove-Item $folder -Recurse -Force }
     New-Item -ItemType Directory $folder | Out-Null
     Copy-Item (Join-Path $out 'release\ipanatv.exe') (Join-Path $folder 'IPanaTV.exe')
+    Copy-Item LICENSE (Join-Path $folder 'LICENSE.txt')
     & (Join-Path $PSScriptRoot 'get-vlc.ps1') -To $folder -From $Vlc
     $zip = Join-Path $root "dist\IPanaTV-$version.zip"
     Compress-Archive $folder $zip -Force

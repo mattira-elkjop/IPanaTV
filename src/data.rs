@@ -1,4 +1,5 @@
 //! Reading playlists and TV guides, and the pure helpers around them.
+use crate::shows::{self, Show};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
 
@@ -26,29 +27,6 @@ impl Section {
     }
 }
 
-/// "S01E02", "S01 E02" or "1x02" somewhere in a title.
-fn is_episode(title: &str) -> bool {
-    let digits = |s: &str, n: std::ops::RangeInclusive<usize>| n.contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit());
-    let mut season = false;
-    let starts = |s: &str, c: u8| s.as_bytes()[0].eq_ignore_ascii_case(&c);
-    for w in title.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()) {
-        if w.split_once(['x', 'X']).is_some_and(|(a, b)| digits(a, 1..=2) && digits(b, 2..=3)) {
-            return true;
-        }
-        if season && starts(w, b'e') && digits(&w[1..], 1..=4) {
-            return true;
-        }
-        season = false;
-        if starts(w, b's') {
-            if w[1..].split_once(['e', 'E']).is_some_and(|(a, b)| digits(a, 1..=4) && digits(b, 1..=4)) {
-                return true;
-            }
-            season = digits(&w[1..], 1..=4);
-        }
-    }
-    false
-}
-
 /// The kind of file and the section. The address decides where it can, as in ".../series/user/password/5.mkv".
 fn sort_out(url: &str, title: &str) -> (&'static str, Section) {
     let kind = kind_of(url);
@@ -60,7 +38,7 @@ fn sort_out(url: &str, title: &str) -> (&'static str, Section) {
         Section::Movies
     } else if kind == LIVE {
         Section::Live
-    } else if is_episode(title) {
+    } else if shows::place(title).is_some_and(|p| p.sure) {
         Section::Series
     } else {
         Section::Movies
@@ -80,7 +58,11 @@ struct Entry {
     group: u32,
     kind: &'static str,
     section: Section,
+    /// Number of the show, or `NONE`.
+    show: u32,
 }
+
+const NONE: u32 = u32::MAX;
 
 #[derive(Clone, Copy)]
 pub struct Item<'a> {
@@ -103,7 +85,7 @@ impl Item<'_> {
 pub struct Group {
     pub name: String,
     pub search: String,
-    /// How many titles it has in each section, and in all.
+    /// How many titles it has in each section, and in all. A series counts as one.
     pub counts: [usize; 4],
 }
 
@@ -118,6 +100,9 @@ pub struct Playlist {
     text: String,
     entries: Vec<Entry>,
     pub groups: Vec<Group>,
+    pub shows: Vec<Show>,
+    /// By title its place in the alphabet. Worked out when first needed.
+    names: std::cell::OnceCell<Vec<u32>>,
     /// Guide address named in the playlist header, if any.
     pub guide_link: String,
 }
@@ -134,6 +119,26 @@ impl Playlist {
         let part = |s: Span| &self.text[s.0 as usize..s.1 as usize];
         let title = if e.title.0 == e.title.1 { "(no name)" } else { part(e.title) };
         Item { title, url: part(e.url), guide_id: part(e.guide_id), logo: part(e.logo), group: e.group as usize, kind: e.kind, section: e.section }
+    }
+    pub fn show_of(&self, n: usize) -> Option<usize> {
+        Some(self.entries[n].show).filter(|s| *s != NONE).map(|s| s as usize)
+    }
+    /// A cover for a show: the first that any of its episodes has.
+    pub fn show_logo(&self, show: usize) -> &str {
+        self.shows[show].episodes.iter().map(|e| self.item(e.item as usize).logo).find(|l| !l.is_empty()).unwrap_or("")
+    }
+    pub fn place_by_name(&self, n: usize) -> u32 {
+        let places = self.names.get_or_init(|| {
+            let name = |n: u32| self.item(n as usize).title.trim_start_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+            let mut order: Vec<u32> = (0..self.len() as u32).collect();
+            order.sort_by_cached_key(|n| name(*n));
+            let mut places = vec![0; order.len()];
+            for (place, n) in order.into_iter().enumerate() {
+                places[n as usize] = place as u32;
+            }
+            places
+        });
+        places[n]
     }
     pub fn items(&self) -> impl Iterator<Item = Item<'_>> {
         (0..self.len()).map(|n| self.item(n))
@@ -215,8 +220,10 @@ fn parse(text: &str) -> Playlist {
             });
             let title = title_of(info);
             let (kind, section) = sort_out(line, title);
-            groups[group].counts[section as usize] += 1;
-            groups[group].counts[Section::All as usize] += 1;
+            if section != Section::Series {
+                groups[group].counts[section as usize] += 1;
+                groups[group].counts[Section::All as usize] += 1;
+            }
             list.entries.push(Entry {
                 title: span(title),
                 url: span(line),
@@ -225,9 +232,21 @@ fn parse(text: &str) -> Playlist {
                 group: group as u32,
                 kind,
                 section,
+                show: NONE,
             });
         }
     }
+    let title = |e: &Entry| &text[e.title.0 as usize..e.title.1 as usize];
+    let series = list.entries.iter().enumerate().filter(|(_, e)| e.section == Section::Series);
+    let (shows, of) = shows::collect(series.map(|(n, e)| (n as u32, title(e), e.group as usize)));
+    for (item, show) in of {
+        list.entries[item as usize].show = show;
+    }
+    for s in &shows {
+        list.groups[s.group].counts[Section::Series as usize] += 1;
+        list.groups[s.group].counts[Section::All as usize] += 1;
+    }
+    list.shows = shows;
     list
 }
 
@@ -237,6 +256,11 @@ pub fn words(text: &str) -> Vec<String> {
 
 pub fn has_words(text: &str, words: &[String]) -> bool {
     words.iter().all(|w| text.contains(w.as_str()))
+}
+
+/// Identifies a whole show. The provider has no number for it, so its name and category do.
+pub fn show_key(account: &str, group: &str, name: &str) -> String {
+    format!("{account}/show/{:016x}", hash(&format!("{group}\n{}", shows::plain(name))))
 }
 
 /// The titles of a section in the groups that `group` accepts, and that contain all words of the search.
@@ -432,6 +456,10 @@ pub fn moved<'a>(list: &Playlist, account: &str, known: impl Iterator<Item = (&'
     let mut out = HashMap::new();
     for (title, keys) in gone {
         let new = there.remove(title).unwrap_or_default();
+        // It could be the same episode of any series. Better no place to resume than a wrong one.
+        if new.len() > 1 && shows::nameless(title) {
+            continue;
+        }
         out.extend(keys.into_iter().filter(|k| !found.contains(*k)).map(str::to_string).zip(new));
     }
     out
@@ -467,6 +495,13 @@ pub fn quality(title: &str) -> String {
     title_words(title).filter(|(_, quality)| *quality).map(|(w, _)| w.to_uppercase()).collect::<Vec<_>>().join(" ")
 }
 
+/// A name without words such as "4K".
+pub fn without_quality(title: &str) -> String {
+    let end = title.split_whitespace().rev().take_while(|w| title_words(w).all(|(_, quality)| quality)).count();
+    let words: Vec<&str> = title.split_whitespace().collect();
+    words[..words.len() - end].join(" ").trim_matches([' ', '-', '|', ':']).to_string()
+}
+
 /// How much a copy probably needs, going by its name. Only good for comparing copies of one title.
 pub fn weight(title: &str) -> u32 {
     let has = |names: &[&str]| title_words(title).any(|(w, quality)| quality && names.iter().any(|n| n.eq_ignore_ascii_case(w)));
@@ -487,6 +522,10 @@ pub fn weight(title: &str) -> u32 {
 /// All copies of a title in the playlist, itself included.
 pub fn versions(list: &Playlist, n: usize) -> Vec<usize> {
     let i = list.item(n);
+    // "EP01" of one series is not a copy of "EP01" of another.
+    if shows::nameless(i.title) {
+        return vec![n];
+    }
     let mut seen = std::collections::HashSet::new();
     let same = |o: &Item| o.is_live() == i.is_live() && same_title(o.title, i.title);
     list.items().enumerate().filter(|(_, o)| same(o)).filter(|(_, o)| seen.insert(o.url)).map(|(n, _)| n).collect()

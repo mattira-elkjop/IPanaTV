@@ -1,5 +1,6 @@
 //! Covers and channel logos: loaded only when they come into view, shrunk, and cached on disk.
 use crate::accounts::Account;
+use crate::finder::{self, About};
 use crate::{data, net, store};
 use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
 use image::{DynamicImage, ImageFormat, ImageReader, Limits};
@@ -20,6 +21,7 @@ enum Image {
     Ready(TextureHandle, u64),
 }
 
+type Finds = Arc<(Mutex<Vec<(About, String)>>, Condvar)>;
 type Queue = Arc<(Mutex<Vec<String>>, Condvar)>;
 
 pub struct Images {
@@ -29,6 +31,9 @@ pub struct Images {
     inbox: mpsc::Receiver<(String, Option<ColorImage>)>,
     tick: u64,
     pub enabled: bool,
+    finds: Finds,
+    /// Look for missing covers elsewhere, with this TMDB key if there is one.
+    find: Option<String>,
     /// Only used to make sure that no image request carries the login elsewhere.
     pub account: Account,
 }
@@ -37,8 +42,37 @@ fn folder() -> PathBuf {
     store::folder().join("images")
 }
 
+/// A cover from a public database. That there is none is remembered for a month, as an empty file.
+fn find(about: &About, key: &str) -> Option<ColorImage> {
+    let id = about.id(key);
+    let file = folder().join(format!("{:016x}", data::hash(&id)));
+    if let Ok(m) = std::fs::metadata(&file) {
+        let old = m.modified().ok().and_then(|t| t.elapsed().ok()).is_none_or(|age| age.as_secs() > 30 * 86_400);
+        if m.len() > 0 {
+            return load_as(&id, "");
+        } else if !old {
+            return None;
+        }
+    }
+    // Both services limit how often they may be asked.
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    match finder::find(about, key) {
+        Ok(Some(link)) => load_as(&id, &link),
+        Ok(None) => {
+            let _ = std::fs::write(&file, b"");
+            None
+        }
+        Err(_) => None,
+    }
+}
+
 fn load(url: &str) -> Option<ColorImage> {
-    let file = folder().join(format!("{:016x}", data::hash(url)));
+    load_as(url, url)
+}
+
+/// Loads an image and keeps it under the name `id`.
+fn load_as(id: &str, url: &str) -> Option<ColorImage> {
+    let file = folder().join(format!("{:016x}", data::hash(id)));
     let cached = std::fs::read(&file).ok().and_then(|b| decode(&b));
     let image = match cached {
         Some(i) => i,
@@ -111,7 +145,28 @@ impl Images {
                 }
             });
         }
-        Self { ctx, known: HashMap::new(), queue, inbox, tick: 0, enabled: true, account: Account::default() }
+        // One at a time, so that a slow database never holds up the provider's own images.
+        let finds: Finds = Default::default();
+        let (todo, wake) = (finds.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            loop {
+                let (about, key) = {
+                    let mut list = todo.0.lock().unwrap();
+                    loop {
+                        match list.pop() {
+                            Some(f) => break f,
+                            None => list = todo.1.wait(list).unwrap(),
+                        }
+                    }
+                };
+                let image = find(&about, &key);
+                if out.send((about.id(&key), image)).is_err() {
+                    return;
+                }
+                wake.request_repaint();
+            }
+        });
+        Self { ctx, finds, find: None, known: HashMap::new(), queue, inbox, tick: 0, enabled: true, account: Account::default() }
     }
 
     /// Call once per frame.
@@ -153,9 +208,47 @@ impl Images {
         }
     }
 
+    /// Sets whether to look for missing covers elsewhere.
+    pub fn set_find(&mut self, key: Option<&str>) {
+        if self.find.as_deref() != key {
+            self.find = key.map(str::to_string);
+            self.finds.0.lock().unwrap().clear();
+            self.known.retain(|k, _| !k.starts_with("find:"));
+        }
+    }
+
+    /// The title's own image, or else one that is found by its name.
+    fn cover(&mut self, url: &str, about: impl FnOnce() -> Option<About>) -> Option<TextureHandle> {
+        if let Some(t) = self.get(url) {
+            return Some(t);
+        }
+        let failed = !data::is_web_link(url) || matches!(self.known.get(url), Some(Image::Missing));
+        let key = self.find.clone().filter(|_| self.enabled && failed)?;
+        let about = about().filter(|a| a.possible(&key))?;
+        let id = about.id(&key);
+        match self.known.get_mut(&id) {
+            Some(Image::Ready(texture, used)) => {
+                *used = self.tick;
+                Some(texture.clone())
+            }
+            Some(_) => None,
+            None => {
+                self.known.insert(id, Image::Loading);
+                let mut list = self.finds.0.lock().unwrap();
+                list.push((about, key));
+                if list.len() > 60 {
+                    let (old, key) = list.remove(0);
+                    self.known.remove(&old.id(&key));
+                }
+                self.finds.1.notify_one();
+                None
+            }
+        }
+    }
+
     /// Draws the image inside `rect`, or the first letter of the title while there is none.
-    pub fn paint(&mut self, ui: &egui::Ui, rect: egui::Rect, url: &str, title: &str) {
-        match self.get(url) {
+    pub fn paint(&mut self, ui: &egui::Ui, rect: egui::Rect, url: &str, title: &str, about: impl FnOnce() -> Option<About>) {
+        match self.cover(url, about) {
             Some(t) => {
                 let size = t.resolution_vec2();
                 let fit = size * (rect.width() / size.x).min(rect.height() / size.y);

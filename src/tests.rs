@@ -1,5 +1,5 @@
 use crate::accounts::{Account, Kind};
-use crate::{data::{self, Section}, media::{self, Length}, overlay, net, store::{self, History, Picks, Watched}, update, vlc::Meter};
+use crate::{data::{self, Section}, media::{self, Length}, order, overlay, net, shows, store::{self, History, Picks, Watched}, update, vlc::Meter};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
@@ -597,6 +597,114 @@ fn sections() {
     for (i, (title, _, section)) in l.items().zip(cases) {
         assert_eq!((i.section, i.is_live()), (section, section == Live), "{title}");
     }
-    assert_eq!(l.groups[0].counts, [3, 3, 4, 10]);
+    // The four episodes are of one show.
+    assert_eq!((l.groups[0].counts, l.shows.len()), ([3, 3, 1, 7], 1));
     assert_eq!(data::filter(&l, Series, |_| true, "show"), [4, 5, 6, 7]);
+}
+
+#[test]
+fn episodes_in_titles() {
+    for (title, name, season, number) in [
+        ("Alex S02E01", "Alex", 2, 1),
+        ("Alex - S01E06", "Alex", 1, 6),
+        ("Hassel S01 E09", "Hassel", 1, 9),
+        ("SE - Bron (2011) S03E10 - Slutet", "SE - Bron (2011)", 3, 10),
+        ("Show 2x05", "Show", 2, 5),
+        ("Päivä s1 e12", "Päivä", 1, 12),
+        ("Show S01EP04", "Show", 1, 4),
+        ("Show S01E01E02", "Show", 1, 1),
+        ("Show Season 2 Episode 14", "Show", 2, 14),
+        ("Serie Staffel 1 Folge 3", "Serie", 1, 3),
+        ("Doku S2024E117", "Doku", 2024, 117),
+        ("Show EP07", "Show", 1, 7),
+        ("Show Episode 8", "Show", 1, 8),
+        ("EP03 - Jakten", "", 1, 3),
+        ("S01E02", "", 1, 2),
+    ] {
+        let p = shows::place(title).unwrap_or_else(|| panic!("{title}"));
+        assert_eq!((shows::name(title), p.season, p.number), (name, season, number), "{title}");
+    }
+    for title in ["Film (2024)", "Ocean's 11", "E3 2024", "1920x1080", "Se7en", "Apollo 13", "S.W.A.T.", "", "É", "Season"] {
+        assert_eq!(shows::place(title), None, "{title}");
+    }
+    assert!(shows::nameless("EP03 - Jakten") && !shows::nameless("Film") && !shows::nameless("Alex S01E01"));
+}
+
+fn playlist_of(titles: &[(&str, &str, &str)]) -> data::Playlist {
+    data::parse_playlist(titles.iter().fold("#EXTM3U\n".into(), |s, (g, t, u)| s + &format!("#EXTINF:-1 group-title=\"{g}\",{t}\nhttp://h.test/{u}\n")))
+}
+
+#[test]
+fn shows_of_a_playlist() {
+    // As in a real playlist: nameless ones in a row, seasons in any order, and one name written in two ways.
+    let l = playlist_of(&[
+        ("Nordic", "EP01 - 23 September 2009", "series/u/p/1.mkv"),
+        ("Nordic", "EP02 - Gripanden", "series/u/p/2.mkv"),
+        ("Nordic", "EP01 - Other", "series/u/p/3.mkv"),
+        ("Nordic", "Alex S02E01", "series/u/p/4.mkv"),
+        ("Nordic", "Alex S02E02", "series/u/p/5.mkv"),
+        ("Nordic", "Alex - S01E02", "series/u/p/6.mkv"),
+        ("Nordic", "Alex - S01E01", "series/u/p/7.mkv"),
+        ("Nordic", "Alex S01E01 4K", "series/u/p/8.mkv"),
+        ("English", "Alex S01E01", "series/u/p/9.mkv"),
+        ("English", "Film", "movie/u/p/10.mkv"),
+    ]);
+    let shows: Vec<(&str, usize)> = l.shows.iter().map(|s| (s.name.as_str(), s.episodes.len())).collect();
+    assert_eq!(shows, [("(no series name) 23 September 2009", 2), ("(no series name) Other", 1), ("Alex", 5), ("Alex", 1)]);
+    assert_eq!((l.groups[0].counts, l.groups[1].counts), ([0, 0, 3, 3], [0, 1, 1, 2]));
+    let alex = &l.shows[2];
+    assert_eq!(alex.episodes.iter().map(|e| e.item).collect::<Vec<_>>(), [6, 7, 5, 3, 4]);
+    assert_eq!((alex.seasons(), alex.size()), (vec![1, 2], "2 seasons, 5 episodes".to_string()));
+    // The next episode is not a copy of this one, goes on in the next season, and ends with the last.
+    assert_eq!((alex.after(6), alex.after(7), alex.after(5), alex.after(4)), (Some(5), Some(5), Some(3), None));
+    assert_eq!((l.show_of(4), l.show_of(9)), (Some(2), None));
+    // Every "EP01" would be a copy of every other one.
+    assert_eq!((data::versions(&l, 0), data::versions(&l, 6).len()), (vec![0], 3));
+    let gone = data::moved(&l, "a", [("a/series/77", "EP01 - Other"), ("a/series/78", "Alex S02E02")].into_iter());
+    assert_eq!(gone.len(), 2);
+    let twice = playlist_of(&[("A", "EP01", "series/u/p/1.mkv"), ("B", "EP01", "series/u/p/2.mkv")]);
+    assert!(data::moved(&twice, "a", [("a/series/77", "EP01")].into_iter()).is_empty());
+}
+
+#[test]
+fn sorting() {
+    let l = playlist_of(&[("G", "beta (2001)", "movie/u/p/30.mkv"), ("G", "Alpha", "movie/u/p/10.mkv"), ("G", "|| Gamma (1999)", "movie/u/p/20.mkv")]);
+    let sorted = |down, key: &dyn Fn(usize) -> Option<u64>| {
+        let mut rows = vec![0, 1, 2];
+        order::sort(&mut rows, down, |n| key(*n));
+        rows
+    };
+    let name = |n| Some(l.place_by_name(n) as u64);
+    assert_eq!((sorted(false, &name), sorted(true, &name)), (vec![1, 0, 2], vec![2, 0, 1]));
+    let added = |n| order::number(l.item(n).url);
+    assert_eq!((sorted(false, &added), sorted(true, &added)), (vec![1, 2, 0], vec![0, 2, 1]));
+    // Titles without a year come last both ways.
+    let year = |n| order::year(l.item(n).title).map(u64::from);
+    assert_eq!((sorted(false, &year), sorted(true, &year)), (vec![2, 0, 1], vec![0, 2, 1]));
+    assert_eq!((order::year("Blade Runner 2049 (2017) 4K"), order::year("Film 2024"), order::year("1917"), order::year("Film (1080)")), (Some(2017), Some(2024), None, None));
+    assert_eq!((order::number("http://h.test/live/u/p/77.ts?x=1"), order::number("http://h.test/a/list.m3u")), (Some(77), None));
+}
+
+#[test]
+fn finding_covers() {
+    use crate::finder::{About, read_tmdb, read_tvmaze};
+    let film = |t: &str| About::film(t).map(|a| (a.name, a.year));
+    let is = |n: &str, y| Some((n.to_string(), y));
+    assert_eq!(film("SE - Sagan om ringen (2001) 4K"), is("Sagan om ringen", Some(2001)));
+    assert_eq!(film("|EN| Film 2024 HEVC"), is("Film", Some(2024)));
+    assert_eq!((film("1917"), film("Blade Runner 2049 (2017)")), (is("1917", None), is("Blade Runner 2049", Some(2017))));
+    assert_eq!((film("4K"), About::show("(no series name) Jakten")), (None, None));
+    let alex = About::show("Alex (2017)").unwrap();
+    let maze = br#"[{"score":1,"show":{"name":"Alexander","premiered":"2017-01-01","image":{"medium":"https://i.test/0.jpg"}}},
+        {"score":0.9,"show":{"name":"Alex","premiered":"1999-01-01","image":{"medium":"https://i.test/1.jpg"}}},
+        {"score":0.8,"show":{"name":"ALEX","premiered":"2017-09-01","image":{"medium":"https://i.test/2.jpg"}}},
+        {"score":0.7,"show":{"name":"Alex","premiered":null,"image":null}}]"#;
+    assert_eq!(read_tvmaze(maze, &alex).as_deref(), Some("https://i.test/2.jpg"));
+    assert_eq!((read_tvmaze(b"[]", &alex), read_tvmaze(b"<html>", &alex)), (None, None));
+    let tmdb = r#"{"results":[{"title":"Else","original_title":"Other","release_date":"2001-12-10","poster_path":"/a.jpg"},
+        {"title":"The Ring","original_title":"Ringen","release_date":"2002-01-10","poster_path":"/b.jpg"}]}"#;
+    assert_eq!(read_tmdb(tmdb.as_bytes(), &About::film("Ringen (2001)").unwrap()).as_deref(), Some("https://image.tmdb.org/t/p/w342/b.jpg"));
+    assert_eq!(read_tmdb(tmdb.as_bytes(), &About::film("Ringen (1995)").unwrap()), None);
+    // The two services give different answers, so neither stands in for the other.
+    assert!(alex.id("") != alex.id("k") && !About::film("Film").unwrap().possible("") && alex.possible(""));
 }

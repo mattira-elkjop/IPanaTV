@@ -2,13 +2,16 @@
 //! IPanaTV: browse a playlist, watch with the built-in VLC engine, and resume where you stopped.
 mod accounts;
 mod data;
+mod finder;
 mod images;
 mod media;
 mod net;
 mod overlay;
+mod order;
 mod player_page;
 mod playlists;
 mod secret;
+mod shows;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -20,6 +23,8 @@ use accounts::Account;
 use data::{Guide, Playlist, Section};
 use eframe::egui::{self, Align, Button, Key, Label, Layout, Panel, RichText, Sense, TextEdit, Ui};
 use egui_extras::{Column, TableBuilder};
+use finder::About;
+use order::{Only, Sort};
 use player_page::{Playing, Start};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -34,7 +39,6 @@ const THUMB: egui::Vec2 = egui::vec2(56.0, 34.0);
 const COVER: egui::Vec2 = egui::vec2(150.0, 225.0);
 const COVER_TEXT: f32 = 44.0;
 const NOT_SAVED: &str = "Your watch history or favourites could not be saved. Is the disk full? The earlier copy is kept.";
-/// Older copies are refreshed when the app opens.
 /// After a refresh that failed, the next one waits this long.
 const RETRY: Duration = Duration::from_secs(1800);
 
@@ -59,9 +63,27 @@ enum View {
     Favourites,
     Continue,
     History,
+    /// The episodes of a series, by its number.
+    Show(usize),
+}
+
+/// What a line of the list stands for, with its number in the playlist or in the history.
+#[derive(Clone, Copy, PartialEq)]
+enum Row {
+    Item(usize),
+    Show(usize),
+    Past(usize),
 }
 
 enum Act {
+    /// Opens a series.
+    Open(usize),
+    Back,
+    Season(Option<u16>),
+    Episode(usize),
+    FavouriteShow(usize),
+    Sort(Sort, bool),
+    Only(Only),
     Show(View),
     Section(Section),
     Select(usize),
@@ -100,8 +122,19 @@ struct App {
     history: History,
     downloads: Downloads,
     picks: AllPicks,
-    /// The favourites that are in the playlist, as item numbers.
-    favourites: Vec<usize>,
+    /// The favourites that are in the playlist.
+    favourites: Vec<Row>,
+    /// The view, search and row to go back to from a series.
+    back: Option<(View, String, Option<usize>)>,
+    /// The season on screen, or all.
+    season: Option<u16>,
+    /// When a series was opened. The second half of a double click must not start an episode.
+    entered: Option<Instant>,
+    only: Only,
+    /// The addresses have the provider's numbers, which tell what was added last.
+    numbered: bool,
+    /// By key of the title that is playing, the episode after it.
+    after: (String, Option<usize>),
     /// Categories in the user's order, and by category whether it is hidden.
     groups: Vec<usize>,
     hidden: Vec<bool>,
@@ -119,8 +152,7 @@ struct App {
     /// Seconds from the start of the program until the window and until the playlist were there.
     opened: [Option<f32>; 2],
     view: View,
-    /// Item numbers, or history entry numbers in the two history views.
-    rows: Vec<usize>,
+    rows: Vec<Row>,
     /// In the history views, the playlist item behind each row, if it is still there.
     found: Vec<Option<usize>>,
     /// Covers per line in the grid, for the arrow keys.
@@ -227,6 +259,12 @@ impl App {
             tried: [None; 2],
             opened: [None; 2],
             view: View::All,
+            back: None,
+            season: None,
+            entered: None,
+            only: Only::Everything,
+            numbered: false,
+            after: Default::default(),
             rows: vec![],
             found: vec![],
             columns: 1,
@@ -285,7 +323,7 @@ impl App {
         (self.playlist, self.guide) = Default::default();
         (self.view, self.search, self.group_search, self.status) = (View::All, String::new(), String::new(), String::new());
         self.scroll_to = Some(0);
-        self.edit_groups = false;
+        (self.edit_groups, self.back, self.season, self.only) = (false, None, None, Only::Everything);
         self.arrange();
         self.update_rows();
         self.loading = [false; 2];
@@ -382,15 +420,22 @@ impl App {
             let result = match what {
                 What::Playlist(r) => r.map(|list| {
                     // A refresh may come by itself, so the chosen title stays chosen.
-                    let id = self.account.id.clone();
-                    let chosen = self.selected.filter(|_| !self.in_history()).and_then(|row| self.rows.get(row)).map(|n| data::key(&id, self.playlist.item(*n).url));
+                    let chosen = self.selected.filter(|_| !self.in_history()).and_then(|row| self.rows.get(row)).map(|r| self.key_of(*r));
+                    let show = if let View::Show(n) = self.view { Some(self.key_of(Row::Show(n))) } else { None };
                     let row = self.selected.filter(|_| self.in_history());
                     self.playlist = list;
                     self.follow_moved();
                     self.arrange();
+                    if let Some(key) = show {
+                        // The series may have another number now, or be gone.
+                        match (0..self.playlist.shows.len()).find(|n| self.key_of(Row::Show(*n)) == key) {
+                            Some(n) => self.view = View::Show(n),
+                            None => self.leave_show(),
+                        }
+                    }
                     self.update_rows();
                     self.selected = match chosen {
-                        Some(key) => self.rows.iter().position(|n| data::key(&id, self.playlist.item(*n).url) == key),
+                        Some(key) => self.rows.iter().position(|r| self.key_of(*r) == key),
                         None => row.filter(|r| *r < self.rows.len()),
                     };
                     self.opened[1] = self.opened[1].or_else(running_for);
@@ -501,7 +546,7 @@ impl App {
             self.save_history();
         }
         let Some(picks) = self.picks.0.get_mut(&self.account.id) else { return };
-        let new = data::moved(&self.playlist, &self.account.id, picks.favourites.iter().map(|f| (f.key.as_str(), f.title.as_str())));
+        let new = data::moved(&self.playlist, &self.account.id, picks.favourites.iter().filter(|f| !f.key.contains("/show/")).map(|f| (f.key.as_str(), f.title.as_str())));
         if !new.is_empty() {
             for f in &mut picks.favourites {
                 if let Some(key) = new.get(&f.key) {
@@ -539,16 +584,153 @@ impl App {
         if !left.is_empty() {
             for (n, i) in self.playlist.items().enumerate() {
                 if let Some(place) = left.remove(data::key(&self.account.id, i.url).as_str()) {
-                    found.push((place, n));
+                    found.push((place, Row::Item(n)));
+                }
+            }
+            if left.keys().any(|k| k.contains("/show/")) {
+                for n in 0..self.playlist.shows.len() {
+                    if let Some(place) = left.remove(self.key_of(Row::Show(n)).as_str()) {
+                        found.push((place, Row::Show(n)));
+                    }
                 }
             }
         }
-        found.sort();
+        self.after = Default::default();
+        self.numbered = self.playlist.items().take(200).any(|i| order::number(i.url).is_some());
+        found.sort_by_key(|f| f.0);
         self.favourites = found.into_iter().map(|(_, n)| n).collect();
     }
 
-    fn is_favourite(&self, url: &str) -> bool {
-        self.picks.0.get(&self.account.id).is_some_and(|p| !p.favourites.is_empty() && p.has(&data::key(&self.account.id, url)))
+    fn is_favourite(&self, row: Row) -> bool {
+        self.picks.0.get(&self.account.id).is_some_and(|p| !p.favourites.is_empty() && p.has(&self.key_of(row)))
+    }
+
+    /// What identifies the title of a row, also after the playlist has changed.
+    fn key_of(&self, row: Row) -> String {
+        match row {
+            Row::Item(n) => data::key(&self.account.id, self.playlist.item(n).url),
+            Row::Show(n) => {
+                let show = &self.playlist.shows[n];
+                data::show_key(&self.account.id, &self.playlist.groups[show.group].name, &show.name)
+            }
+            Row::Past(n) => self.history.entries[n].key.clone(),
+        }
+    }
+
+    fn title_of(&self, row: Row) -> &str {
+        match row {
+            Row::Item(n) => self.playlist.item(n).title,
+            Row::Show(n) => &self.playlist.shows[n].name,
+            Row::Past(n) => &self.history.entries[n].title,
+        }
+    }
+
+    fn leave_show(&mut self) {
+        let (view, search, row) = self.back.take().unwrap_or((View::All, String::new(), None));
+        (self.view, self.search) = (view, search);
+        self.update_rows();
+        self.selected = row.filter(|r| *r < self.rows.len());
+        self.scroll_to = self.selected;
+    }
+
+    /// Where to go on in a series: the episode watched last, or the next one if that is finished.
+    /// Also how many of its episodes have been started.
+    fn next_up(&self, show: usize) -> (Option<usize>, usize) {
+        let show = &self.playlist.shows[show];
+        let watched: HashMap<&str, &Watched> = self.own_history().map(|(_, e)| (e.key.as_str(), e)).collect();
+        if watched.is_empty() {
+            return (show.episodes.first().map(|e| e.item as usize), 0);
+        }
+        let mut seen: Vec<(&Watched, usize)> = vec![];
+        for e in &show.episodes {
+            let key = data::key(&self.account.id, self.playlist.item(e.item as usize).url);
+            seen.extend(watched.get(key.as_str()).map(|w| (*w, e.item as usize)));
+        }
+        let next = match seen.iter().max_by_key(|(w, _)| w.last) {
+            Some((w, item)) if w.finished() => show.after(*item).or(Some(*item)),
+            Some((_, item)) => Some(*item),
+            None => show.episodes.first().map(|e| e.item as usize),
+        };
+        (next, seen.len())
+    }
+
+    /// The episode after the one that is playing.
+    pub(crate) fn next_episode(&mut self) -> Option<usize> {
+        let key = &self.playing.as_ref()?.key;
+        if self.after.0 != *key {
+            let next = self.find(key).and_then(|n| self.playlist.shows[self.playlist.show_of(n)?].after(n));
+            self.after = (key.clone(), next);
+        }
+        self.after.1
+    }
+
+    pub(crate) fn play_next_episode(&mut self) {
+        let Some(n) = self.next_episode() else { return };
+        // The list follows into the next season.
+        if let View::Show(show) = self.view
+            && self.season.is_some()
+            && let Some(e) = self.playlist.shows[show].episodes.iter().find(|e| e.item as usize == n)
+            && self.season != Some(e.season)
+        {
+            self.season = Some(e.season);
+            self.update_rows();
+        }
+        if let Some(row) = self.rows.iter().position(|r| *r == Row::Item(n)) {
+            (self.selected, self.scroll_to) = (Some(row), Some(row));
+        }
+        self.play_item(n, Start::Resume);
+    }
+
+    /// Whether a row passes the chosen filter.
+    fn passes(&self, row: Row, watched: &std::collections::HashSet<&str>) -> bool {
+        let each = |n: usize| {
+            let i = self.playlist.item(n);
+            match self.only {
+                Only::Everything => true,
+                Only::New => watched.is_empty() || !watched.contains(data::key(&self.account.id, i.url).as_str()),
+                Only::Uhd => data::weight(i.title) >= 75 || data::weight(&self.playlist.groups[i.group].name) >= 75,
+            }
+        };
+        match row {
+            Row::Item(n) => each(n),
+            // A series is new until one of its episodes has been started.
+            Row::Show(n) if self.only == Only::New => self.playlist.shows[n].episodes.iter().all(|e| each(e.item as usize)),
+            Row::Show(n) => self.playlist.shows[n].episodes.iter().any(|e| each(e.item as usize)),
+            Row::Past(_) => true,
+        }
+    }
+
+    fn sort_rows(&mut self) {
+        let down = self.settings.descending;
+        let mut rows = std::mem::take(&mut self.rows);
+        let list = &self.playlist;
+        // A series goes by its newest or last watched episode.
+        let best = |row: &Row, value: &dyn Fn(usize) -> Option<u64>| match row {
+            Row::Item(n) => value(*n),
+            Row::Show(s) => list.shows[*s].episodes.iter().filter_map(|e| value(e.item as usize)).max(),
+            Row::Past(_) => None,
+        };
+        match self.settings.sort {
+            Sort::Playlist if down => rows.reverse(),
+            Sort::Playlist => {}
+            Sort::Name => order::sort(&mut rows, down, |row| match row {
+                Row::Item(n) => Some(list.place_by_name(*n)),
+                Row::Show(s) => list.shows[*s].episodes.first().map(|e| list.place_by_name(e.item as usize)),
+                Row::Past(_) => None,
+            }),
+            Sort::Added => order::sort(&mut rows, down, |row| best(row, &|n| order::number(list.item(n).url))),
+            Sort::Year => order::sort(&mut rows, down, |row| match row {
+                Row::Show(s) => order::year(&list.shows[*s].name),
+                row => order::year(self.title_of(*row)),
+            }),
+            Sort::Watched => {
+                let last: HashMap<&str, i64> = self.own_history().map(|(_, e)| (e.key.as_str(), e.last)).collect();
+                if !last.is_empty() {
+                    order::sort(&mut rows, down, |row| best(row, &|n| last.get(data::key(&self.account.id, list.item(n).url).as_str()).map(|t| *t as u64)));
+                }
+            }
+        }
+        self.rows = rows;
     }
 
     pub(crate) fn toggle_favourite(&mut self, key: &str, title: &str) {
@@ -578,22 +760,43 @@ impl App {
         let words = data::words(&self.search);
         let history = |unfinished: bool| {
             let keep = |e: &Watched| (!unfinished || e.resume().is_some()) && data::has_words(&e.title.to_lowercase(), &words);
-            self.own_history().filter(|(_, e)| keep(e)).map(|(n, _)| n).collect()
+            self.own_history().filter(|(_, e)| keep(e)).map(|(n, _)| Row::Past(n)).collect()
+        };
+        // Episodes are shown as their series.
+        let mut shown = vec![false; self.playlist.shows.len()];
+        let mut sorted = |found: Vec<usize>| -> Vec<Row> {
+            let row = |n| match self.playlist.show_of(n) {
+                Some(s) => (!std::mem::replace(&mut shown[s], true)).then_some(Row::Show(s)),
+                None => Some(Row::Item(n)),
+            };
+            found.into_iter().filter_map(row).collect()
         };
         self.rows = match &self.view {
-            View::All => data::filter(&self.playlist, self.section(), |g| !self.hidden[g], &self.search),
+            View::All => sorted(data::filter(&self.playlist, self.section(), |g| !self.hidden[g], &self.search)),
             View::Group(name) => match self.playlist.groups.iter().position(|g| g.name == *name) {
-                Some(g) => data::filter(&self.playlist, self.section(), |n| n == g, &self.search),
+                Some(g) => sorted(data::filter(&self.playlist, self.section(), |n| n == g, &self.search)),
                 None => vec![],
             },
-            View::Favourites => self.favourites.iter().copied().filter(|n| data::has_words(&self.playlist.item(*n).title.to_lowercase(), &words)).collect(),
+            View::Favourites => self.favourites.iter().copied().filter(|r| data::has_words(&self.title_of(*r).to_lowercase(), &words)).collect(),
+            View::Show(s) => {
+                // A search goes through all seasons.
+                let fits = |e: &&shows::Episode| if words.is_empty() { self.season.is_none_or(|s| s == e.season) } else { data::has_words(&self.playlist.item(e.item as usize).title.to_lowercase(), &words) };
+                self.playlist.shows[*s].episodes.iter().filter(fits).map(|e| Row::Item(e.item as usize)).collect()
+            }
             View::Continue => history(true),
             View::History => history(false),
         };
+        if self.sortable() {
+            if self.only != Only::Everything {
+                let watched = self.own_history().map(|(_, e)| e.key.as_str()).collect();
+                self.rows = self.rows.iter().copied().filter(|r| self.passes(*r, &watched)).collect();
+            }
+            self.sort_rows();
+        }
         self.found.clear();
         if self.in_history() {
             // One pass over the playlist, instead of a search per row.
-            let keys: HashMap<&str, usize> = self.rows.iter().enumerate().map(|(row, n)| (self.history.entries[*n].key.as_str(), row)).collect();
+            let keys: HashMap<&str, usize> = self.rows.iter().enumerate().filter_map(|(row, r)| if let Row::Past(n) = r { Some((self.history.entries[*n].key.as_str(), row)) } else { None }).collect();
             let mut found = vec![None; self.rows.len()];
             for (n, i) in self.playlist.items().enumerate() {
                 if let Some(row) = keys.get(data::key(&self.account.id, i.url).as_str()) {
@@ -607,7 +810,7 @@ impl App {
     /// Makes a change that affects the list, and keeps the same title selected.
     fn keep_selection(&mut self, change: impl FnOnce(&mut Self)) {
         let row = self.selected;
-        let entry = |app: &Self, r: usize| app.rows.get(r).and_then(|n| app.history.entries.get(*n)).map(|e| e.key.clone());
+        let entry = |app: &Self, r: usize| app.entry_at(r).map(|e| e.key.clone());
         let key = row.filter(|_| self.in_history()).and_then(|r| entry(self, r));
         change(self);
         self.update_rows();
@@ -620,11 +823,67 @@ impl App {
 
     /// The playlist item behind a row. A history entry may no longer be in the playlist.
     fn item_at(&self, row: usize) -> Option<usize> {
-        if self.in_history() { *self.found.get(row)? } else { self.rows.get(row).copied() }
+        match *self.rows.get(row)? {
+            Row::Item(n) => Some(n),
+            Row::Show(_) => None,
+            Row::Past(_) => *self.found.get(row)?,
+        }
+    }
+
+    /// The history entry of a row.
+    fn entry_at(&self, row: usize) -> Option<&Watched> {
+        if let Row::Past(n) = self.rows.get(row)? { self.history.entries.get(*n) } else { None }
+    }
+
+    fn show_at(&self, row: usize) -> Option<usize> {
+        if let Row::Show(n) = self.rows.get(row)? { Some(*n) } else { None }
+    }
+
+    /// The history goes by time and a series by episode. Everything else can be sorted.
+    fn sortable(&self) -> bool {
+        matches!(self.view, View::All | View::Group(_) | View::Favourites)
     }
 
     fn act(&mut self, act: Act) {
+        if matches!(act, Act::Play { .. } | Act::Select(_)) && self.entered.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) {
+            return;
+        }
         match act {
+            Act::Open(show) => {
+                let search = std::mem::take(&mut self.search);
+                self.back = Some((self.view.clone(), search, self.selected));
+                self.entered = Some(Instant::now());
+                self.view = View::Show(show);
+                let next = self.next_up(show).0;
+                let seasons = self.playlist.shows[show].seasons();
+                let of = |n: usize| self.playlist.shows[show].episodes.iter().find(|e| e.item as usize == n).map(|e| e.season);
+                self.season = if seasons.len() > 1 { next.and_then(of) } else { None };
+                self.update_rows();
+                self.selected = self.rows.iter().position(|r| Some(*r) == next.map(Row::Item));
+                self.scroll_to = self.selected;
+            }
+            Act::Back => self.leave_show(),
+            Act::Season(season) => {
+                self.season = season;
+                self.scroll_to = Some(0);
+                self.update_rows();
+            }
+            Act::Episode(n) => self.play_item(n, Start::Resume),
+            Act::FavouriteShow(n) => {
+                let (key, title) = (self.key_of(Row::Show(n)), self.playlist.shows[n].name.clone());
+                self.toggle_favourite(&key, &title);
+            }
+            Act::Sort(sort, down) => {
+                (self.settings.sort, self.settings.descending) = (sort, down);
+                self.settings.save();
+                self.scroll_to = Some(0);
+                self.update_rows();
+            }
+            Act::Only(only) => {
+                self.only = only;
+                self.scroll_to = Some(0);
+                self.update_rows();
+            }
             Act::Show(view) => {
                 self.view = view;
                 self.scroll_to = Some(0);
@@ -637,12 +896,19 @@ impl App {
                 self.scroll_to = Some(0);
                 self.update_rows();
             }
-            Act::Select(row) => self.selected = Some(row),
+            Act::Select(row) => match self.show_at(row) {
+                Some(show) => {
+                    self.selected = Some(row);
+                    self.act(Act::Open(show));
+                }
+                None => self.selected = Some(row),
+            },
             Act::Covers(on) => {
                 self.settings.covers = on;
                 self.settings.save();
                 self.scroll_to = self.selected;
             }
+            Act::Play { row, .. } if self.show_at(row).is_some() => self.act(Act::Select(row)),
             Act::Play { row, start } => match self.item_at(row) {
                 Some(n) => {
                     self.selected = Some(row);
@@ -669,7 +935,7 @@ impl App {
                 self.toggle_favourite(&key, &title);
             }
             Act::MoveFavourite { row, to } => {
-                let key = |r: usize| data::key(&self.account.id, self.playlist.item(self.rows[r]).url);
+                let key = |r: usize| self.key_of(self.rows[r]);
                 if row.max(to) < self.rows.len() {
                     let (key, beside) = (key(row), key(to));
                     self.own_picks().move_favourite(&key, &beside);
@@ -718,7 +984,10 @@ impl App {
             Act::Forget(key) => {
                 self.history.entries.retain(|e| e.key != key);
                 self.save_history_after_delete();
+                // The next title takes its place in the history. Elsewhere the same one stays selected.
+                let row = self.selected;
                 self.update_rows();
+                self.selected = row.and_then(|r| Some(r.min(self.rows.len().checked_sub(1)?)));
             }
             Act::ClearHistory => {
                 let own = format!("{}/", self.account.id);
@@ -826,11 +1095,16 @@ impl App {
     }
 
     fn sidebar(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
+        // Within a series, the place it was opened from stays marked.
+        let here = match (&self.view, &self.back) {
+            (View::Show(_), Some((view, ..))) => view.clone(),
+            (view, _) => view.clone(),
+        };
         let waiting = self.own_history().filter(|(_, e)| e.resume().is_some()).count();
         let watched = self.own_history().count();
         let mut entry = |ui: &mut Ui, view: View, name: &str, count: usize| {
             let text = RichText::new(format!("{name}  ({count})"));
-            if ui.add(Button::selectable(self.view == view, text).truncate().min_size(egui::vec2(ui.available_width(), 0.0))).clicked() {
+            if ui.add(Button::selectable(here == view, text).truncate().min_size(egui::vec2(ui.available_width(), 0.0))).clicked() {
                 acts.push(Act::Show(view));
             }
         };
@@ -843,7 +1117,7 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().button_padding.x = 7.0;
             ui.spacing_mut().item_spacing.x = 2.0;
-            let browsing = !matches!(self.view, View::Favourites | View::Continue | View::History);
+            let browsing = !matches!(here, View::Favourites | View::Continue | View::History);
             for s in Section::EVERY {
                 let any = self.playlist.groups.iter().any(|g| g.count(s) > 0);
                 if ui.add_enabled(any, Button::selectable(browsing && s == section, s.name())).clicked() {
@@ -851,7 +1125,7 @@ impl App {
                 }
             }
         });
-        let all = ["All channels", "All movies", "All episodes", "All titles"][section as usize];
+        let all = ["All channels", "All movies", "All series", "All titles"][section as usize];
         entry(ui, View::All, all, self.titles(section));
         acts.extend(chosen);
         ui.horizontal(|ui| {
@@ -883,7 +1157,7 @@ impl App {
                 if !self.edit_groups {
                     let view = View::Group(g.name.clone());
                     let text = RichText::new(format!("{}  ({})", g.name, g.count(section)));
-                    let button = ui.add(Button::selectable(self.view == view, text).truncate().min_size(egui::vec2(ui.available_width(), 0.0)));
+                    let button = ui.add(Button::selectable(here == view, text).truncate().min_size(egui::vec2(ui.available_width(), 0.0)));
                     if button.clicked() {
                         acts.push(Act::Show(view));
                     }
@@ -955,19 +1229,31 @@ impl App {
                     let r = row.index();
                     row.set_selected(self.selected == Some(r));
                     if history {
-                        let e = &self.history.entries[self.rows[r]];
+                        let Row::Past(n) = self.rows[r] else { return };
+                        let e = &self.history.entries[n];
                         let logo = self.found[r].map_or("", |n| self.playlist.item(n).logo);
-                        row.col(|ui| thumb(ui, &mut self.images, logo, &e.title));
+                        row.col(|ui| thumb(ui, &mut self.images, logo, &e.title, || about(&self.playlist, self.found[r]?)));
                         row.col(|ui| cell(ui, &watched_text(e)));
                         row.col(|ui| cell(ui, &when(e.last, "%Y-%m-%d %H:%M")));
-                    } else {
-                        let i = self.playlist.item(self.rows[r]);
-                        let star = self.is_favourite(i.url);
+                    } else if let Row::Show(n) = self.rows[r] {
+                        let star = self.is_favourite(self.rows[r]);
+                        let show = &self.playlist.shows[n];
                         row.col(|ui| {
                             if ui.add(Button::new(if star { "★" } else { "☆" }).frame(false)).on_hover_text("Favourite").clicked() {
-                                acts.push(Act::Favourite(self.rows[r]));
+                                acts.push(Act::FavouriteShow(n));
                             }
-                            thumb(ui, &mut self.images, i.logo, i.title);
+                            thumb(ui, &mut self.images, self.playlist.show_logo(n), &show.name, || About::show(&show.name));
+                        });
+                        row.col(|ui| cell(ui, &show.size()));
+                        row.col(|ui| cell(ui, &self.playlist.groups[show.group].name));
+                    } else if let Row::Item(n) = self.rows[r] {
+                        let i = self.playlist.item(n);
+                        let star = self.is_favourite(self.rows[r]);
+                        row.col(|ui| {
+                            if ui.add(Button::new(if star { "★" } else { "☆" }).frame(false)).on_hover_text("Favourite").clicked() {
+                                acts.push(Act::Favourite(n));
+                            }
+                            thumb(ui, &mut self.images, i.logo, i.title, || about(&self.playlist, n));
                         });
                         row.col(|ui| {
                             if i.is_live() {
@@ -979,6 +1265,7 @@ impl App {
                         row.col(|ui| cell(ui, &self.playlist.groups[i.group].name));
                     }
                     let response = row.response();
+                    response.context_menu(|ui| self.title_menu(ui, r, acts));
                     if opened(&response) {
                         acts.push(Act::Play { row: r, start: Start::Resume });
                     } else if response.clicked() {
@@ -1004,12 +1291,17 @@ impl App {
             for line in lines {
                 ui.horizontal(|ui| {
                     for r in line * columns..((line + 1) * columns).min(self.rows.len()) {
-                        let (title, logo, note) = if self.in_history() {
-                            let e = &self.history.entries[self.rows[r]];
-                            (e.title.as_str(), self.found[r].map_or("", |n| self.playlist.item(n).logo), watched_text(e))
-                        } else {
-                            let i = self.playlist.item(self.rows[r]);
-                            (i.title, i.logo, self.history.get(&data::key(&self.account.id, i.url)).filter(|e| !e.live).map(watched_text).unwrap_or_default())
+                        let list = &self.playlist;
+                        let (title, logo, note) = match self.rows[r] {
+                            Row::Past(n) => {
+                                let e = &self.history.entries[n];
+                                (e.title.as_str(), self.found[r].map_or("", |n| list.item(n).logo), watched_text(e))
+                            }
+                            Row::Item(n) => {
+                                let i = list.item(n);
+                                (i.title, i.logo, self.history.get(&data::key(&self.account.id, i.url)).filter(|e| !e.live).map(watched_text).unwrap_or_default())
+                            }
+                            Row::Show(n) => (list.shows[n].name.as_str(), list.show_logo(n), list.shows[n].size()),
                         };
                         let (rect, response) = ui.allocate_exact_size(cell, Sense::click());
                         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
@@ -1018,8 +1310,12 @@ impl App {
                         } else if response.hovered() {
                             ui.painter().rect_filled(rect.expand(3.0), 6.0, ui.visuals().widgets.hovered.weak_bg_fill);
                         }
-                        self.images.paint(ui, egui::Rect::from_min_size(rect.min, COVER), logo, title);
-                        if !self.in_history() && self.is_favourite(self.playlist.item(self.rows[r]).url) {
+                        self.images.paint(ui, egui::Rect::from_min_size(rect.min, COVER), logo, title, || match self.rows[r] {
+                            Row::Show(n) => About::show(&list.shows[n].name),
+                            Row::Item(n) => about(list, n),
+                            Row::Past(_) => about(list, self.found[r]?),
+                        });
+                        if !self.in_history() && self.is_favourite(self.rows[r]) {
                             let at = rect.min + egui::vec2(COVER.x - 16.0, 16.0);
                             ui.painter().circle_filled(at, 13.0, egui::Color32::from_black_alpha(180));
                             ui.painter().text(at, egui::Align2::CENTER_CENTER, "★", egui::FontId::proportional(18.0), egui::Color32::GOLD);
@@ -1030,6 +1326,7 @@ impl App {
                         inner.add(Label::new(title).selectable(false).truncate());
                         inner.add(Label::new(RichText::new(note).small().weak()).selectable(false).truncate());
                         let response = response.on_hover_text(title);
+                        response.context_menu(|ui| self.title_menu(ui, r, acts));
                         if opened(&response) {
                             acts.push(Act::Play { row: r, start: Start::Resume });
                         } else if response.clicked() {
@@ -1042,8 +1339,37 @@ impl App {
         self.grid_top = out.state.clamped_offset().y;
     }
 
+    /// What a right click on a title offers.
+    fn title_menu(&self, ui: &mut Ui, r: usize, acts: &mut Vec<Act>) {
+        let Some(row) = self.rows.get(r).copied() else { return };
+        if let Row::Show(n) = row {
+            if ui.button("Show the episodes").clicked() {
+                acts.push(Act::Open(n));
+            }
+        } else if self.item_at(r).is_some() && ui.button("Play").clicked() {
+            acts.push(Act::Play { row: r, start: Start::Resume });
+        }
+        if let Some(pick) = self.show_at(r).map(Row::Show).or(self.item_at(r).map(Row::Item)) {
+            let name = if self.is_favourite(pick) { "Remove from favourites" } else { "Add to favourites" };
+            if ui.button(name).clicked() {
+                acts.extend(favourite(pick));
+            }
+        }
+        // Also from the ordinary lists, where the watched part is shown.
+        let key = if let Row::Show(_) = row { None } else { Some(self.key_of(row)) };
+        if let Some(e) = key.and_then(|k| self.history.get(&k)) {
+            let tip = "Also forgets where you stopped";
+            if ui.button("Remove from history").on_hover_text(tip).clicked() {
+                acts.push(Act::Forget(e.key.clone()));
+            }
+        }
+    }
+
     /// The selected title: its cover, and the TV guide for a channel.
     fn details(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
+        if let Some(show) = self.selected.and_then(|r| self.show_at(r)) {
+            return self.show_details(ui, show, acts);
+        }
         let Some(n) = self.selected.and_then(|r| self.item_at(r)) else {
             ui.weak("Select a title to see its cover, or a live channel to see its TV guide.");
             ui.allocate_space(ui.available_size());
@@ -1057,9 +1383,99 @@ impl App {
         let size = size * (height / size.y).clamp(0.0, 1.0);
         ui.horizontal_top(|ui| {
             let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-            self.images.paint(ui, rect, &logo, &title);
+            self.images.paint(ui, rect, &logo, &title, || about(&self.playlist, n));
             let item = self.playlist.item(n);
             ui.vertical(|ui| self.programmes(ui, item));
+        });
+    }
+
+    fn show_details(&mut self, ui: &mut Ui, n: usize, acts: &mut Vec<Act>) {
+        let (next, started) = self.next_up(n);
+        let show = &self.playlist.shows[n];
+        let (width, height) = (ui.available_width(), ui.available_height() - 4.0);
+        let size = egui::vec2(width * 0.4, width * 0.6);
+        let size = size * (height / size.y).clamp(0.0, 1.0);
+        ui.horizontal_top(|ui| {
+            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+            self.images.paint(ui, rect, self.playlist.show_logo(n), &show.name, || About::show(&show.name));
+            ui.vertical(|ui| {
+                ui.add(Label::new(RichText::new(&show.name).heading()).wrap());
+                ui.weak(&self.playlist.groups[show.group].name);
+                ui.label(show.size());
+                if started > 0 {
+                    ui.label(format!("{started} started or watched"));
+                }
+                if ui.button("Show the episodes").on_hover_text("Enter").clicked() {
+                    acts.push(Act::Open(n));
+                }
+                if let Some(next) = next
+                    && ui.add(Button::new(format!("▶ {}", self.playlist.item(next).title)).truncate()).clicked()
+                {
+                    acts.push(Act::Episode(next));
+                }
+            });
+        });
+    }
+
+    /// The name of the open series and its seasons.
+    fn show_header(&mut self, ui: &mut Ui, n: usize, acts: &mut Vec<Act>) {
+        let show = &self.playlist.shows[n];
+        ui.horizontal(|ui| {
+            if ui.button("← Back").on_hover_text("Backspace, or the back button of the mouse").clicked() {
+                acts.push(Act::Back);
+            }
+            let star = self.is_favourite(Row::Show(n));
+            if ui.button(if star { "★" } else { "☆" }).on_hover_text("The whole series as a favourite").clicked() {
+                acts.push(Act::FavouriteShow(n));
+            }
+            ui.add(Label::new(RichText::new(&show.name).heading()).truncate()).on_hover_text(show.size());
+        });
+        let seasons = show.seasons();
+        if seasons.len() > 1 {
+            ui.horizontal_wrapped(|ui| {
+                let all = std::iter::once(None).chain(seasons.into_iter().map(Some));
+                for s in all {
+                    let name = s.map_or("All seasons".to_string(), |s| if s == 0 { "Specials".into() } else { format!("Season {s}") });
+                    if ui.selectable_label(self.season == s && self.search.trim().is_empty(), name).clicked() {
+                        self.search.clear();
+                        acts.push(Act::Season(s));
+                    }
+                }
+            });
+        }
+    }
+
+    fn sort_bar(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
+        ui.horizontal(|ui| {
+            let (now, down) = (self.settings.sort, self.settings.descending);
+            ui.weak("Sort by");
+            let name = |s: Sort| if s == Sort::Playlist && self.view == View::Favourites { "My order" } else { s.name() };
+            egui::ComboBox::from_id_salt("sort").width(120.0).selected_text(name(now)).show_ui(ui, |ui| {
+                for s in Sort::EVERY {
+                    let on = s != Sort::Added || self.numbered;
+                    let line = ui.add_enabled(on, Button::selectable(s == now, name(s)));
+                    let line = line.on_disabled_hover_text("This playlist does not tell what was added when");
+                    let line = match s {
+                        Sort::Added => line.on_hover_text("By the numbers that the provider gives to new titles"),
+                        Sort::Year => line.on_hover_text("If the title has a year, as in \"Film (2024)\""),
+                        _ => line,
+                    };
+                    if line.clicked() {
+                        acts.push(Act::Sort(s, s.usually_down()));
+                    }
+                }
+            });
+            if ui.button(now.directions()[down as usize]).on_hover_text("Change the direction").clicked() {
+                acts.push(Act::Sort(now, !down));
+            }
+            ui.weak("Show");
+            egui::ComboBox::from_id_salt("only").width(100.0).selected_text(self.only.name()).show_ui(ui, |ui| {
+                for o in Only::EVERY {
+                    if ui.selectable_label(o == self.only, o.name()).clicked() {
+                        acts.push(Act::Only(o));
+                    }
+                }
+            });
         });
     }
 
@@ -1166,22 +1582,28 @@ impl App {
         }
         ui.horizontal(|ui| {
             let row = self.selected;
+            let show = row.and_then(|r| self.show_at(r));
             let item = row.and_then(|r| self.item_at(r)).map(|n| self.playlist.item(n));
             let film = item.is_some_and(|i| !i.is_live());
             let key = item.map(|i| data::key(&self.account.id, i.url)).unwrap_or_default();
             let resume = self.history.get(&key).and_then(Watched::resume);
             let play = resume.map_or("▶ Play".to_string(), |ms| format!("▶ Resume at {}", data::clock(ms)));
-            if ui.add_enabled(item.is_some(), Button::new(play)).clicked() {
+            if let Some(show) = show {
+                if ui.button("Show the episodes").on_hover_text("Enter").clicked() {
+                    acts.push(Act::Open(show));
+                }
+            } else if ui.add_enabled(item.is_some(), Button::new(play)).clicked() {
                 acts.push(Act::Play { row: row.unwrap(), start: Start::Resume });
             }
             if resume.is_some() && ui.button("Start over").clicked() {
                 acts.push(Act::Play { row: row.unwrap(), start: Start::Beginning });
             }
-            let star = item.is_some_and(|i| self.is_favourite(i.url));
-            if ui.add_enabled(item.is_some(), Button::new(if star { "★ Favourite" } else { "☆ Favourite" })).on_hover_text("S").clicked() {
-                acts.extend(row.and_then(|r| self.item_at(r)).map(Act::Favourite));
+            let pick = show.map(Row::Show).or(row.and_then(|r| self.item_at(r)).map(Row::Item));
+            let star = pick.is_some_and(|p| self.is_favourite(p));
+            if ui.add_enabled(pick.is_some(), Button::new(if star { "★ Favourite" } else { "☆ Favourite" })).on_hover_text("S").clicked() {
+                acts.extend(pick.and_then(favourite));
             }
-            if let (true, true, Some(row)) = (self.view == View::Favourites, self.search.trim().is_empty(), row) {
+            if let (true, true, Some(row)) = (self.view == View::Favourites && self.settings.sort == Sort::Playlist && !self.settings.descending && self.only == Only::Everything, self.search.trim().is_empty(), row) {
                 for (on, name, to) in [(row > 0, "↑", row.wrapping_sub(1)), (row + 1 < self.rows.len(), "↓", row + 1)] {
                     if ui.add_enabled(on, Button::new(name)).on_hover_text("Move in the favourites").clicked() {
                         acts.push(Act::MoveFavourite { row, to });
@@ -1195,7 +1617,7 @@ impl App {
                 acts.push(Act::PlayFile(row.unwrap()));
             }
             if self.in_history() {
-                let entry = row.and_then(|r| self.rows.get(r)).and_then(|n| self.history.entries.get(*n));
+                let entry = row.and_then(|r| self.entry_at(r));
                 if ui.add_enabled(entry.is_some(), Button::new("Remove from history")).clicked() {
                     acts.push(Act::Forget(entry.unwrap().key.clone()));
                 }
@@ -1204,7 +1626,7 @@ impl App {
                 }
             }
             ui.separator();
-            ui.label(format!("{} titles", self.rows.len()));
+            ui.label(format!("{} title{}", self.rows.len(), if self.rows.len() == 1 { "" } else { "s" }));
             ui.add(Label::new(&self.status).truncate());
         });
     }
@@ -1240,6 +1662,18 @@ impl App {
                 });
             });
             ui.weak("The time counts from the last refresh, also while the app is closed. It waits while something is playing. The buttons at the top refresh at once.");
+            ui.add_space(8.0);
+            ui.separator();
+            let find = ui.checkbox(&mut self.settings.find_covers, "Look for missing covers in public film databases");
+            find.on_hover_text("Only for titles whose own cover does not load. What is found is kept on this computer");
+            ui.weak("Off unless you turn it on. It sends the names of the titles you scroll past, for example \"Alex\", to TVmaze or TMDB. Your playlist, links, username, password and history are never sent.");
+            if self.settings.find_covers {
+                ui.horizontal(|ui| {
+                    ui.label("TMDB API key (optional)");
+                    ui.add(TextEdit::singleline(&mut self.settings.tmdb_key).password(true).hint_text("only series are found without it").desired_width(260.0));
+                });
+                ui.weak("Series come from TVmaze (tvmaze.com) without a key. Films need a free key of your own from themoviedb.org, which is then used for series too. This product uses the TMDB API but is not endorsed or certified by TMDB.");
+            }
             ui.add_space(8.0);
             ui.separator();
             ui.label(format!("Updates (this is version {})", update::VERSION));
@@ -1365,8 +1799,14 @@ impl App {
                 acts.push(Act::Play { row, start: Start::Resume });
             }
             if press(Key::S) {
-                acts.extend(at.and_then(|r| self.item_at(r)).map(Act::Favourite));
+                let pick = at.and_then(|r| self.show_at(r).map(Row::Show).or(self.item_at(r).map(Row::Item)));
+                acts.extend(pick.and_then(favourite));
             }
+        }
+        if let (View::Show(_), false) = (&self.view, modal)
+            && ui.input(|i| i.pointer.button_clicked(egui::PointerButton::Extra1) || !typing && i.key_pressed(Key::Backspace))
+        {
+            acts.push(Act::Back);
         }
         ui.add_enabled_ui(!modal, |ui| {
             Panel::top("top").show(ui, |ui| self.top_bar(ui));
@@ -1376,13 +1816,21 @@ impl App {
             let room = ui.available_width();
             let width = (room * self.settings.side).min(room - 260.0).max(300.0);
             let side = Panel::right("side").resizable(false).exact_size(width).show(ui, |ui| {
+                // In a space of its own, so that nothing in it can widen the panel and move the video.
+                let rect = ui.available_rect_before_wrap();
+                ui.allocate_rect(rect, Sense::hover());
+                let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::Min)));
                 if let Some(s) = status.filter(|_| self.playing.is_some()) {
                     self.player_side(ui, s, modal);
                 }
                 self.details(ui, &mut acts);
             });
             egui::CentralPanel::default().show(ui, |ui| {
-                let hint = if !matches!(self.view, View::Group(_)) { ["Search channels", "Search movies", "Search series", "Search titles"][if self.view == View::All { self.section() as usize } else { 3 }] } else { "Search in this category" };
+                let open = if let View::Show(n) = self.view { Some(n) } else { None };
+                if let Some(n) = open {
+                    self.show_header(ui, n, &mut acts);
+                }
+                let hint = if open.is_some() { "Search the episodes" } else if !matches!(self.view, View::Group(_)) { ["Search channels", "Search movies", "Search series", "Search titles"][if self.view == View::All { self.section() as usize } else { 3 }] } else { "Search in this category" };
                 ui.horizontal(|ui| {
                     for (on, name) in [(false, "List"), (true, "Covers")] {
                         if ui.selectable_label(self.settings.covers == on, name).clicked() {
@@ -1394,6 +1842,9 @@ impl App {
                         self.update_rows();
                     }
                 });
+                if self.sortable() {
+                    self.sort_bar(ui, &mut acts);
+                }
                 let elsewhere = self.rows.is_empty() && !self.search.trim().is_empty() && matches!(self.view, View::All | View::Group(_)) && (self.view != View::All || self.section() != Section::All);
                 if elsewhere {
                     ui.horizontal(|ui| {
@@ -1444,9 +1895,26 @@ fn opened(r: &egui::Response) -> bool {
 }
 
 /// A small picture followed by the title.
-fn thumb(ui: &mut Ui, images: &mut images::Images, logo: &str, title: &str) {
+fn favourite(row: Row) -> Option<Act> {
+    match row {
+        Row::Item(n) => Some(Act::Favourite(n)),
+        Row::Show(n) => Some(Act::FavouriteShow(n)),
+        Row::Past(_) => None,
+    }
+}
+
+/// What to look for if a title has no cover of its own. An episode gets that of its series.
+fn about(list: &Playlist, n: usize) -> Option<About> {
+    match (list.show_of(n), list.item(n)) {
+        (Some(show), _) => About::show(&list.shows[show].name),
+        (None, i) if i.is_live() => None,
+        (None, i) => About::film(i.title),
+    }
+}
+
+fn thumb(ui: &mut Ui, images: &mut images::Images, logo: &str, title: &str, about: impl FnOnce() -> Option<About>) {
     let (rect, _) = ui.allocate_exact_size(THUMB, Sense::hover());
-    images.paint(ui, rect, logo, title);
+    images.paint(ui, rect, logo, title, about);
     ui.add(Label::new(title).selectable(false).truncate());
 }
 
@@ -1474,6 +1942,10 @@ impl eframe::App for App {
             self.opened[0] = running_for();
         }
         self.images.enabled = self.settings.images;
+        // Not while the key is being typed.
+        if !self.settings_open {
+            self.images.set_find(self.settings.find_covers.then_some(self.settings.tmdb_key.trim()));
+        }
         if self.images.account != self.account {
             self.images.account = self.account.clone();
         }

@@ -1,5 +1,5 @@
 //! Settings, watch history, favourites and the list of downloads, kept as small files in the user's profile.
-use crate::{accounts::Account, data::Section, secret};
+use crate::{accounts::Account, data::Section, order::Sort, secret};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -131,6 +131,12 @@ pub struct Settings {
     pub film_buffer: u32,
     /// How old the playlist and the TV guide may get. 0 means a refresh at every start.
     pub refresh_hours: u32,
+    pub sort: Sort,
+    pub descending: bool,
+    /// Look for missing covers in public databases, which tells them the names of titles.
+    pub find_covers: bool,
+    /// The user's own key for TMDB. Without it only series are looked up, at TVmaze.
+    pub tmdb_key: String,
     /// Look for a new version of the app, and install it without asking when the app closes.
     pub update_check: bool,
     pub update_auto: bool,
@@ -138,7 +144,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { accounts: vec![], active: String::new(), volume: 100, covers: false, subtitle: None, images: true, section: Section::Live, side: 0.42, live_buffer: 10, film_buffer: 10, refresh_hours: 12, update_check: true, update_auto: false }
+        Self { accounts: vec![], active: String::new(), volume: 100, covers: false, subtitle: None, images: true, section: Section::Live, side: 0.42, live_buffer: 10, film_buffer: 10, refresh_hours: 12, sort: Sort::Playlist, descending: false, find_covers: false, tmdb_key: String::new(), update_check: true, update_auto: false }
     }
 }
 

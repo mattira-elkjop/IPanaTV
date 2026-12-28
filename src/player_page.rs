@@ -65,7 +65,7 @@ fn pick_subtitle(window: isize) -> Option<std::path::PathBuf> {
 
 pub struct Playing {
     id: u64,
-    key: String,
+    pub(crate) key: String,
     title: String,
     live: bool,
     guide_id: String,
@@ -273,22 +273,18 @@ impl App {
         let Some(p) = &self.playing else { return };
         let list = &self.playlist;
         let current = |n: usize| data::key(&self.account.id, list.item(n).url) == p.key;
-        let next = |items: &[usize], at: usize, fits: &dyn Fn(usize) -> bool| {
-            let fits = |r: &usize| list.item(items[*r]).is_live() && fits(items[*r]);
-            if forward { (at + 1..items.len()).find(fits) } else { (0..at).rev().find(fits) }
-        };
-        let row = if self.in_history() { None } else { self.rows.iter().position(|n| current(*n)) };
-        if let Some(row) = row {
-            if let Some(r) = next(&self.rows, row, &|_| true) {
+        let next = |at: usize, len: usize, fits: &dyn Fn(usize) -> bool| if forward { (at + 1..len).find(|r| fits(*r)) } else { (0..at).rev().find(|r| fits(*r)) };
+        let item = |r: usize| if self.in_history() { None } else { self.item_at(r) };
+        if let Some(row) = (0..self.rows.len()).find(|r| item(*r).is_some_and(current)) {
+            if let Some(r) = next(row, self.rows.len(), &|r| item(r).is_some_and(|n| list.item(n).is_live())) {
                 (self.selected, self.scroll_to) = (Some(r), Some(r));
-                self.play_item(self.rows[r], Start::Resume);
+                self.play_item(self.item_at(r).unwrap(), Start::Resume);
             }
             return;
         }
-        let all: Vec<usize> = (0..list.len()).collect();
-        let Some(at) = all.iter().position(|n| current(*n)) else { return };
+        let Some(at) = (0..list.len()).find(|n| current(*n)) else { return };
         let group = list.item(at).group;
-        if let Some(n) = next(&all, at, &|n| list.item(n).group == group) {
+        if let Some(n) = next(at, list.len(), &|n| list.item(n).is_live() && list.item(n).group == group) {
             self.play_item(n, Start::Resume);
         }
     }
@@ -650,6 +646,9 @@ impl App {
                     jump = Some(at + 30_000);
                 }
             }
+            if self.next_episode().is_some() && ui.button("Next episode").clicked() {
+                self.play_next_episode();
+            }
             if ui.button(if fullscreen { "Exit full screen" } else { "Full screen" }).on_hover_text("F, or double-click the video").clicked() {
                 self.set_fullscreen(!fullscreen);
             }
@@ -658,8 +657,12 @@ impl App {
             {
                 p.tracks = !p.tracks;
             }
-            ui.label("Volume");
             ui.spacing_mut().slider_width = 110.0;
+            // A slider does not go to the next line by itself, and would make the panel too wide.
+            if ui.available_size_before_wrap().x < 190.0 {
+                ui.end_row();
+            }
+            ui.label("Volume");
             let volume = ui.add(Slider::new(&mut self.settings.volume, 0..=125).show_value(false));
             if volume.changed() {
                 self.change_volume(0);
