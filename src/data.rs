@@ -101,6 +101,8 @@ pub struct Playlist {
     pub shows: Vec<Show>,
     /// By title its place in the alphabet. Worked out when first needed.
     names: std::cell::OnceCell<Vec<u32>>,
+    /// Another name of an episode whose title does not tell the show, by its number.
+    full: HashMap<u32, Span>,
     /// Guide address named in the playlist header, if any.
     pub guide_link: String,
 }
@@ -137,6 +139,45 @@ impl Playlist {
             places
         });
         places[n]
+    }
+    /// The place that another name would have among the titles.
+    pub fn place_of_name(&self, name: &str) -> u32 {
+        let name = name.to_lowercase();
+        let mut order = vec![0; self.len()];
+        (0..self.len()).for_each(|n| order[self.place_by_name(n) as usize] = n);
+        order.partition_point(|n| self.item(*n).title.trim_start_matches(|c: char| !c.is_alphanumeric()).to_lowercase() < name) as u32
+    }
+
+    /// Sorts the episodes into shows, only by what the playlist tells.
+    pub fn collect(&mut self) {
+        let part = |s: Span| &self.text[s.0 as usize..s.1 as usize];
+        let series = self.entries.iter().enumerate().filter(|(_, e)| e.section == Section::Series);
+        let titles = series.map(|(n, e)| shows::Title { item: n as u32, title: part(e.title), full: self.full.get(&(n as u32)).map(|s| part(*s)), group: e.group as usize });
+        let (shows, of) = shows::collect(titles);
+        for (item, show) in of {
+            self.entries[item as usize].show = show;
+        }
+        self.shows = shows;
+        self.count_shows();
+    }
+
+    /// Joins shows as `into` tells for each.
+    pub fn join(&mut self, into: &[usize]) {
+        let new = shows::join(&mut self.shows, into);
+        for e in self.entries.iter_mut().filter(|e| e.show != NONE) {
+            e.show = new[e.show as usize];
+        }
+        self.count_shows();
+    }
+
+    fn count_shows(&mut self) {
+        for g in &mut self.groups {
+            g.counts[Section::All as usize] -= std::mem::take(&mut g.counts[Section::Series as usize]);
+        }
+        for s in &self.shows {
+            self.groups[s.group].counts[Section::Series as usize] += 1;
+            self.groups[s.group].counts[Section::All as usize] += 1;
+        }
     }
     pub fn items(&self) -> impl Iterator<Item = Item<'_>> {
         (0..self.len()).map(|n| self.item(n))
@@ -195,6 +236,7 @@ pub fn parse_playlist(mut text: String) -> Playlist {
     let mut list = parse(&text);
     list.text = text;
     list.entries.shrink_to_fit();
+    list.collect();
     list
 }
 
@@ -236,6 +278,12 @@ fn parse(text: &str) -> Playlist {
             });
             let title = title_of(info);
             let (kind, section) = sort_out(line, title);
+            if section == Section::Series && shows::nameless(title) {
+                let full = attr(info, "tvg-name=\"");
+                if shows::place(full).is_some() && !shows::nameless(full) {
+                    list.full.insert(list.entries.len() as u32, span(full));
+                }
+            }
             if section != Section::Series {
                 groups[group].counts[section as usize] += 1;
                 groups[group].counts[Section::All as usize] += 1;
@@ -252,17 +300,6 @@ fn parse(text: &str) -> Playlist {
             });
         }
     }
-    let title = |e: &Entry| &text[e.title.0 as usize..e.title.1 as usize];
-    let series = list.entries.iter().enumerate().filter(|(_, e)| e.section == Section::Series);
-    let (shows, of) = shows::collect(series.map(|(n, e)| (n as u32, title(e), e.group as usize)));
-    for (item, show) in of {
-        list.entries[item as usize].show = show;
-    }
-    for s in &shows {
-        list.groups[s.group].counts[Section::Series as usize] += 1;
-        list.groups[s.group].counts[Section::All as usize] += 1;
-    }
-    list.shows = shows;
     list
 }
 
@@ -279,16 +316,18 @@ pub fn show_key(account: &str, group: &str, name: &str) -> String {
     format!("{account}/show/{:016x}", hash(&format!("{group}\n{}", shows::same(name))))
 }
 
-/// The same as versions before 1.4.2 made it.
-pub fn old_show_key(account: &str, group: &str, name: &str) -> String {
-    format!("{account}/show/{:016x}", hash(&format!("{group}\n{}", shows::plain(name))))
+/// The same as versions before 1.4.2 made it, and those before 1.6.0.
+pub fn old_show_keys(account: &str, group: &str, name: &str) -> [String; 2] {
+    [shows::plain(name), shows::same_before(name)].map(|n| format!("{account}/show/{:016x}", hash(&format!("{group}\n{n}"))))
 }
 
 /// The titles of a section in the groups that `group` accepts, and that contain all words of the search.
 pub fn filter(list: &Playlist, section: Section, group: impl Fn(usize) -> bool, search: &str) -> Vec<usize> {
     let words = words(search);
-    let hit = |i: &Item| section.has(i.section) && group(i.group) && (words.is_empty() || has_words(&i.title.to_lowercase(), &words));
-    list.items().enumerate().filter(|(_, i)| hit(i)).map(|(n, _)| n).collect()
+    // A series may have another name than its episodes tell.
+    let named: Vec<bool> = if words.is_empty() { vec![] } else { list.shows.iter().map(|s| s.name != s.base && has_words(&s.name.to_lowercase(), &words)).collect() };
+    let hit = |n: usize, i: &Item| section.has(i.section) && group(i.group) && (words.is_empty() || has_words(&i.title.to_lowercase(), &words) || list.show_of(n).is_some_and(|s| named[s]));
+    list.items().enumerate().filter(|(n, i)| hit(*n, i)).map(|(n, _)| n).collect()
 }
 
 /// The guide named in the playlist, or the usual address for "get.php" playlists.

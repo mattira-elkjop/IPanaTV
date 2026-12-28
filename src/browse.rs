@@ -12,6 +12,11 @@ use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+const COLUMN: f32 = 204.0;
+/// The room that the TV guide needs beside the categories, and the width of what is chosen in it
+/// while nothing plays.
+const GUIDE: f32 = 760.0;
+const ASIDE: f32 = 360.0;
 const RAIL: f32 = 76.0;
 const LOGO: egui::Vec2 = vec2(56.0, 36.0);
 /// The height of a cover for its width, and the room for its title.
@@ -78,7 +83,7 @@ impl App {
 
     pub(crate) fn browse(&mut self, ui: &mut Ui, status: Option<&vlc::Status>) {
         let mut acts = vec![];
-        let modal = self.confirm_clear;
+        let modal = self.confirm_clear || self.dialog.is_some();
         // Esc has already left the text field when it gets here, and must not also stop the player.
         let wants = ui.ctx().egui_wants_keyboard_input();
         let typing = std::mem::replace(&mut self.typing, wants) || wants;
@@ -109,8 +114,12 @@ impl App {
             let bare = egui::Frame::NONE.fill(look.bg);
             Panel::bottom("bottom").frame(bare.inner_margin(Margin::symmetric(14, 0))).show(ui, |ui| self.status_bar(ui));
             Panel::left("rail").resizable(false).exact_size(RAIL).frame(bare).show(ui, |ui| self.rail(ui, &mut acts));
-            if self.page.is_some() || !self.guide_on() {
-                let column = Panel::left("groups").resizable(true).default_size(204.0).size_range(150.0..=420.0);
+            let guide = self.guide_on() && self.page.is_none();
+            // The guide keeps the categories beside it where some hours of programmes still fit.
+            let room = ui.available_width();
+            self.guide_menu = guide && room - self.side_width(room) - COLUMN < GUIDE;
+            if !self.guide_menu {
+                let column = Panel::left("groups").resizable(true).default_size(COLUMN).size_range(150.0..=420.0);
                 column.frame(bare.inner_margin(Margin { left: 8, right: 8, top: 12, bottom: 4 })).show(ui, |ui| match self.page {
                     Some(page) => self.settings_pages(ui, page),
                     None => self.column(ui, &mut acts),
@@ -118,7 +127,10 @@ impl App {
             }
             // The video and what is below it grow with the window.
             let room = ui.available_width();
-            let width = (room * self.settings.side).min(room - 260.0).max(300.0);
+            let full = self.side_width(room);
+            // Without a picture the guide can have more of it.
+            let narrow = guide && self.playing.is_none();
+            let width = if narrow { full.min(ASIDE) } else { full };
             let side = Panel::right("side").resizable(false).exact_size(width).frame(egui::Frame::NONE.fill(look.panel)).show(ui, |ui| {
                 // In a space of its own, so that nothing in it can widen the panel and move the video.
                 let rect = ui.available_rect_before_wrap();
@@ -135,7 +147,9 @@ impl App {
             });
             let edge = side.response.rect;
             let edge = Rect::from_x_y_ranges(edge.left() - 4.0..=edge.left() + 3.0, edge.y_range());
-            let drag = ui.interact(edge, egui::Id::unique("side edge"), Sense::drag()).on_hover_and_drag_cursor(egui::CursorIcon::ResizeHorizontal);
+            let sense = if narrow { Sense::hover() } else { Sense::drag() };
+            let drag = ui.interact(edge, egui::Id::unique("side edge"), sense);
+            let drag = if narrow { drag } else { drag.on_hover_and_drag_cursor(egui::CursorIcon::ResizeHorizontal) };
             if let (true, Some(p)) = (drag.dragged(), drag.interact_pointer_pos()) {
                 self.settings.side = ((side.response.rect.right() - p.x) / room).clamp(0.2, 0.8);
             }
@@ -162,7 +176,13 @@ impl App {
                 });
             });
         }
+        self.series_dialog(ui.ctx());
         self.uncover_popups(ui.ctx());
+    }
+
+    /// The width of the part with the video.
+    fn side_width(&self, room: f32) -> f32 {
+        (room * self.settings.side).min(room - 260.0).max(300.0)
     }
 
     fn list_keys(&mut self, ui: &Ui, acts: &mut Vec<Act>) {
@@ -494,7 +514,7 @@ impl App {
         let look = self.look;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            if self.guide_on() {
+            if self.guide_menu {
                 self.category_menu(ui, acts);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -727,6 +747,7 @@ impl App {
                 line.new = past.is_none() && new.contains(&n);
                 if let View::Show(show) = self.view {
                     let number = self.playlist.shows[show].episodes.iter().find(|e| e.item as usize == n).map_or(0, |e| e.number);
+                    let number = if number == shows::WHOLE { 0 } else { number };
                     (line.logo, line.number) = (None, if number > 0 { number.to_string() } else { String::new() });
                     let own = shows::episode_name(&line.title).to_string();
                     let info = self.info_of(Row::Show(show));
@@ -994,6 +1015,9 @@ impl App {
             return;
         }
         self.watched_menu(ui, row, self.item_at(r), acts);
+        if let Row::Show(n) = row {
+            self.naming_menu(ui, n, acts);
+        }
         // Also from the ordinary lists, where the watched part is shown.
         let key = if let Row::Show(_) = row { None } else { Some(self.key_of(row)) };
         if let Some(e) = key.and_then(|k| self.history.get(&k)).filter(|e| !e.marked()) {

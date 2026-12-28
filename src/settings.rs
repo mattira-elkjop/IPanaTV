@@ -219,7 +219,7 @@ impl App {
         note(ui, "They come from the image servers that are named in your playlist.");
         title(ui, &look, "Descriptions");
         ui.checkbox(&mut self.settings.descriptions, "Ask your provider what films and series are about");
-        note(ui, "The app asks when you stay on a title, once, and keeps the answer encrypted on this computer. What a programme is about comes with the TV guide and needs no asking.");
+        note(ui, "The app asks when you stay on a title, once, and keeps the answer encrypted on this computer. It also asks for the names of series whose titles have none. What a programme is about comes with the TV guide and needs no asking.");
         if look::small_button(ui, &look, "Forget saved descriptions").clicked() {
             crate::info::forget();
             self.infos.clear();

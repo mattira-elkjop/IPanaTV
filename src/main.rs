@@ -18,6 +18,7 @@ mod order;
 mod player_page;
 mod playlists;
 mod secret;
+mod series;
 mod settings;
 mod shows;
 mod store;
@@ -58,6 +59,8 @@ enum What {
     Guide(Result<Guide, String>),
     /// When the subscription ends.
     Expiry(i64),
+    /// Of series, from the provider's lists.
+    Names(series::Names),
 }
 
 #[derive(Clone, PartialEq)]
@@ -115,6 +118,10 @@ enum Act {
     MoveFavourite { row: usize, to: usize },
     Categories(Change),
     Forget(String),
+    /// Asks for a name, or for the series to join with this one.
+    Dialog(series::Dialog),
+    /// Undoes what the user has changed about the series with this key.
+    Undo(String, series::Undo),
     /// Marks playlist items as watched or not.
     Mark(Vec<usize>, bool),
     ClearHistory,
@@ -202,7 +209,13 @@ struct App {
     /// The time at the left edge of the TV guide, if the user has moved it, and the seconds it shows.
     guide_from: Option<i64>,
     guide_span: i64,
+    /// The TV guide has a menu for the categories, for lack of room beside it.
+    guide_menu: bool,
     confirm_clear: bool,
+    dialog: Option<series::Dialog>,
+    /// What the provider's lists tell about series without a name, and a search for that.
+    names: series::Names,
+    naming: series::Naming,
     download: Option<net::Download>,
     /// Play the download as soon as it can be watched without stops.
     play_when_ready: bool,
@@ -289,6 +302,7 @@ impl App {
             programme: None,
             guide_from: None,
             guide_span: 0,
+            guide_menu: false,
             account: Account::default(),
             settings,
             history: History::load(),
@@ -326,6 +340,9 @@ impl App {
             group_search: String::new(),
             status: String::new(),
             confirm_clear: false,
+            dialog: None,
+            names: Default::default(),
+            naming: Default::default(),
             download: None,
             play_when_ready: false,
             updates: Default::default(),
@@ -374,6 +391,9 @@ impl App {
             self.settings.save();
         }
         self.account = account.clone();
+        self.names = series::Names::load(&account);
+        self.naming.stop();
+        (self.naming, self.dialog) = Default::default();
         (self.playlist, self.guide) = Default::default();
         (self.view, self.search, self.group_search, self.status) = (View::All, String::new(), String::new(), String::new());
         self.scroll_to = Some(0);
@@ -472,39 +492,23 @@ impl App {
                 self.settings.save();
                 continue;
             }
+            if let What::Names(names) = what {
+                self.naming.done();
+                if self.names != names {
+                    self.names = names;
+                    self.take_playlist(None);
+                }
+                continue;
+            }
             let (n, name) = if matches!(what, What::Playlist(_)) { (0, "playlist") } else { (1, "TV guide") };
             self.loading[n] = false;
             let result = match what {
-                What::Playlist(r) => r.map(|list| {
-                    // A refresh may come by itself, so the chosen title stays chosen.
-                    let chosen = self.selected.filter(|_| !self.in_history()).and_then(|row| self.rows.get(row)).map(|r| self.key_of(*r));
-                    let show = if let View::Show(n) = self.view { Some(self.key_of(Row::Show(n))) } else { None };
-                    let row = self.selected.filter(|_| self.in_history());
-                    self.remember_episodes();
-                    self.playlist = list;
-                    self.follow_moved();
-                    self.follow_renamed_shows();
-                    self.find_new_episodes();
-                    self.arrange();
-                    if let Some(key) = show {
-                        // The series may have another number now, or be gone.
-                        match (0..self.playlist.shows.len()).find(|n| self.key_of(Row::Show(*n)) == key) {
-                            Some(n) => self.view = View::Show(n),
-                            None => self.leave_show(),
-                        }
-                    }
-                    self.update_rows();
-                    self.selected = match chosen {
-                        Some(key) => self.rows.iter().position(|r| self.key_of(*r) == key),
-                        None => row.filter(|r| *r < self.rows.len()),
-                    };
-                    self.opened[1] = self.opened[1].or_else(running_for);
-                }),
+                What::Playlist(r) => r.map(|list| self.take_playlist(Some(list))),
                 What::Guide(r) => r.map(|guide| {
                     self.guide = guide;
                     self.texts.clear();
                 }),
-                What::Expiry(_) => continue,
+                What::Expiry(_) | What::Names(_) => continue,
             };
             match result {
                 _ if saved => {}
@@ -549,6 +553,52 @@ impl App {
             self.play_when_ready = false;
             self.download = Some(d);
         }
+    }
+
+    /// Takes a newer playlist into use, or sorts the episodes of this one into series again.
+    pub(crate) fn take_playlist(&mut self, list: Option<Playlist>) {
+        // A refresh may come by itself, so the chosen title stays chosen.
+        let chosen = self.selected.filter(|_| !self.in_history()).and_then(|row| self.rows.get(row)).map(|r| self.key_of(*r));
+        let show = if let View::Show(n) = self.view { Some(self.key_of(Row::Show(n))) } else { None };
+        let row = self.selected.filter(|_| self.in_history());
+        let regrouped = list.is_none();
+        if !regrouped {
+            self.naming.again();
+        }
+        self.remember_episodes();
+        match list {
+            Some(list) => self.playlist = list,
+            None => self.playlist.collect(),
+        }
+        self.sort_into_series();
+        if !regrouped {
+            self.follow_moved();
+        }
+        self.follow_renamed_shows();
+        self.find_new_episodes(regrouped);
+        self.arrange();
+        let place = |app: &Self, key: &str| if key.contains("/show/") { app.find_show(key) } else { None };
+        if let Some(key) = show {
+            // The series may have another number now, or be gone.
+            match place(self, &key) {
+                Some(n) => {
+                    self.view = View::Show(n);
+                    if self.season.is_some_and(|s| !self.playlist.shows[n].episodes.iter().any(|e| e.season == s)) {
+                        self.season = None;
+                    }
+                }
+                None => self.leave_show(),
+            }
+        }
+        self.update_rows();
+        self.selected = match chosen {
+            Some(key) => {
+                let show = place(self, &key).map(Row::Show);
+                self.rows.iter().position(|r| Some(*r) == show || self.key_of(*r) == key)
+            }
+            None => row.filter(|r| *r < self.rows.len()),
+        };
+        self.opened[1] = self.opened[1].or_else(running_for);
     }
 
     fn download_ready(&mut self, d: &net::Download) {
@@ -675,7 +725,7 @@ impl App {
             Row::Item(n) => data::key(&self.account.id, self.playlist.item(n).url),
             Row::Show(n) => {
                 let show = &self.playlist.shows[n];
-                data::show_key(&self.account.id, &self.playlist.groups[show.group].name, &show.name)
+                data::show_key(&self.account.id, &self.playlist.groups[show.group].name, &show.base)
             }
             Row::Past(n) => self.history.entries[n].key.clone(),
             Row::File(n) => self.downloads.files[n].key.clone(),
@@ -780,6 +830,7 @@ impl App {
             Sort::Playlist => {}
             Sort::Name => order::sort(&mut rows, down, |row| match row {
                 Row::Item(n) => Some(list.place_by_name(*n)),
+                Row::Show(s) if list.shows[*s].name != list.shows[*s].base => Some(list.place_of_name(&list.shows[*s].name)),
                 Row::Show(s) => list.shows[*s].episodes.first().map(|e| list.place_by_name(e.item as usize)),
                 Row::Past(_) | Row::File(_) => None,
             }),
@@ -1082,6 +1133,8 @@ impl App {
             }
             Act::DownloadAndPlay(n) => self.download_and_play(n),
             Act::Mark(items, watched) => self.mark(items, watched),
+            Act::Dialog(dialog) => self.dialog = Some(dialog),
+            Act::Undo(key, what) => self.undo_naming(&key, what),
             Act::Forget(key) => {
                 self.history.entries.retain(|e| e.key != key);
                 self.save_history_after_delete();
@@ -1185,6 +1238,7 @@ impl eframe::App for App {
         }
         self.receive();
         self.refresh_when_due();
+        self.find_names();
         if self.opened[0].is_none() {
             self.opened[0] = running_for();
         }

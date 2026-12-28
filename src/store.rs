@@ -344,10 +344,12 @@ pub struct Picks {
     pub series: std::collections::BTreeMap<String, Known>,
     /// The `shows::RULES` that `series` was made with.
     pub rules: u32,
+    /// Series that the user has named or joined.
+    pub own: Vec<crate::series::Own>,
 }
 
 /// The episodes of a series, to tell when it goes on.
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize, Default, Clone)]
 #[serde(default)]
 pub struct Known {
     /// Every episode that was ever in the playlist. One that is gone for a while is not new again.
@@ -359,6 +361,13 @@ pub struct Known {
 }
 
 impl Known {
+    /// Takes in what is known of another series that is part of this one now.
+    pub fn add(&mut self, other: Known) {
+        self.episodes.extend(other.episodes);
+        self.new.extend(other.new);
+        self.unseen.extend(other.unseen);
+    }
+
     /// Takes in the episodes of a newer playlist. Returns whether there was a new one.
     pub fn meet(&mut self, now: impl Iterator<Item = String>) -> bool {
         let new: Vec<String> = now.filter(|id| !self.episodes.contains(id)).collect();

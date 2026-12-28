@@ -10,6 +10,7 @@ A light IPTV player for Windows 10 and 11 (64-bit). The VLC engine is included, 
 - Channels as a list or as a TV guide along the time
 - Dark and light themes, or your own colours
 - Series open into seasons and episodes, and go on with the next one, also by themselves if you want
+- Name a series yourself, or join two that are one, with a right click
 - Mark episodes, seasons or whole series as watched
 - A quiet mark when a series you have watched goes on with new episodes
 - Sleep timer
@@ -22,7 +23,7 @@ A light IPTV player for Windows 10 and 11 (64-bit). The VLC engine is included, 
 - Downloads that continue after an interruption
 
 ## Privacy
-Links and logins are encrypted on your computer and are sent only to your own provider. Covers and logos come from the image servers named in your playlist; you can turn them off in Settings, **Covers and texts**. Descriptions of programmes come from your TV guide. For those of films, series and episodes, and for the end of your subscription, your own provider is asked with the login you already use there. The answers are kept encrypted, and you can turn descriptions off in the same place. To look for a new version the app asks GitHub for the latest release, without sending anything about you; you can turn that off in Settings, **Updates**. Nothing else is sent anywhere.
+Links and logins are encrypted on your computer and are sent only to your own provider. Covers and logos come from the image servers named in your playlist; you can turn them off in Settings, **Covers and texts**. Descriptions of programmes come from your TV guide. For those of films, series and episodes, for the names of series whose titles have none, and for the end of your subscription, your own provider is asked with the login you already use there. The answers are kept encrypted, and you can turn descriptions off in the same place. To look for a new version the app asks GitHub for the latest release, without sending anything about you; you can turn that off in Settings, **Updates**. Nothing else is sent anywhere.
 
 If you turn on **Look in public film databases** in Settings, the names of titles without a cover or description of their own are sent to [TVmaze](https://www.tvmaze.com), or to [TMDB](https://www.themoviedb.org) if you add your own key. It is off until you do. Your playlist, links, logins and history are never sent. This product uses the TMDB API but is not endorsed or certified by TMDB.
 

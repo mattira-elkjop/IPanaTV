@@ -663,6 +663,10 @@ fn episodes_in_titles() {
         ("Leif Och Billy SO1E10 SE", "Leif Och Billy", 1, 10),
         ("Show SO2 EO7", "Show", 2, 7),
         ("Show S1OE1O", "Show", 10, 10),
+        // Only a season.
+        ("Morden I Sandhamn S01", "Morden I Sandhamn", 1, shows::WHOLE),
+        ("Morden I Sandhamn S05 SE", "Morden I Sandhamn", 5, shows::WHOLE),
+        ("Show Season 2", "Show", 2, shows::WHOLE),
     ] {
         let p = shows::place(title).unwrap_or_else(|| panic!("{title}"));
         assert_eq!((shows::name(title), p.season, p.number), (name, season, number), "{title}");
@@ -716,7 +720,7 @@ fn shows_of_a_playlist() {
     assert_eq!((leif.item(3).title, leif.item(3).url), ("Leif & Billy S01E02", "http://h.test/series/u/p/4.mkv?a=1&amp;b=2"));
     assert_eq!(data::show_key("a", "N", "Leif & Billy"), data::show_key("a", "N", "LEIF OCH BILLY"));
     // A name without such words keeps the key that earlier versions gave it.
-    assert_eq!(data::show_key("a", "N", "Alex (2017)"), data::old_show_key("a", "N", "Alex (2017)"));
+    assert_eq!(data::old_show_keys("a", "N", "Alex (2017)"), [data::show_key("a", "N", "Alex (2017)"), data::show_key("a", "N", "Alex (2017)")]);
     let gone = data::moved(&l, "a", [("a/series/77", "EP01 - Other"), ("a/series/78", "Alex S02E02")].into_iter());
     assert_eq!(gone.len(), 2);
     let twice = playlist_of(&[("A", "EP01", "series/u/p/1.mkv"), ("B", "EP01", "series/u/p/2.mkv")]);
@@ -914,6 +918,174 @@ fn saved_guides() {
     // A damaged one is removed, so that it is fetched again.
     std::fs::write(a.guide_file(0), b"IPanaTG1 but not really").unwrap();
     assert!(net::read_guides(&a).is_err() && !a.guide_file(0).exists());
+}
+
+/// The series that a playlist becomes, by name, with the numbers of their episodes.
+fn sorted(l: &data::Playlist) -> Vec<(String, Vec<usize>)> {
+    l.shows.iter().map(|s| (s.name.clone(), s.episodes.iter().map(|e| e.item as usize).collect())).collect()
+}
+
+#[test]
+fn one_series_in_several_spellings() {
+    // As a real provider has them.
+    let one = |names: &[&str], shown: &str| {
+        for turned in [false, true] {
+            let mut titles: Vec<String> = names.iter().enumerate().map(|(n, t)| format!("{t} S01E0{}", n + 1)).collect();
+            if turned { titles.reverse() }
+            let urls: Vec<String> = (0..titles.len()).map(|n| format!("series/u/p/{n}.mkv")).collect();
+            let l = playlist_of(&titles.iter().zip(&urls).map(|(t, u)| ("Nordic", t.as_str(), u.as_str())).collect::<Vec<_>>());
+            assert_eq!(l.shows.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), [shown], "{titles:?}");
+            assert_eq!((l.shows[0].episodes.len(), l.groups[0].counts), (names.len(), [0, 0, 1, 1]));
+        }
+    };
+    one(&["Sommaren med Slakten", "Sommaren med släkten"], "Sommaren med släkten");
+    one(&["Wahlgrens Varld", "Wahlgrens värld"], "Wahlgrens värld");
+    one(&["Gasmamman", "Gåsmamman", "Ga\u{30a}smamman"], "Gåsmamman");
+    one(&["Den Stora Halsoresan", "Den stora hälsoresan"], "Den stora hälsoresan");
+    one(&["Spokjakt", "Spökjakt"], "Spökjakt");
+    one(&["Bonde Soker Fru", "Bonde söker fru"], "Bonde söker fru");
+    one(&["Robinson Granslandet", "Robinson: Gränslandet"], "Robinson: Gränslandet");
+    one(&["Pørni", "Pørni - Pörni", "Porni"], "Pørni");
+    one(&["Seriemordene paa Østerbro", "Seriemordene på Østerbro"], "Seriemordene på Østerbro");
+    one(&["El Nino", "El niño"], "El niño");
+    one(&["Tuerkisch fuer Anfaenger", "Türkisch für Anfänger", "Turkisch fur Anfanger"], "Türkisch für Anfänger");
+    // These may be different ones, and only the user can tell.
+    let apart = ["Heder", "Heder - Honour", "Beforeigners", "Fremvandrerne - Beforeigners", "Udda Veckor", "Odd weeks", "NCIS", "NCIS - Sydney", "Vaara", "Vara", "Alex", "Alex (2017)", "Война", "Воина"];
+    let titles: Vec<(String, String)> = apart.iter().enumerate().map(|(n, t)| (format!("{t} S01E01"), format!("series/u/p/{n}.mkv"))).collect();
+    let l = playlist_of(&titles.iter().map(|(t, u)| ("Nordic", t.as_str(), u.as_str())).collect::<Vec<_>>());
+    assert_eq!(l.shows.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), apart);
+    // A favourite is found again under the keys that 1.4.1 and 1.5.0 gave it.
+    let old = data::old_show_keys("a", "Nordic", "Leif & Gåsmamman");
+    assert!(old[0] != old[1] || shows::plain("Leif & Gåsmamman") == shows::same_before("Leif & Gåsmamman"));
+    assert_eq!(data::old_show_keys("a", "N", "Leif och Billy")[1], data::show_key("a", "N", "Leif Billy"));
+    // The keys as those versions really made them: a hash of the category and the name.
+    assert_eq!(data::old_show_keys("a", "N", "Gåsmamman"), [format!("a/show/{:016x}", data::hash("N\ngåsmamman")), format!("a/show/{:016x}", data::hash("N\ngåsmamman"))]);
+
+    // A season without an episode goes to the end of that season, and nobody has to watch it.
+    let l = playlist_of(&[("N", "Morden I Sandhamn S01", "series/u/p/1.mkv"), ("N", "Morden I Sandhamn S01E01", "series/u/p/2.mkv"), ("N", "Morden I Sandhamn S02E01", "series/u/p/3.mkv"), ("N", "Morden I Sandhamn S02", "series/u/p/4.mkv")]);
+    assert_eq!(sorted(&l), [("Morden I Sandhamn".to_string(), vec![1, 0, 2, 3])]);
+    let show = &l.shows[0];
+    assert_eq!((show.after(1), show.after(0), show.after(2)), (Some(2), Some(2), None));
+    assert_eq!(shows::progress(show, |n| [1, 2].contains(&n).then_some(true), |_| false).text().as_deref(), Some("Watched"));
+    assert_eq!((shows::id(&show.episodes[1], "T"), shows::id(&show.episodes[0], "T")), ("T".to_string(), "1x1".to_string()));
+}
+
+#[test]
+fn names_and_joins_by_the_user() {
+    use crate::series::{Names, Own, apply};
+    let titles = [
+        ("N", "EP01 - 23 September 2009", "series/u/p/1.mkv"),
+        ("N", "EP02 - Gripanden", "series/u/p/2.mkv"),
+        ("N", "Heder S01E01", "series/u/p/3.mkv"),
+        ("N", "Heder - Honour S01E02", "series/u/p/4.mkv"),
+        ("N", "Zeta S01E01", "series/u/p/5.mkv"),
+        ("E", "Heder S01E01", "series/u/p/6.mkv"),
+    ];
+    let key = |n: &str| data::show_key("a", "N", n);
+    let none = Names::default();
+    let helikopter = Own { show: key("(no series name) 23 September 2009"), base: "(no series name) 23 September 2009".into(), name: "Helikopterrånet".into(), episodes: ["a/series/1".into(), "a/series/2".into()].into(), ..Default::default() };
+    let honour = Own { show: key("Heder - Honour"), base: "Heder - Honour".into(), join: key("Heder"), ..Default::default() };
+    let mut own = vec![helikopter.clone(), honour.clone()];
+    let mut l = playlist_of(&titles);
+    assert!(!apply(&mut l, "a", &none, &mut own));
+    let is = |n: &str, e: &[usize]| (n.to_string(), e.to_vec());
+    assert_eq!(sorted(&l), [is("Helikopterrånet", &[0, 1]), is("Heder", &[2, 3]), is("Zeta", &[4]), is("Heder", &[5])]);
+    assert_eq!((l.show_of(3), l.groups[0].counts, l.shows[1].also.clone()), (Some(1), [0, 0, 3, 3], vec!["Heder - Honour".to_string()]));
+    // Found by the new name too.
+    assert_eq!(data::filter(&l, data::Section::Series, |_| true, "helikopter"), [0, 1]);
+    assert_eq!((l.place_of_name("Helikopterrånet"), l.place_of_name("Aaa"), l.place_of_name("Ö")), (5, 0, 6));
+    // Sorted again by the titles alone, as when it is undone.
+    l.collect();
+    assert_eq!((sorted(&l).len(), l.groups[0].counts, l.show_of(3)), (5, [0, 0, 4, 4], Some(2)));
+
+    // A refresh: the first episode is gone, and others came. The name, the key and the join stay.
+    let mut l = playlist_of(&[titles[2], titles[1], ("N", "EP03 - Jakten", "series/u/p/9.mkv"), titles[3], ("N", "Heder - Honour S01E03", "series/u/p/10.mkv")]);
+    assert!(apply(&mut l, "a", &none, &mut own));
+    assert_eq!(sorted(&l), [is("Heder", &[0, 3, 4]), is("Helikopterrånet", &[1, 2])]);
+    assert_eq!((l.shows[1].base.as_str(), own[0].episodes.len()), ("(no series name) 23 September 2009", 3));
+    // Saved and read again.
+    let again: Vec<Own> = serde_json::from_slice(&serde_json::to_vec(&own).unwrap()).unwrap();
+    assert_eq!(again, own);
+
+    // The other half of a pair is gone: it stands alone, and the join waits.
+    let mut l = playlist_of(&[titles[3], titles[4]]);
+    apply(&mut l, "a", &none, &mut own);
+    assert_eq!(sorted(&l), [is("Heder - Honour", &[0]), is("Zeta", &[1])]);
+    // A circle does no harm, and loses nothing.
+    let mut circle = vec![honour.clone(), Own { show: key("Heder"), base: "Heder".into(), join: key("Heder - Honour"), ..Default::default() }];
+    let mut l = playlist_of(&titles);
+    apply(&mut l, "a", &none, &mut circle);
+    assert_eq!(l.shows.iter().map(|s| s.episodes.len()).sum::<usize>(), 6);
+    // A chain ends at its last one.
+    let mut chain = vec![honour, Own { show: key("Heder"), base: "Heder".into(), join: key("Zeta"), ..Default::default() }];
+    let mut l = playlist_of(&titles);
+    apply(&mut l, "a", &none, &mut chain);
+    assert_eq!(sorted(&l)[1], is("Zeta", &[2, 4, 3]));
+
+    // The provider's name: a name of its own, or that of a series that is there. The user's comes first.
+    let mut names = Names::default();
+    names.names = [(1, "Zeta".to_string()), (2, "Zeta".to_string())].into();
+    let mut l = playlist_of(&titles);
+    apply(&mut l, "a", &names, &mut []);
+    assert_eq!(sorted(&l)[2], is("Zeta", &[0, 4, 1]));
+    names.names.values_mut().for_each(|n| *n = "Helikopterrånet".into());
+    let mut l = playlist_of(&titles);
+    apply(&mut l, "a", &names, &mut []);
+    assert_eq!(sorted(&l)[0], is("Helikopterrånet", &[0, 1]));
+    let mut l = playlist_of(&titles);
+    apply(&mut l, "a", &names, &mut [Own { name: "Mine".into(), ..helikopter }]);
+    assert_eq!(sorted(&l)[0], is("Mine", &[0, 1]));
+
+    // The playlist itself may have the name in another place.
+    let l = data::parse_playlist("#EXTM3U\n#EXTINF:-1 tvg-name=\"Helikopterrånet S01E01\" group-title=\"N\",EP01 - 23 September 2009\nhttp://h.test/series/u/p/1.mkv\n#EXTINF:-1 tvg-name=\"EP01 - x\" group-title=\"N\",EP01 - x\nhttp://h.test/series/u/p/2.mkv\n".into());
+    assert_eq!(sorted(&l), [is("Helikopterrånet", &[0]), is("(no series name) x", &[1])]);
+}
+
+#[test]
+fn names_from_the_provider() {
+    use crate::series::{Names, search};
+    use std::sync::atomic::AtomicBool;
+    let asked = Arc::new(std::sync::Mutex::new(vec![]));
+    let log = asked.clone();
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = format!("http://{}", l.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let mut s = s.unwrap();
+            let mut b = [0; 4096];
+            let n = s.read(&mut b).unwrap();
+            let action = String::from_utf8_lossy(&b[..n]).split("action=").nth(1).and_then(|r| r.split(' ').next()).unwrap_or("").to_string();
+            let body = match action.as_str() {
+                "get_series_categories" => r#"[{"category_id":"1","category_name":"Nordic"},{"category_id":2,"category_name":"English"}]"#,
+                "get_series" => r#"[{"name":"Alex (2017)","series_id":1,"category_id":"1"},{"name":"Other","series_id":2,"category_id":"2"},{"name":"Lost","series_id":3,"category_id":1},{"name":"Helikopterrånet","series_id":"4","category_id":"1"},{"name":"Later","series_id":5,"category_id":"1"}]"#,
+                "get_series_info&series_id=3" => r#"{"info":{},"episodes":{"1":[{"id":"70"}]}}"#,
+                "get_series_info&series_id=4" => r#"{"info":{},"episodes":[[{"id":"1"},{"id":2}]]}"#,
+                "get_series_info&series_id=5" => r#"{"info":{},"episodes":[]}"#,
+                _ => "",
+            };
+            log.lock().unwrap().push(action);
+            let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+        }
+    });
+    let mut account = xtream(&server);
+    account.id = format!("names{}", std::process::id());
+    let known = [("Nordic".to_string(), ["alex".to_string()].into())].into();
+    let take = || asked.lock().unwrap().drain(..).filter(|a| a.contains("info")).collect::<Vec<_>>();
+    // Only series that the playlist seems to lack, of the right category, and no more once it is found.
+    let names = search(&account, Names::default(), vec![("Nordic".into(), vec![1, 2])], &known, &AtomicBool::new(false));
+    assert_eq!(names.names, [(1, "Helikopterrånet".to_string()), (2, "Helikopterrånet".to_string())].into());
+    assert_eq!(take(), ["get_series_info&series_id=3", "get_series_info&series_id=4"]);
+    // It is kept, encrypted, and nothing is asked twice.
+    assert!(!std::fs::read(account.names_file()).unwrap().windows(4).any(|w| w == b"Heli"));
+    let kept = Names::load(&account);
+    assert_eq!(kept.names, names.names);
+    let names = search(&account, kept, vec![("Nordic".into(), vec![99])], &known, &AtomicBool::new(false));
+    assert_eq!((take(), names.missing.len(), names.names.len()), (vec!["get_series_info&series_id=5".to_string()], 1, 2));
+    // Playback stops it, and what it has not asked is not called missing.
+    let names = search(&account, Names::default(), vec![("Nordic".into(), vec![99])], &known, &AtomicBool::new(true));
+    assert!(take().is_empty() && names == Names::default());
+    account.delete_files();
+    assert!(!account.names_file().exists());
 }
 
 fn descriptions_from_the_provider() {

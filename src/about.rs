@@ -29,7 +29,16 @@ impl App {
         };
         let known = !matches!(what, What::Film(0) | What::Series(_, 0));
         let about = about.filter(|_| self.settings.find_covers);
-        ((own && known) || about.is_some()).then(|| Ask { key: self.key_of(row), what, about })
+        ((own && known) || about.is_some()).then(|| Ask { key: self.info_key(row), what, about })
+    }
+
+    /// A series that got another name is asked about again, by that.
+    fn info_key(&self, row: Row) -> String {
+        let key = self.key_of(row);
+        match row {
+            Row::Show(n) if self.playlist.shows[n].name != self.playlist.shows[n].base => format!("{key}/{}", self.playlist.shows[n].name),
+            _ => key,
+        }
     }
 
     /// What is known about a film or series, without asking anyone.
@@ -38,7 +47,7 @@ impl App {
             Row::Item(n) => self.playlist.show_of(n).map_or(row, Row::Show),
             row => row,
         };
-        let key = self.key_of(row);
+        let key = self.info_key(row);
         let ask = if self.infos.knows(&key) { None } else { self.ask_of(row) };
         self.infos.saved(&self.account, &key, || ask)
     }
@@ -52,7 +61,7 @@ impl App {
             Row::Item(n) => self.playlist.show_of(n).map_or(row, Row::Show),
             row => row,
         };
-        let key = self.key_of(row);
+        let key = self.info_key(row);
         if self.rested.0 != key {
             self.rested = (key, Instant::now());
         }
@@ -211,7 +220,7 @@ impl App {
         let (name, above) = match (show, &place) {
             (Some(s), Some(p)) => {
                 let own = if episode.name.is_empty() { shows::episode_name(&title) } else { &episode.name };
-                let number = format!("Season {}, episode {}", p.season, p.number);
+                let number = shows::place_text(p.season, p.number);
                 let show = &self.playlist.shows[s].name;
                 if own.is_empty() { (number, Some(show.clone())) } else { (own.to_string(), Some(format!("{show}  ·  {number}"))) }
             }
@@ -289,7 +298,7 @@ impl App {
                 }
                 if let Some(next) = next {
                     let title = app.playlist.item(next).title;
-                    let text = shows::place(title).map_or("Play".to_string(), |p| format!("Season {}, episode {}", p.season, p.number));
+                    let text = shows::place(title).map_or("Play".to_string(), |p| shows::place_text(p.season, p.number));
                     if look::button(ui, &look, Some(Icon::Play), &text, false).on_hover_text(title).clicked() {
                         acts.push(Act::PlayItem(next, Start::Resume));
                     }

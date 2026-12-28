@@ -99,17 +99,27 @@ pub fn read_film(json: &[u8]) -> Option<Info> {
     v.get("info").map(read)
 }
 
-pub fn read_series(json: &[u8]) -> Option<Info> {
-    let v: Value = serde_json::from_slice(json).ok()?;
-    let mut out = read(v.get("info")?);
+/// The episodes in an answer about a series.
+pub fn episodes(answer: &Value) -> impl Iterator<Item = &Value> {
     // By season in a table, or a list of seasons.
-    let seasons: Vec<&Value> = match &v["episodes"] {
+    let seasons: Vec<&Value> = match &answer["episodes"] {
         Value::Object(o) => o.values().collect(),
         Value::Array(a) => a.iter().collect(),
         _ => vec![],
     };
-    for e in seasons.into_iter().filter_map(Value::as_array).flatten() {
-        let Some(id) = e["id"].as_u64().or(e["id"].as_str().and_then(|s| s.parse().ok())) else { continue };
+    seasons.into_iter().filter_map(Value::as_array).flatten()
+}
+
+/// The provider's number of an episode in it.
+pub fn episode_number(e: &Value) -> Option<u64> {
+    e["id"].as_u64().or(e["id"].as_str().and_then(|s| s.parse().ok()))
+}
+
+pub fn read_series(json: &[u8]) -> Option<Info> {
+    let v: Value = serde_json::from_slice(json).ok()?;
+    let mut out = read(v.get("info")?);
+    for e in episodes(&v) {
+        let Some(id) = episode_number(e) else { continue };
         let title = text(&e["title"], 200);
         let mut found = read(&e["info"]);
         // Some fill in the text of the whole series for every episode.
@@ -147,14 +157,14 @@ fn file(key: &str) -> PathBuf {
     folder().join(format!("{:016x}", data::hash(key)))
 }
 
-fn save<T: Serialize>(path: &std::path::Path, value: &T) {
+pub fn save<T: Serialize>(path: &std::path::Path, value: &T) {
     if let Some(sealed) = serde_json::to_vec(value).ok().and_then(|b| secret::seal(&store::folder(), &b)) {
         let _ = std::fs::create_dir_all(folder());
         let _ = store::write(path, &sealed);
     }
 }
 
-fn load<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Option<T> {
+pub fn load<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Option<T> {
     serde_json::from_slice(&secret::open(&store::folder(), &std::fs::read(path).ok()?)?).ok()
 }
 
@@ -192,7 +202,7 @@ impl Asker {
 
     /// The numbers under which the provider may know a series.
     fn series(&mut self, name: &str, quiet: bool) -> Option<Vec<u64>> {
-        let path = folder().join(format!("series-{}", self.account.id));
+        let path = folder().join(format!("series{}-{}", shows::RULES, self.account.id));
         let hash = name_hash(name);
         let of = |list: &[(u64, u64)]| list.iter().filter(|(h, _)| *h == hash).map(|(_, id)| *id).take(4).collect::<Vec<_>>();
         if self.list.is_none() {

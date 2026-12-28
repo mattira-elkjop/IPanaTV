@@ -204,6 +204,9 @@ impl App {
                 changed |= series.remove(&key).is_some();
             }
         }
+        if !started.is_empty() && self.own_picks().series.is_empty() {
+            self.own_picks().rules = shows::RULES;
+        }
         for n in started {
             let (key, ids) = (self.key_of(Row::Show(n)), self.episode_ids(n).collect::<Vec<_>>());
             let known = self.own_picks().series.entry(key).or_default();
@@ -217,13 +220,14 @@ impl App {
     }
 
     /// Call it after the playlist has changed: finds the series that go on.
-    pub(crate) fn find_new_episodes(&mut self) {
+    /// `regrouped` tells that only the sorting into series has changed, so that nothing is new.
+    pub(crate) fn find_new_episodes(&mut self, regrouped: bool) {
         self.extras.news.clear();
         if self.picks.0.get(&self.account.id).is_none_or(|p| p.series.is_empty()) {
             return;
         }
         // After an update of the app, a show may have got episodes that were there all the time.
-        let regrouped = !self.playlist.shows.is_empty() && self.own_picks().rules != shows::RULES;
+        let regrouped = regrouped || !self.playlist.shows.is_empty() && self.own_picks().rules != shows::RULES;
         let mut changed = regrouped;
         if regrouped {
             self.own_picks().rules = shows::RULES;
@@ -236,6 +240,9 @@ impl App {
             let ids: Vec<String> = self.episode_ids(n).collect();
             let Some(known) = self.own_picks().series.get_mut(&key) else { continue };
             if regrouped {
+                // What was joined with this series may have been taken out again.
+                known.unseen.retain(|id| ids.contains(id));
+                known.new.retain(|id| ids.contains(id));
                 known.episodes.extend(ids);
             } else {
                 changed |= known.meet(ids.into_iter());
@@ -249,10 +256,14 @@ impl App {
         }
     }
 
-    /// Favourite shows that an earlier version saved under another key. A show may have been several then.
+    /// Favourite and started shows that were saved under another key: by an earlier version, or before
+    /// shows were joined.
     pub(crate) fn follow_renamed_shows(&mut self) {
-        let Some(picks) = self.picks.0.get(&self.account.id).filter(|p| p.favourites.iter().any(|f| f.key.contains("/show/"))) else { return };
-        let mut left: BTreeSet<&str> = picks.favourites.iter().map(|f| f.key.as_str()).filter(|k| k.contains("/show/")).collect();
+        let Some(picks) = self.picks.0.get(&self.account.id) else { return };
+        let mut left: BTreeSet<&str> = picks.favourites.iter().map(|f| f.key.as_str()).filter(|k| k.contains("/show/")).chain(picks.series.keys().map(String::as_str)).collect();
+        if left.is_empty() {
+            return;
+        }
         for n in 0..self.playlist.shows.len() {
             left.remove(self.key_of(Row::Show(n)).as_str());
         }
@@ -262,23 +273,30 @@ impl App {
         let mut new: HashMap<String, String> = HashMap::new();
         for (n, show) in self.playlist.shows.iter().enumerate() {
             let group = &self.playlist.groups[show.group].name;
-            let names: BTreeSet<&str> = show.episodes.iter().flat_map(|e| { let t = self.playlist.item(e.item as usize).title; [shows::name(t), t] }).chain([show.name.as_str()]).collect();
+            let own = show.also.iter().chain([&show.base]).map(String::as_str);
+            let names: BTreeSet<&str> = show.episodes.iter().flat_map(|e| { let t = self.playlist.item(e.item as usize).title; [shows::name(t), t] }).chain(own).collect();
             for name in names {
-                let old = data::old_show_key(&self.account.id, group, name);
-                if left.contains(old.as_str()) {
-                    new.insert(old, self.key_of(Row::Show(n)));
+                for old in data::old_show_keys(&self.account.id, group, name).into_iter().chain([data::show_key(&self.account.id, group, name)]) {
+                    if left.contains(old.as_str()) {
+                        new.insert(old, self.key_of(Row::Show(n)));
+                    }
                 }
             }
         }
         if !new.is_empty() {
             let mut had = BTreeSet::new();
-            let favourites = &mut self.own_picks().favourites;
-            for f in favourites.iter_mut() {
+            let picks = self.own_picks();
+            for f in picks.favourites.iter_mut() {
                 if let Some(key) = new.get(&f.key) {
                     f.key = key.clone();
                 }
             }
-            favourites.retain(|f| had.insert(f.key.clone()));
+            picks.favourites.retain(|f| had.insert(f.key.clone()));
+            for (old, key) in new {
+                if let Some(known) = picks.series.remove(&old) {
+                    picks.series.entry(key).or_default().add(known);
+                }
+            }
             self.save_picks();
         }
     }

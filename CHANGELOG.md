@@ -1,5 +1,15 @@
 # Changes
 
+## 1.6.0
+
+- **Series are grouped much better.** Names with and without å, ä, ö, ø, ü, ñ, é and similar letters are one series, shown with the right letters: "Gasmamman" is "Gåsmamman". So are names that are given twice, such as "Pørni - Pörni", and names with the letters written out, such as "paa" for "på"
+- A title with only a season, such as "Morden I Sandhamn S01", goes into that season of its series
+- **Names for series without one**: when the titles only say "EP01 - 23 September 2009", the app looks for the name in your provider's own lists. It asks only your own provider, only about series that seem to be missing from your playlist, never while something plays, and it keeps the answer encrypted. It is turned off together with the descriptions in Settings, **Covers and texts**
+- **Name and join series yourself**: right-click a series and choose **Name and join**. Join two series that are really one, or give a series the name you like. The same menu undoes it. Your choices are kept on your computer, encrypted, and stay when the playlist is refreshed
+- **TV guide view**: the categories with their search stay at the left where the window is wide enough, instead of the menu. While nothing plays the guide is wider, and shows more hours
+- Favourites, watched episodes and the marks for new episodes follow in all of this
+- Fixed: new episodes of the very first series you started were not marked as new at the first refresh
+
 ## 1.5.0
 
 - **A new look.** Live, Movies, Series, Favourites, Continue and Downloads are always at hand on the left, the lists are in the middle, and the video with everything about the chosen title is on the right. The settings and playlists are pages in the same window, and the video goes on beside them

@@ -48,6 +48,10 @@ impl Account {
     pub fn guide_file(&self, n: usize) -> PathBuf {
         crate::store::file(&format!("guide-{}-{n}.dat", self.id))
     }
+    /// The names of series that only the provider's lists tell.
+    pub fn names_file(&self) -> PathBuf {
+        crate::store::file(&format!("names-{}.dat", self.id))
+    }
     /// As versions before 1.5.0 kept it.
     pub fn old_guide_file(&self, n: usize) -> PathBuf {
         crate::store::file(&format!("guide-{}-{n}.xml.gz", self.id))
@@ -147,6 +151,7 @@ impl Account {
     /// Removes everything stored for this playlist.
     pub fn delete_files(&self) {
         let _ = std::fs::remove_file(self.playlist_file());
+        let _ = std::fs::remove_file(self.names_file());
         for n in 0.. {
             let gone = [self.guide_file(n), self.old_guide_file(n)].map(|f| std::fs::remove_file(f).is_ok());
             if gone == [false; 2] {

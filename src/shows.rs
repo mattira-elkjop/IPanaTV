@@ -10,14 +10,33 @@ pub struct Episode {
     pub number: u16,
 }
 
+/// The number of a title that names only its season, such as "Alex S02". It comes last in it.
+pub const WHOLE: u16 = u16::MAX;
+/// How the name of a show begins whose episodes do not tell it.
+pub const NAMELESS: &str = "(no series name)";
+
 pub struct Show {
+    /// As it is shown. The user or the provider may have named it.
     pub name: String,
+    /// As its titles have it. Together with the category this identifies the show.
+    pub base: String,
+    /// The same of other shows that were joined with this one.
+    pub also: Vec<String>,
     pub group: usize,
     /// By season and number.
     pub episodes: Vec<Episode>,
 }
 
 impl Show {
+    fn new(name: &str, group: usize) -> Self {
+        Self { name: name.into(), base: name.into(), also: vec![], group, episodes: vec![] }
+    }
+    pub fn nameless(&self) -> bool {
+        self.base.starts_with(NAMELESS)
+    }
+    pub fn sort(&mut self) {
+        self.episodes.sort_by_key(|e| (e.season, e.number, e.item));
+    }
     pub fn seasons(&self) -> Vec<u16> {
         let mut all: Vec<u16> = self.episodes.iter().map(|e| e.season).collect();
         all.dedup();
@@ -31,13 +50,13 @@ impl Show {
     /// The first item after this one that is another episode. Copies of the same one are passed over.
     pub fn after(&self, item: usize) -> Option<usize> {
         let now = self.episodes.iter().find(|e| e.item as usize == item)?;
-        self.episodes.iter().find(|e| (e.season, e.number) > (now.season, now.number)).map(|e| e.item as usize)
+        self.episodes.iter().find(|e| (e.season, e.number) > (now.season, now.number) && e.number != WHOLE).map(|e| e.item as usize)
     }
 }
 
 /// What an episode is remembered by. A provider may give it another link, and add copies of it.
 pub fn id(e: &Episode, title: &str) -> String {
-    if e.number > 0 { format!("{}x{}", e.season, e.number) } else { title.to_string() }
+    if e.number > 0 && e.number != WHOLE { format!("{}x{}", e.season, e.number) } else { title.to_string() }
 }
 
 /// How far a series has been watched. Copies of an episode count as one.
@@ -69,8 +88,13 @@ impl Progress {
 /// `seen` tells of an item that has been opened whether it was watched to its end.
 pub fn progress(show: &Show, seen: impl Fn(usize) -> Option<bool>, new: impl Fn(&Episode) -> bool) -> Progress {
     let mut p = Progress::default();
+    // A title that is only a season comes on top of its episodes, and nobody has to watch it too.
+    let numbered = show.episodes.iter().any(|e| e.number != WHOLE);
     // An episode without a number is one of its own.
-    for copies in show.episodes.chunk_by(|a, b| a.number > 0 && (a.season, a.number) == (b.season, b.number)) {
+    for copies in show.episodes.chunk_by(|a, b| a.number > 0 && a.number != WHOLE && (a.season, a.number) == (b.season, b.number)) {
+        if numbered && copies[0].number == WHOLE {
+            continue;
+        }
         let best = copies.iter().filter_map(|e| seen(e.item as usize)).max();
         p.all += 1;
         p.done += (best == Some(true)) as usize;
@@ -186,11 +210,20 @@ pub fn place(title: &str) -> Option<Place> {
                 weak = weak.or(Some(Place { name_end: start(w), season: 1, number: e, sure: false }));
             }
         }
-        // A season counts only directly before the episode.
-        season = None;
+        // A season counts only directly before the episode, or at the end: "Alex S02", "Alex S02 SE".
+        let language = n + 1 == words.len() && matches!(w.len(), 2 | 3) && w.bytes().all(|b| b.is_ascii_uppercase());
+        if !language {
+            season = None;
+        }
         n += 1;
     }
-    weak
+    let whole = season.filter(|(at, _)| title[..*at].contains(char::is_alphanumeric));
+    weak.or(whole.map(|(name_end, season)| Place { name_end, season, number: WHOLE, sure: false }))
+}
+
+/// "Season 2, episode 3"
+pub fn place_text(season: u16, number: u16) -> String {
+    if number == WHOLE { format!("Season {season}") } else { format!("Season {season}, episode {number}") }
 }
 
 /// The show's name in an episode's title. Empty if the title has none.
@@ -217,6 +250,17 @@ pub fn nameless(title: &str) -> bool {
 /// Letters and digits in lower case, to compare names that are written differently.
 pub fn plain(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
+    if name.is_ascii() {
+        for b in name.bytes() {
+            if b.is_ascii_alphanumeric() {
+                out.push(b.to_ascii_lowercase() as char);
+            } else if !out.is_empty() && !out.ends_with(' ') {
+                out.push(' ');
+            }
+        }
+        out.truncate(out.trim_end().len());
+        return out;
+    }
     for w in name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()) {
         if !out.is_empty() {
             out.push(' ');
@@ -227,27 +271,111 @@ pub fn plain(name: &str) -> String {
 }
 
 /// Raise it when episodes are sorted into shows in another way. What then joins a show that had been
-/// started is not a new episode.
-pub const RULES: u32 = 2;
+/// started is not a new episode. The keys of shows come from `same`: if that changes, `old_show_keys`
+/// must know how it was, and what the user has named or joined (`series::Own`) must follow too.
+pub const RULES: u32 = 3;
 
-/// A name to tell whether two titles are of the same show: "Leif & Billy" is "Leif och Billy".
-pub fn same(name: &str) -> String {
-    const AND: [&str; 8] = ["and", "och", "og", "und", "ja", "et", "y", "en"];
-    let plain = plain(name);
-    let words: Vec<&str> = plain.split(' ').collect();
-    let inside = |n: usize| n > 0 && n + 1 < words.len();
-    words.iter().enumerate().filter(|(n, w)| !(inside(*n) && AND.contains(w))).map(|(_, w)| *w).collect::<Vec<_>>().join(" ")
+const MARKS: [(&str, &str); 25] = [
+    ("a", "àáâãäåāăą"), ("c", "çćĉċč"), ("d", "ďđð"), ("e", "èéêëēĕėęě"), ("g", "ĝğġģ"), ("h", "ĥħ"), ("i", "ìíîïĩīĭįı"), ("j", "ĵ"), ("k", "ķ"),
+    ("l", "ĺļľŀł"), ("n", "ñńņňŋ"), ("o", "òóôõöøōŏő"), ("r", "ŕŗř"), ("s", "śŝşšș"), ("t", "ţťŧț"), ("u", "ùúûüũūŭůűų"), ("w", "ŵ"), ("y", "ýÿŷ"),
+    ("z", "źżž"), ("ae", "æ"), ("oe", "œ"), ("ss", "ß"), ("th", "þ"), ("ij", "ĳ"), ("s", "ſ"),
+];
+/// How the same letters are written out in full: "paa" for "på", "Maedchen" for "Mädchen".
+const WRITTEN_OUT: [(char, &str); 5] = [('å', "aa"), ('ä', "ae"), ('ö', "oe"), ('ø', "oe"), ('ü', "ue")];
+
+/// Letters without their marks, in lower case.
+pub fn unmarked(name: &str) -> String {
+    if name.is_ascii() {
+        return name.to_ascii_lowercase();
+    }
+    let mut out = String::with_capacity(name.len());
+    for c in name.chars().flat_map(char::to_lowercase) {
+        match c {
+            _ if c.is_ascii() => out.push(c),
+            // A mark that is written as a character of its own, after its letter.
+            '\u{300}'..='\u{36f}' => {}
+            _ => match MARKS.iter().find(|(_, with)| with.contains(c)) {
+                Some((letter, _)) => out.push_str(letter),
+                None => out.push(c),
+            },
+        }
+    }
+    out
 }
 
-/// Sorts episodes into shows. Each comes with its number in the playlist, title and category.
-/// The second result tells the show of every episode, in the order given.
-pub fn collect<'a>(episodes: impl Iterator<Item = (u32, &'a str, usize)>) -> (Vec<Show>, Vec<(u32, u32)>) {
+/// "Pørni" for "Pørni - Pörni": one name that is given in two spellings.
+fn once(name: &str) -> &str {
+    if !name.contains(" - ") {
+        return name;
+    }
+    let mut parts = name.split(" - ");
+    let first = parts.next().unwrap_or("");
+    let is = plain(&unmarked(first));
+    let mut more = parts.peekable();
+    if !is.is_empty() && more.peek().is_some() && more.all(|p| plain(&unmarked(p)) == is) { first.trim() } else { name }
+}
+
+fn without_and(plain: &str) -> String {
+    const AND: [&str; 8] = ["and", "och", "og", "und", "ja", "et", "y", "en"];
+    let last = plain.rfind(' ').map_or(0, |n| n + 1);
+    let mut out = String::with_capacity(plain.len());
+    let mut at = 0;
+    for w in plain.split(' ') {
+        if at == 0 || at == last || !AND.contains(&w) {
+            if at > 0 {
+                out.push(' ');
+            }
+            out.push_str(w);
+        }
+        at += w.len() + 1;
+    }
+    out
+}
+
+/// A name to tell whether two titles are of the same show: "Leif & Billy" is "Leif och Billy", and
+/// "Gåsmamman" is "Gasmamman".
+pub fn same(name: &str) -> String {
+    without_and(&plain(&unmarked(once(name))))
+}
+
+/// The same as version 1.4.2 and 1.5.0 made it.
+pub fn same_before(name: &str) -> String {
+    without_and(&plain(name))
+}
+
+/// `same` of the name with one of its marked letters written out, or all of them.
+fn written_out(name: &str) -> Vec<String> {
+    let lower = once(name).to_lowercase();
+    let one = WRITTEN_OUT.iter().filter(|(m, _)| lower.contains(*m)).map(|(m, out)| lower.replace(*m, out));
+    let all = WRITTEN_OUT.iter().fold(lower.clone(), |s, (m, out)| s.replace(*m, out));
+    one.chain([all]).filter(|w| *w != lower).map(|w| same(&w)).collect()
+}
+
+/// How many letters of a name have marks. More of them is the better spelling.
+fn marks(name: &str) -> usize {
+    name.chars().filter(|c| !c.is_ascii() && c.is_alphabetic()).count()
+}
+
+/// An episode as the playlist has it.
+pub struct Title<'a> {
+    pub item: u32,
+    pub title: &'a str,
+    /// The same with the name of the show, if the playlist has that elsewhere and the title does not.
+    pub full: Option<&'a str>,
+    pub group: usize,
+}
+
+/// Sorts episodes into shows. The second result tells the show of every episode, in the order given.
+pub fn collect<'a>(episodes: impl Iterator<Item = Title<'a>>) -> (Vec<Show>, Vec<(u32, u32)>) {
     let mut shows: Vec<Show> = vec![];
     let mut of = vec![];
     let mut index: HashMap<(usize, String), usize> = HashMap::new();
     // By category the show of the last nameless episode, and its number.
     let mut last: HashMap<usize, (usize, u32, (u16, u16))> = HashMap::new();
-    for (item, title, group) in episodes {
+    // Most episodes follow another one of their show, with the name written in the same way.
+    let mut before: Option<(usize, &str, usize)> = None;
+    for Title { item, title, full, group } in episodes {
+        let title = full.unwrap_or(title);
         let p = place(title);
         let (season, number) = p.map_or((1, 0), |p| (p.season, p.number));
         let own = name(title);
@@ -257,16 +385,23 @@ pub fn collect<'a>(episodes: impl Iterator<Item = (u32, &'a str, usize)>) -> (Ve
                 Some((show, before, at)) if before + 1 == item && (season, number) > *at => *show,
                 _ => {
                     let rest = p.map_or(title, |p| title[p.name_end..].split_once([' ', '-', ':']).map_or("", |(_, r)| r)).trim_matches([' ', '-', '–', ':', '|']);
-                    let name = if rest.is_empty() { "(no series name)".to_string() } else { format!("(no series name) {rest}") };
-                    shows.push(Show { name, group, episodes: vec![] });
+                    shows.push(Show::new(format!("{NAMELESS} {rest}").trim(), group));
                     shows.len() - 1
                 }
             }
+        } else if let Some((_, _, show)) = before.filter(|b| (b.0, b.1) == (group, own)) {
+            show
         } else {
-            *index.entry((group, same(own))).or_insert_with(|| {
-                shows.push(Show { name: own.to_string(), group, episodes: vec![] });
+            let spelt = once(own);
+            let show = *index.entry((group, same(own))).or_insert_with(|| {
+                shows.push(Show::new(spelt, group));
                 shows.len() - 1
-            })
+            });
+            if !spelt.is_ascii() && marks(spelt) > marks(&shows[show].name) {
+                (shows[show].name, shows[show].base) = (spelt.into(), spelt.into());
+            }
+            before = Some((group, own, show));
+            show
         };
         if own.is_empty() {
             last.insert(group, (show, item, (season, number)));
@@ -274,8 +409,61 @@ pub fn collect<'a>(episodes: impl Iterator<Item = (u32, &'a str, usize)>) -> (Ve
         shows[show].episodes.push(Episode { item, season, number });
         of.push((item, show as u32));
     }
-    for s in &mut shows {
-        s.episodes.sort_by_key(|e| (e.season, e.number, e.item));
+    // "Seriemordene paa Østerbro" is the show with "på", if there is one.
+    let mut into: Vec<usize> = (0..shows.len()).collect();
+    for (n, s) in shows.iter().enumerate().filter(|(_, s)| !s.name.is_ascii()) {
+        for w in written_out(&s.name) {
+            if let Some(other) = index.get(&(s.group, w)).copied()
+                && into[n] == n
+                && into[other] == other
+            {
+                into[other] = n;
+            }
+        }
     }
+    let new = join(&mut shows, &into);
+    for (_, show) in &mut of {
+        *show = new[*show as usize];
+    }
+    shows.iter_mut().for_each(Show::sort);
     (shows, of)
+}
+
+/// Puts every show into the one that `into` tells, or leaves it if that is itself. Returns the new
+/// number of each.
+pub fn join(shows: &mut Vec<Show>, into: &[usize]) -> Vec<u32> {
+    // Follows a chain to its end. One that goes round has none, and changes nothing.
+    let end = |n: usize| {
+        let mut at = n;
+        for _ in 0..into.len() {
+            if into[at] == at {
+                return at;
+            }
+            at = into[at];
+        }
+        n
+    };
+    let mut new = vec![0; shows.len()];
+    if into.iter().enumerate().all(|(n, to)| n == *to) {
+        return (0..shows.len() as u32).collect();
+    }
+    let old = std::mem::take(shows);
+    let mut leave = vec![];
+    for (n, s) in old.into_iter().enumerate() {
+        if end(n) == n {
+            new[n] = shows.len() as u32;
+            shows.push(s);
+        } else {
+            leave.push((n, s));
+        }
+    }
+    for (n, s) in leave {
+        new[n] = new[end(n)];
+        let to = &mut shows[new[n] as usize];
+        to.also.push(s.base);
+        to.also.extend(s.also);
+        to.episodes.extend(s.episodes);
+        to.sort();
+    }
+    new
 }
