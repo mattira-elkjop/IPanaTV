@@ -1,0 +1,50 @@
+plugins { id("com.android.application") }
+
+// The key that signs every version is never in the repository. Without it the build has a throwaway
+// key, and can't be installed over a real version.
+val key: String? = System.getenv("IPANATV_KEY")
+
+android {
+    // Updates install only over an app with the same name and key: never change either.
+    namespace = "io.github.mattira_elkjop.ipanatv"
+    compileSdk = 36
+    ndkVersion = "29.0.14206865"
+    defaultConfig {
+        applicationId = "io.github.mattira_elkjop.ipanatv"
+        minSdk = 26
+        targetSdk = 36
+        versionCode = 1
+        versionName = "trial 1"
+    }
+    signingConfigs {
+        if (key != null) create("own") {
+            storeFile = file(key)
+            storePassword = System.getenv("IPANATV_KEY_PASSWORD")
+            keyAlias = "ipanatv"
+            keyPassword = System.getenv("IPANATV_KEY_PASSWORD")
+        }
+    }
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "keep.pro")
+            signingConfig = signingConfigs.getByName(if (key != null) "own" else "debug")
+        }
+    }
+    // One for each kind of processor, and one with both kinds that TVs and phones have.
+    splits.abi {
+        isEnable = true
+        reset()
+        include(*(System.getenv("IPANATV_ABIS") ?: "armeabi-v7a,arm64-v8a").split(",").toTypedArray())
+        isUniversalApk = true
+    }
+    packaging.jniLibs.useLegacyPackaging = true
+}
+
+dependencies {
+    implementation("org.videolan.android:libvlc-all:3.7.8")
+    // Only for the trial, to compare the two engines.
+    implementation("androidx.media3:media3-exoplayer:1.11.2")
+    implementation("androidx.media3:media3-exoplayer-hls:1.11.2")
+}
