@@ -61,7 +61,7 @@ Keeping the two apps in step:
 - The core owns the list of actions (`Act` in `main.rs` today), so that a new action stops both apps from building until each one handles it. UniFFI makes the Kotlin side of the core
 - A list of features marks each as both, PC only or Android only, with the reason. Add a rule about it to `CLAUDE.md` when the work begins
 - GitHub Actions builds both from the same commit, and makes a release only when both succeed
-- Probably PC only: video beside the lists, the mini player as a window, updates without a question. Probably Android only: moving by remote control, picture-in-picture, "Continue watching" on the TV's home screen
+- Probably PC only: video beside the lists, the mini player as a window, updates without a question. Probably Android only: moving by remote control, picture-in-picture, "Continue watching" on the TV's home screen (gives titles to the system's launcher, so off by default or not at all)
 
 What a trial showed:
 - About a third of the code has neither Windows nor window parts: `accounts.rs`, `data.rs`, `finder.rs`, `guide.rs`, `info.rs`, `media.rs`, `net.rs`, `order.rs`, `shows.rs` and `store.rs`. With `look.rs`, `icons.rs`, `images.rs` and the first half of `series.rs` it compiles for 64-bit and 32-bit Android. Not yet run on a device
