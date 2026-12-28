@@ -44,15 +44,21 @@ These would send something to an outside service, or fit a TV better than a comp
 
 ## Other devices
 Possible ports, not decided. Android has a plan:
-- **Android**: phones and tablets, Android TV / Google TV, and Chromecasts that run Google TV. Older Chromecasts only receive a stream sent by another device
+- **Android**: first of all what plugs into a TV and can install an Android app: Chromecast with Google TV, Google TV Streamer, Nvidia Shield, and boxes and sticks with Android. Then phones and tablets
 - **Tizen**: Samsung TVs
 
 ### Plan for Android
 One repository with a shared core in Rust and two front ends: the Windows app as it is, and one in Kotlin for TV and phone. What is added to one app comes to the other too, wherever the system allows it.
 
+Which devices:
+- Meant to work: Android TV and Google TV devices, plain Android boxes, and Amazon's sticks that run Fire OS. Android 8 or later is proposed as the oldest, to be decided at the trial
+- Cannot work: older Chromecasts, which only receive a stream sent by another device, and Amazon's sticks that run Vega OS, which is not Android: Fire TV Stick 4K Select, Stick HD (2026) and Stick 4K (2026), and by Amazon's word all sticks after them
+- Uncertain: boxes from a TV operator, which may allow only the operator's choice of apps. Fire OS also blocks some apps that Amazon links to piracy
+- Fire OS and many plain boxes have no Google services, so the app must not need them
+
 In this order:
 1. **Shared core**: split the app into the core and the Windows part, with Windows working exactly as before. Useful even without Android
-2. **Trial on a real Chromecast**: a small APK that opens a playlist and plays a channel, to settle speed, memory and the engine before any screens are made
+2. **Trial on real devices**, above all the slowest, such as a Chromecast with Google TV: a small APK that opens a playlist and plays a channel, to settle speed, memory and the engine before any screens are made
 3. **TV screens** for a remote control, then the phone layout
 4. **Moving history and favourites** between devices with the backup file above
 
@@ -68,8 +74,8 @@ What a trial showed:
 - Changes that it needs: rustls in place of `native-tls`, another `secret.rs`, `series.rs` split from its dialog, and `THEMES` out of `look.rs`, because `store.rs` uses both. The folders for saved files and downloads come from Windows too
 
 To remember:
-- The APK needs 32-bit ARM (`armeabi-v7a`) as well as 64-bit: Chromecast with Google TV and Google TV Streamer are reported to run 32-bit Android
-- Engine: begin with libVLC, so that odd streams behave as on Windows. It takes about 82 MB for all processor types, so each APK should carry only its own. Compare with Media3, which should be lighter but depends more on what the device can decode
+- The APK needs 32-bit ARM (`armeabi-v7a`) as well as 64-bit: Chromecast with Google TV and Google TV Streamer are reported to run 32-bit Android. Make one APK for each, and one with both for those who do not know which they have
+- Engine: begin with libVLC, so that odd streams behave as on Windows. Version 3.7.8 adds about 21 MB to a 32-bit APK and 24 MB to a 64-bit one. Compare with Media3, which should be lighter but depends more on what the device can decode
 - **Signing key**: updates install only over an app signed with the same key. If it is lost, the app has to be uninstalled, which deletes the watch history. Keep a copy offline from the first day, and never commit it
 - **Developer verification**: Google extends it to apps from outside its store worldwide in 2027. Even the free account (up to 50 devices) needs a legal name and address, which has to be weighed against staying unnamed. Installing with ADB is exempt. Outside the store it covers only phones and tablets for now. See <https://developer.android.com/developer-verification>
 - All in Rust with egui on Android was considered: closest to one app, but its keyboard on Android is unreliable ([issue](https://github.com/emilk/egui/issues/5590)) and a TV needs a layout of its own anyway
