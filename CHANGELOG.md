@@ -1,5 +1,19 @@
 # Changes
 
+## 1.5.0
+
+- **A new look.** Live, Movies, Series, Favourites, Continue and Downloads are always at hand on the left, the lists are in the middle, and the video with everything about the chosen title is on the right. The settings and playlists are pages in the same window, and the video goes on beside them
+- **Your own colours**: six ready-made themes, dark and light, or any background and accent you like. The other colours follow by themselves, so that texts can always be read
+- **See what it is about before you choose.** Channels show what is on now and a line about it. Films, series and episodes show a description, length and more. Choose a title with one click or the arrow keys and it opens on the right; Enter or a double click plays it, or opens a series
+  - Descriptions of programmes come from the TV guide you already have. For films, series and episodes your own provider is asked, only about the title you stop at, and the answer is kept encrypted on your computer. An M3U link works too if it holds an Xtream login. You can turn it off in Settings, **Covers and texts**
+- **TV guide view** of the channels: programmes along the time. Move with the arrow keys, the wheel and Shift, or the buttons for earlier and later
+- **The list in full screen**: Enter, or the button with lines, opens the channels or episodes over the picture. Choose with the arrow keys
+- Downloads have a place of their own, also for those that are no longer in your playlist
+- Mute, by clicking the loudspeaker. Ctrl+K searches from anywhere
+- Rows can be roomy or compact
+- Esc goes one step back: it closes a menu or the settings first, and only then stops what is playing
+- As light as before: the same memory and start time with 280,000 titles as 1.4.2
+
 ## 1.4.2
 
 - Series are grouped better: "SO1E06" with the letter O is read as S01E06, and "Leif & Billy", "Leif `&amp;` Billy" and "Leif Och Billy" are one series

@@ -33,6 +33,14 @@ impl App {
         ui.add_space(6.0);
     }
 
+    /// What another channel shows when the chosen programme starts, if that is not the one on now.
+    pub(crate) fn same_time(&self, row: usize) -> Option<(String, i64)> {
+        let at = self.programme.as_ref()?.1.max(self.guide_start());
+        let id = self.playlist.item(self.item_at(row)?).guide_id;
+        let there = self.guide.on_now(id, at).or_else(|| self.guide.upcoming(id, at).next())?;
+        (at > now()).then(|| (id.to_string(), there.start))
+    }
+
     /// To the next or the previous programme of the chosen channel.
     pub(crate) fn step_programme(&mut self, forward: bool) {
         let Some(n) = self.selected.and_then(|r| self.item_at(r)) else { return };

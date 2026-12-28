@@ -157,6 +157,8 @@ pub struct Settings {
     pub descending: bool,
     /// Look for missing covers in public databases, which tells them the names of titles.
     pub find_covers: bool,
+    /// Asks the provider what films, series and episodes are about.
+    pub descriptions: bool,
     /// The user's own key for TMDB. Without it only series are looked up, at TVmaze.
     pub tmdb_key: String,
     /// Look for a new version of the app, and install it without asking when the app closes.
@@ -166,7 +168,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { accounts: vec![], active: String::new(), volume: 100, background: THEMES[0].1, accent: THEMES[0].2, compact: false, film_list: false, guide_view: false, subtitle: None, images: true, section: Section::Live, side: 0.42, live_buffer: 10, film_buffer: 10, refresh_hours: 12, next_episode: false, audio: None, sort: Sort::Playlist, descending: false, find_covers: false, tmdb_key: String::new(), update_check: true, update_auto: false }
+        Self { accounts: vec![], active: String::new(), volume: 100, background: THEMES[0].1, accent: THEMES[0].2, compact: false, film_list: false, guide_view: false, subtitle: None, images: true, section: Section::Live, side: 0.42, live_buffer: 10, film_buffer: 10, refresh_hours: 12, next_episode: false, audio: None, sort: Sort::Playlist, descending: false, find_covers: false, descriptions: true, tmdb_key: String::new(), update_check: true, update_auto: false }
     }
 }
 

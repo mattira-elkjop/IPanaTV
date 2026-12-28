@@ -74,7 +74,7 @@ impl App {
             let name = PAGES.iter().find(|p| p.0 == page).map_or("", |p| p.1);
             ui.label(RichText::new(name).font(bold(20.0)).color(look.text));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if look::button(ui, &look, None, "Done", !self.settings.accounts.is_empty()).on_hover_text("Backspace").clicked() {
+                if look::button(ui, &look, None, "Done", !self.settings.accounts.is_empty()).on_hover_text("Esc").clicked() {
                     self.page = None;
                 }
             });
@@ -218,7 +218,8 @@ impl App {
         ui.checkbox(&mut self.settings.images, "Load covers and logos");
         note(ui, "They come from the image servers that are named in your playlist.");
         title(ui, &look, "Descriptions");
-        note(ui, "What a programme is about comes with the TV guide. What a film or series is about comes from your own provider, if it offers that: the app asks for it when you stay on a title, once, and keeps the answer encrypted on this computer.");
+        ui.checkbox(&mut self.settings.descriptions, "Ask your provider what films and series are about");
+        note(ui, "The app asks when you stay on a title, once, and keeps the answer encrypted on this computer. What a programme is about comes with the TV guide and needs no asking.");
         if look::small_button(ui, &look, "Forget saved descriptions").clicked() {
             crate::info::forget();
             self.infos.clear();

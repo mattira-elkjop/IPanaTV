@@ -45,6 +45,9 @@ impl App {
 
     /// Asks the provider about the chosen title, once the user has stayed on it for a moment.
     fn rest_on(&mut self, row: Row) {
+        if !self.settings.descriptions {
+            return;
+        }
         let row = match row {
             Row::Item(n) => self.playlist.show_of(n).map_or(row, Row::Show),
             row => row,
@@ -250,7 +253,7 @@ impl App {
             ui.add(Label::new(RichText::new(plot).color(look.text)).wrap());
         } else if asked {
             ui.weak("Your provider has no description of this title.");
-        } else if series && self.playing.is_some() && self.account.status_link().is_some() {
+        } else if series && self.settings.descriptions && self.playing.is_some() && self.account.status_link().is_some() {
             ui.weak("What this series is about is fetched when nothing is playing, so that the stream keeps its speed.");
         }
         for (name, text) in [("Director", &info.director), ("With", &info.cast)] {
@@ -312,8 +315,10 @@ impl App {
         let look = self.look;
         let key = self.key_of(row);
         let item = if let Row::Item(n) = row { Some(n) } else { None };
+        // Among the downloads it is the file that is played.
+        let file = self.view == View::Downloads;
         let play = |start| match row {
-            Row::Item(n) => Act::PlayItem(n, start),
+            Row::Item(n) if !file => Act::PlayItem(n, start),
             _ => Act::PlayFile(self.key_of(row)),
         };
         let film = item.is_some_and(|n| !self.playlist.item(n).is_live());
@@ -326,7 +331,7 @@ impl App {
                     acts.push(play(Start::Resume));
                 }
             }
-            if resume.is_some() && item.is_some() && look::button(ui, &look, None, "Start over", false).clicked() {
+            if resume.is_some() && item.is_some() && !file && look::button(ui, &look, None, "Start over", false).clicked() {
                 acts.push(play(Start::Beginning));
             }
             // Its star is just above, below the picture.
@@ -335,7 +340,7 @@ impl App {
             }
             let Some(n) = item.filter(|_| film) else { return };
             let saved = self.downloads.get(&key).map(|f| f.done);
-            if saved.is_some() && look::button(ui, &look, None, "Watch download", false).clicked() {
+            if saved.is_some() && !file && look::button(ui, &look, None, "Watch download", false).clicked() {
                 acts.push(Act::PlayFile(key.clone()));
             }
             if saved != Some(true) && self.download.is_none() {

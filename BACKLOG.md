@@ -10,8 +10,6 @@ Everything must keep to the rules in `CLAUDE.md`: private, light, and with nothi
   - VLC's own level meter (`audiobargraph_a`, to be added to `tools/vlc-files.txt`) reports the peak of every sound frame and passes the sound on unchanged. Switch it on for series only, by setting `audio-filter` on the player and on its sound output through `Core`, and read `audiobargraph_v-i_values` on the libvlc object. It gives nothing when sound is passed through to a receiver
   - The levels of an episode's opening minutes are compared with those of the last one. A stretch of 15 seconds to 2.5 minutes that both share is the intro. Where it ends is only known when both have been heard, so the button comes from the third episode of a season
   - Measured with real music and speech in different codings, volumes and places: found in 112 of 112 pairs, and no false find in 152 pairs without a shared intro. The end was mostly right within 2 seconds, but up to 15 early and 5 late, which needs work
-- **TV guide grid**: channels down the side, time across the top
-- **Descriptions**: one line about the programme, film or episode in the list, and a few more when it is highlighted, before it is played. The TV guide file often holds them for channels, but `data.rs` skips them. Keep them on the disk, not in memory. For films and episodes an Xtream server can be asked (`get_vod_info`, and `get_series` with `get_series_info`): only about the title the user rests on, and keep the answer encrypted
 - **Search the TV guide** across all channels, with an optional reminder
 - **Catch-up**: play programmes that have already aired. First check that the provider keeps recordings (`tv_archive` / `catchup`)
 - **Mini player**: a small video window that stays on top
@@ -29,7 +27,7 @@ Everything must keep to the rules in `CLAUDE.md`: private, light, and with nothi
 - **Numbers for channels**, to type one and go there
 - **Hide new categories** that the provider adds
 - **Stream details**: resolution, frames per second and speed
-- **Dark and light colours**, and the size of the text
+- **The size of the text**
 
 ## Only if asked for
 These would send something to an outside service, or fit a TV better than a computer:
@@ -56,5 +54,6 @@ To think through first:
 - A TV needs an interface for a remote control: large, and with a clear focus
 - The design is to be as alike as possible on every device: the same sections, rows, colours and way of choosing (first highlight, then play). Differences only where a device needs them
 - On a TV and a phone, films and series are browsed without a small video beside them, and play in full screen. Memory is the tight part there, and many providers allow only one connection
-- Windows' own fonts for icons and numbers are not on Android or Tizen, so the app needs icons of its own
+- The app draws its own icons (`icons.rs`) and works out its colours from two (`look.rs`), so both can be taken along. The text font is still the one of Windows
+- It has to be quick on a slow TV: only the rows on screen are drawn, nothing moves by itself, covers are kept small, and descriptions stay on the disk
 - Moving history and favourites between devices without a server of our own: see the backup file above

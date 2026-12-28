@@ -974,3 +974,44 @@ fn descriptions_from_the_provider() {
     assert_eq!(wait(&mut later, &show, true, false).as_deref(), Some("Right"));
     assert_eq!(asked.lock().unwrap().len(), before + 1);
 }
+
+/// Whatever two colours are chosen, everything can be read on every surface.
+#[test]
+fn every_colour_can_be_read() {
+    const STEPS: [u8; 8] = [0, 51, 102, 119, 128, 153, 204, 255];
+    let any = STEPS.iter().flat_map(|r| STEPS.iter().flat_map(move |g| STEPS.iter().map(move |b| [*r, *g, *b])));
+    let own = crate::look::THEMES.iter().map(|t| (t.1, t.2));
+    for (background, accent) in any.flat_map(|b| crate::look::ACCENTS.into_iter().chain([b, [0; 3], [255, 0, 0], [0, 0, 255]]).map(move |a| (b, a))).chain(own) {
+        let look = crate::look::Look::new(background, accent);
+        for surface in [look.bg, look.panel, look.raised] {
+            for color in [look.text, look.muted, look.accent_line, look.alert] {
+                let c = crate::look::contrast(color, surface);
+                assert!(c >= 4.5, "{color:?} on {surface:?} has {c}, with {background:?} and {accent:?}");
+            }
+        }
+        assert!(crate::look::contrast(look.ink, look.accent) >= 4.5, "{accent:?}");
+    }
+}
+
+#[test]
+fn settings_of_earlier_versions() {
+    // From 1.4.2, with a field that is gone. What is new gets its usual value.
+    let old = r#"{"accounts":[{"id":"a","name":"Home","kind":"m3u","link":"http://example.com/list.m3u"}],"active":"a","volume":70,"covers":true,"side":0.5,"live_buffer":20,"sort":"name"}"#;
+    let s: crate::store::Settings = serde_json::from_str(old).unwrap();
+    assert_eq!((s.accounts.len(), s.active.as_str(), s.volume, s.live_buffer, s.side), (1, "a", 70, 20, 0.5));
+    assert_eq!((s.background, s.accent), (crate::look::THEMES[0].1, crate::look::THEMES[0].2));
+    assert!(!s.compact && !s.film_list && !s.guide_view && s.descriptions && !s.find_covers);
+    // And there and back.
+    let again: crate::store::Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+    assert!(again == s);
+}
+
+#[test]
+fn titles_without_their_year() {
+    let short = |t: &'static str| data::without_year(t, 2024);
+    assert_eq!([short("Film (2024)"), short("Film [2024]"), short("Film - 2024"), short("Film 2024 ")], ["Film"; 4]);
+    // Another year, or a title that is only a number, stays.
+    assert_eq!([short("Film (2019)"), short("2024"), short("(2024)"), short("Film (2024) 4K")], ["Film (2019)", "2024", "(2024)", "Film (2024) 4K"]);
+    assert_eq!([crate::look::count(7), crate::look::count(999), crate::look::count(1000), crate::look::count(1_234_567)], ["7", "999", "1,000", "1,234,567"]);
+    assert_eq!([crate::browse::left(60_001), crate::browse::left(3_600_000), crate::browse::length(59), crate::browse::length(7080)], ["2 min left", "1 h 0 min left", "1 min", "1 h 58 min"]);
+}

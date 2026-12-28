@@ -21,12 +21,15 @@ A light Windows IPTV player in Rust: egui for the window, libVLC (loaded from `v
 ## Commands
 - Windows: `cargo test`, `cargo build --profile quick` (fast, for trying changes), `tools\package.ps1` (release folder and zip in `dist\`).
 - To run a build, `vlc\` must be next to the exe: `tools\get-vlc.ps1 -To <folder of the exe>`. Set `IPANATV_DATA` to a folder of its own to keep test data apart from real settings.
-- Linux and cloud sessions: `cargo check --target x86_64-pc-windows-gnu` (and `build`). The app and its tests need Windows; GitHub Actions runs the tests and makes the package (`.github/workflows/build.yml`).
+- Linux and cloud sessions: `cargo check --target x86_64-pc-windows-gnu` (and `build`). The app and its tests need Windows; GitHub Actions runs the tests and makes the package (`.github/workflows/build.yml`). To see the app without Windows, Wine under Xvfb shows it well, with a Wine folder for each window that is used at the same time, and a compositor for the see-through parts.
 
 ## Code
-- `main.rs` window, lists, details, downloads · `player_page.rs` video, controls, resume · `overlay.rs` see-through controls in full screen · `vlc.rs` libVLC on its own thread
-- `playlists.rs` playlist dialog · `accounts.rs` M3U and Xtream logins · `net.rs` fetching and downloads · `data.rs` playlist and guide parsing · `shows.rs` episodes into series · `order.rs` sorting and filters · `extras.rs` watched marks, new episodes, next episode, sleep timer, last channel
+- `main.rs` state, actions, downloads · `browse.rs` the window: places, categories, lists, covers · `about.rs` the panel about the chosen title · `timeline.rs` TV guide view · `settings.rs` settings pages · `look.rs` colours, buttons and rows · `icons.rs` drawn icons
+- `player_page.rs` video, controls, resume, list in full screen · `overlay.rs` see-through controls in full screen · `vlc.rs` libVLC on its own thread
+- `playlists.rs` playlist dialog · `accounts.rs` M3U and Xtream logins · `net.rs` fetching and downloads · `data.rs` playlist parsing · `guide.rs` TV guide, with its texts on the disk · `info.rs` descriptions from the provider · `shows.rs` episodes into series · `order.rs` sorting and filters · `extras.rs` watched marks, new episodes, next episode, sleep timer, last channel
 - `images.rs` covers and logos · `finder.rs` missing covers from public databases, off by default · `store.rs` settings, history, downloads · `secret.rs` encryption · `media.rs` film length and speed sums · `update.rs` new versions · `tests.rs`
-- VLC draws in its own child window that covers anything egui paints there, so pop-ups must not overlap the video.
+- VLC draws in its own child window that covers anything egui paints there. Pop-ups and tooltips over it are cut out of that window (`uncover_popups`).
+- Colours come only from `Look`, which works them out from the chosen background and accent. A test checks that every pair can be read.
+- Lists draw only the rows on screen, all of one height, and nothing is animated. Keep it so: the design is to run on slow TVs later.
 - Saved files have earlier copies (`COPIES` in `store.rs`). After the user deletes something, use the `save_after_delete` functions so that it does not live on in those.
 - `icon.o` holds the exe's icon and version; `icon.rc` says how to make it again.

@@ -6,12 +6,15 @@ A light IPTV player for Windows 10 and 11 (64-bit). The VLC engine is included, 
 
 - M3U links and files, Xtream logins and TV guides (EPG); several playlists side by side
 - Live TV, movies and series kept apart, with logos and covers, categories and fast search
+- Short descriptions of programmes, films, series and episodes before you choose
+- Channels as a list or as a TV guide along the time
+- Dark and light themes, or your own colours
 - Series open into seasons and episodes, and go on with the next one, also by themselves if you want
 - Mark episodes, seasons or whole series as watched
 - A quiet mark when a series you have watched goes on with new episodes
 - Sleep timer
 - Sorting by name, what was added last, year and what you watched last
-- The video plays beside the lists, or in full screen
+- The video plays beside the lists, or in full screen with the list over it
 - Favourites, and categories in your own order or hidden
 - Speed check, other versions of a title, and downloads that start playing as soon as they can be watched without stops
 - Continue watching: films and episodes resume where you stopped, live channels are always live
@@ -19,9 +22,9 @@ A light IPTV player for Windows 10 and 11 (64-bit). The VLC engine is included, 
 - Downloads that continue after an interruption
 
 ## Privacy
-Links and logins are encrypted on your computer and are sent only to your own provider. Covers and logos come from the image servers named in your playlist; you can turn them off under **Playlists…**. The end of your subscription is asked from your own provider with the login you already use there. To look for a new version the app asks GitHub for the latest release, without sending anything about you; you can turn that off under **Settings…**. Nothing else is sent anywhere.
+Links and logins are encrypted on your computer and are sent only to your own provider. Covers and logos come from the image servers named in your playlist; you can turn them off in Settings, **Covers and texts**. Descriptions of programmes come from your TV guide. For those of films, series and episodes, and for the end of your subscription, your own provider is asked with the login you already use there. The answers are kept encrypted, and you can turn descriptions off in the same place. To look for a new version the app asks GitHub for the latest release, without sending anything about you; you can turn that off in Settings, **Updates**. Nothing else is sent anywhere.
 
-If you turn on **Look for missing covers** in Settings, the names of titles whose own cover does not load are sent to [TVmaze](https://www.tvmaze.com), or to [TMDB](https://www.themoviedb.org) if you add your own key. It is off until you do. Your playlist, links, logins and history are never sent. This product uses the TMDB API but is not endorsed or certified by TMDB.
+If you turn on **Look in public film databases** in Settings, the names of titles without a cover or description of their own are sent to [TVmaze](https://www.tvmaze.com), or to [TMDB](https://www.themoviedb.org) if you add your own key. It is off until you do. Your playlist, links, logins and history are never sent. This product uses the TMDB API but is not endorsed or certified by TMDB.
 
 ## Install
 Download `IPanaTV-<version>.zip` from the [latest release](https://github.com/mattira-elkjop/IPanaTV/releases/latest), unpack it anywhere and start `IPanaTV.exe`. Keep the `vlc` folder next to it.
@@ -38,15 +41,18 @@ You can check that the file is the one published here: its SHA-256 checksum is s
 ## Keys
 | Key | |
 |---|---|
-| ↑ ↓, Enter | Choose and play |
+| ↑ ↓, Enter | Choose, and play or open |
+| ← → among covers and in the TV guide | Choose |
+| Ctrl+K | Search |
 | Space | Pause |
 | S | Add to or remove from favourites |
-| ← → | Back 10 s, forward 30 s |
+| ← → elsewhere | Back 10 s, forward 30 s |
 | F or double-click | Full screen |
 | ↑ ↓ in full screen | Volume |
+| Enter in full screen | The list over the picture |
 | Page Up, Page Down | Previous and next channel |
 | L | Back to the last channel, and again to return |
-| Esc | Leave full screen, stop |
+| Esc | One step back: close a menu or the settings, leave full screen, stop |
 | Backspace | Leave a series |
 
 See [what has changed](CHANGELOG.md) and [what may come](BACKLOG.md).

@@ -82,17 +82,22 @@ impl App {
         // Esc has already left the text field when it gets here, and must not also stop the player.
         let wants = ui.ctx().egui_wants_keyboard_input();
         let typing = std::mem::replace(&mut self.typing, wants) || wants;
-        if let (false, Some(s)) = (modal || typing, status) {
+        // An open menu takes the keys, and Esc only closes that.
+        let menu = egui::Popup::is_any_open(ui.ctx());
+        if !(modal || typing || menu) && self.page.is_some() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+            self.page = None;
+        }
+        if let (false, Some(s)) = (modal || typing || menu, status) {
             self.player_keys(&ui.ctx().clone(), s, false);
         }
-        if !modal && !typing && self.page.is_none() && !egui::Popup::is_any_open(ui.ctx()) {
+        if !(modal || typing || menu) && self.page.is_none() {
             self.list_keys(ui, &mut acts);
         }
         if !modal && ui.input(|i| i.modifiers.command && i.key_pressed(Key::K)) {
             self.page = None;
             ui.memory_mut(|m| m.request_focus(egui::Id::unique("search")));
         }
-        if !modal && ui.input(|i| i.pointer.button_clicked(egui::PointerButton::Extra1) || !typing && i.key_pressed(Key::Backspace)) {
+        if !modal && ui.input(|i| i.pointer.button_clicked(egui::PointerButton::Extra1) || !typing && !menu && i.key_pressed(Key::Backspace)) {
             if self.page.is_some() {
                 self.page = None;
             } else if let View::Show(_) = self.view {
@@ -183,6 +188,9 @@ impl App {
         if let Some(row) = to {
             acts.push(Act::Select(row));
             self.scroll_to = to;
+            // In the guide the next channel is entered at the same time of the day.
+            let there = if guide { self.same_time(row) } else { None };
+            acts.extend(there.map(|p| Act::Programme(Some(p))));
         }
         if guide && (press(Key::ArrowLeft) || press(Key::ArrowRight)) {
             self.step_programme(press(Key::ArrowRight));
