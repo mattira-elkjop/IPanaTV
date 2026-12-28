@@ -140,7 +140,15 @@ impl Default for Settings {
     }
 }
 
+pub const LIVE_BUFFERS: [u32; 5] = [2, 5, 10, 20, 30];
+pub const FILM_BUFFERS: [u32; 5] = [5, 10, 20, 30, 60];
+
 impl Settings {
+    /// The next larger buffer, unless it is the largest already.
+    pub fn larger_buffer(&self, live: bool) -> Option<u32> {
+        let (now, all) = if live { (self.live_buffer, LIVE_BUFFERS) } else { (self.film_buffer, FILM_BUFFERS) };
+        all.into_iter().find(|s| *s > now)
+    }
     pub fn load() -> Self {
         let s: Self = load("settings");
         take_over("settings", &s);

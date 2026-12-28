@@ -5,6 +5,7 @@ mod data;
 mod images;
 mod media;
 mod net;
+mod overlay;
 mod player_page;
 mod playlists;
 mod secret;
@@ -134,6 +135,10 @@ struct App {
     playing: Option<Playing>,
     player: Option<vlc::Player>,
     video: isize,
+    /// The controls in full screen, how far they lift the subtitles, and the part cut out of the video.
+    overlay: Option<overlay::Overlay>,
+    lifted: i32,
+    cut: i32,
     window: isize,
     next_id: u64,
     /// A text field had the keyboard at the end of the last frame.
@@ -219,6 +224,9 @@ impl App {
             playing: None,
             player: None,
             video: 0,
+            overlay: None,
+            lifted: 0,
+            cut: 0,
             window: 0,
             next_id: 0,
             typing: false,
@@ -1134,7 +1142,7 @@ impl App {
             ui.add_space(6.0);
             ui.label("How much video is fetched ahead, in seconds");
             let settings = &mut self.settings;
-            for (name, value, choices) in [("Live channels", &mut settings.live_buffer, [2, 5, 10, 20, 30]), ("Films and episodes", &mut settings.film_buffer, [5, 10, 20, 30, 60])] {
+            for (name, value, choices) in [("Live channels", &mut settings.live_buffer, store::LIVE_BUFFERS), ("Films and episodes", &mut settings.film_buffer, store::FILM_BUFFERS)] {
                 ui.horizontal(|ui| {
                     ui.add_sized([150.0, 20.0], Label::new(name));
                     for s in choices {

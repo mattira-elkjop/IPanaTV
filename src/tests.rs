@@ -1,5 +1,5 @@
 use crate::accounts::{Account, Kind};
-use crate::{data::{self, Section}, media::{self, Length}, net, store::{self, History, Picks, Watched}, update, vlc::Meter};
+use crate::{data::{self, Section}, media::{self, Length}, overlay, net, store::{self, History, Picks, Watched}, update, vlc::Meter};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
@@ -225,6 +225,9 @@ fn versions_of_a_title() {
     // A title that is nothing but a quality has no copies.
     assert!(data::versions(&l, 6).is_empty());
     assert_eq!(data::versions(&l, 8), [8, 9, 11]);
+    let mut order = ["F SD", "F 4K", "F", "F FHD", "F HD", "F 4K HEVC", "F ᶠᴴᴰ HEVC"];
+    order.sort_by_key(|t| data::weight(t));
+    assert_eq!(order, ["F SD", "F", "F HD", "F ᶠᴴᴰ HEVC", "F FHD", "F 4K HEVC", "F 4K"]);
     assert_eq!((data::quality("Film [HEVC 1080p]"), data::quality("Film")), ("HEVC 1080P".into(), String::new()));
 }
 
@@ -290,6 +293,26 @@ fn when_a_download_can_be_watched() {
     assert_eq!(media::wait(0, gb, 1e6, 0, 0), None);
     assert!(media::verdict(1e6, 12_200_000_000, 2 * hour).contains("stop to buffer"));
     assert!(media::verdict(5e6, 12_200_000_000, 2 * hour).contains("play well"));
+}
+
+#[test]
+fn see_through_controls() {
+    let [r, g, b] = overlay::BACKGROUND;
+    let mut p = [[r, g, b, 255], [r, g, b, 0], [255, 255, 255, 255], [60, 60, 60, 255]].concat();
+    assert!(overlay::see_through(&mut p));
+    // The background lets the picture through, white text and buttons are solid.
+    assert!(p[3] < 200 && p[3] == p[7] && p[8..12] == [255; 4] && p[15] > p[3]);
+    // Windows wants no colour brighter than its solidity.
+    assert!(p.chunks(4).all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]));
+    // Something else than the controls was read.
+    assert!(!overlay::see_through(&mut [0; 64]) && !overlay::see_through(&mut [200; 64]));
+}
+
+#[test]
+fn larger_buffers() {
+    let s = |live_buffer, film_buffer| store::Settings { live_buffer, film_buffer, ..Default::default() };
+    assert_eq!((s(10, 10).larger_buffer(true), s(10, 30).larger_buffer(false)), (Some(20), Some(60)));
+    assert_eq!((s(30, 60).larger_buffer(true), s(30, 60).larger_buffer(false)), (None, None));
 }
 
 #[test]

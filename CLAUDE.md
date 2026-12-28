@@ -23,7 +23,7 @@ A light Windows IPTV player in Rust: egui for the window, libVLC (loaded from `v
 - Linux and cloud sessions: `cargo check --target x86_64-pc-windows-gnu` (and `build`). The app and its tests need Windows; GitHub Actions runs the tests and makes the package (`.github/workflows/build.yml`).
 
 ## Code
-- `main.rs` window, lists, details, downloads · `player_page.rs` video, controls, resume · `vlc.rs` libVLC on its own thread
+- `main.rs` window, lists, details, downloads · `player_page.rs` video, controls, resume · `overlay.rs` see-through controls in full screen · `vlc.rs` libVLC on its own thread
 - `playlists.rs` playlist dialog · `accounts.rs` M3U and Xtream logins · `net.rs` fetching and downloads · `data.rs` playlist and guide parsing
 - `images.rs` covers and logos · `store.rs` settings, history, downloads · `secret.rs` encryption · `media.rs` film length and speed sums · `update.rs` new versions · `tests.rs`
 - VLC draws in its own child window that covers anything egui paints there, so pop-ups must not overlap the video.

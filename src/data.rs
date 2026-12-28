@@ -467,6 +467,23 @@ pub fn quality(title: &str) -> String {
     title_words(title).filter(|(_, quality)| *quality).map(|(w, _)| w.to_uppercase()).collect::<Vec<_>>().join(" ")
 }
 
+/// How much a copy probably needs, going by its name. Only good for comparing copies of one title.
+pub fn weight(title: &str) -> u32 {
+    let has = |names: &[&str]| title_words(title).any(|(w, quality)| quality && names.iter().any(|n| n.eq_ignore_ascii_case(w)));
+    let size = if has(&["8k", "4k", "uhd", "2160p", "ᵁᴴᴰ", "⁴ᴷ"]) {
+        80
+    } else if has(&["fhd", "qhd", "1440p", "1080p", "1080i", "ᶠᴴᴰ"]) {
+        60
+    } else if has(&["sd", "lq", "576p", "480p", "ˢᴰ"]) {
+        20
+    } else if has(&["hd", "720p", "ᴴᴰ"]) {
+        40
+    } else {
+        30
+    };
+    if has(&["hevc", "h265", "x265", "av1", "ᴴᴱⱽᶜ"]) { size - 5 } else { size }
+}
+
 /// All copies of a title in the playlist, itself included.
 pub fn versions(list: &Playlist, n: usize) -> Vec<usize> {
     let i = list.item(n);

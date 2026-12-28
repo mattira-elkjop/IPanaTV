@@ -1,5 +1,10 @@
 # Changes
 
+## 1.2.1
+
+- In full screen the picture stays still when the mouse moves. The controls appear on top of it with a see-through background, and the subtitles move up above them meanwhile
+- The notice about a slow stream is a full sentence, with buttons that do what it suggests: play a lighter version, download first, or fetch more ahead
+
 ## 1.2.0
 
 - **Live TV, Movies and Series** are kept apart, each with its own categories, search and counts. **All** shows everything together, and the app remembers what you chose

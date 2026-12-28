@@ -1,8 +1,8 @@
 //! The player beside the lists or in full screen: video, controls, and remembering the position.
 use crate::store::Watched;
 use crate::vlc::{Command, Player, Source, State, Status};
-use crate::{App, data, media, net, now};
-use eframe::egui::{self, Button, Key, Label, Panel, RichText, Slider, Ui, ViewportCommand};
+use crate::{Act, App, data, media, net, now, overlay};
+use eframe::egui::{self, Button, Key, Label, RichText, Slider, Ui, ViewportCommand};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -28,6 +28,22 @@ const SUBTITLES: [&str; 6] = ["srt", "ass", "ssa", "vtt", "sub", "ttml"];
 /// VLC names tracks like "Track 2 - [Finnish]". The number differs between streams, the language does not.
 fn language(track: &str) -> &str {
     track.rsplit_once('[').and_then(|(_, l)| l.split(']').next()).unwrap_or(track)
+}
+
+/// The best copies that are lighter than the one with this key, at most two.
+fn lighter_copies(list: &data::Playlist, account: &str, key: &str) -> Vec<(String, String, String)> {
+    let Some(n) = list.items().position(|i| data::key(account, i.url) == key) else { return vec![] };
+    let weight = |n: usize| data::weight(list.item(n).title);
+    let mut copies: Vec<usize> = data::versions(list, n).into_iter().filter(|c| weight(*c) < weight(n)).collect();
+    copies.sort_by_key(|c| std::cmp::Reverse(weight(*c)));
+    copies.dedup_by_key(|c| weight(*c));
+    let describe = |c: usize| {
+        let i = list.item(c);
+        let quality = data::quality(i.title);
+        let name = if quality.is_empty() { "Standard".into() } else { quality };
+        (data::key(account, i.url), name, format!("{}\n{}", i.title, list.groups[i.group].name))
+    };
+    copies.into_iter().take(2).map(describe).collect()
 }
 
 /// Windows' own file dialog.
@@ -67,6 +83,8 @@ pub struct Playing {
     moved: (i64, Instant),
     stalled: bool,
     stalls: u32,
+    /// Copies that need less: key, quality, and full name. Looked up when the stream proves too slow.
+    lighter: Option<Vec<(String, String, String)>>,
     paused_live: bool,
     tracks: bool,
     /// The remembered subtitle choice has been applied to this stream.
@@ -107,7 +125,7 @@ impl App {
             id: 0, key, title, live, guide_id, origin, length, fullscreen,
             position: resume.unwrap_or(0),
             target: None, saved: time, retries: 0, retry_at: None, good_since: None, message: None,
-            moved: (0, time), stalled: false, stalls: 0,
+            moved: (0, time), stalled: false, stalls: 0, lighter: None,
             paused_live: false, tracks: false, subtitle_set: false, subtitle_delay: 0, mouse: time, placed: [0; 4],
         });
         if self.player.is_none() {
@@ -194,6 +212,7 @@ impl App {
 
     pub(crate) fn close_player(&mut self) {
         self.remember(true);
+        self.controls_gone();
         self.send(Command::Stop);
         if self.playing.take().is_some_and(|p| p.fullscreen) {
             self.ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
@@ -371,20 +390,91 @@ impl App {
         if ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO || i.pointer.any_down()) {
             p.mouse = Instant::now();
         }
-        if p.mouse.elapsed() > Duration::from_secs(3) && !p.tracks && p.message.is_none() {
-            ctx.set_cursor_icon(egui::CursorIcon::None);
-        } else {
-            Panel::bottom("controls").show(ui, |ui| self.controls(ui, s));
-        }
+        let shown = p.mouse.elapsed() <= Duration::from_secs(3) || p.tracks || p.message.is_some();
+        // The picture always fills the window, so that it does not move when the controls come.
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(egui::Color32::BLACK)).show(ui, |ui| {
             let size = ui.available_size();
             self.video(ui, size, s, true);
         });
+        if shown {
+            self.controls_on_top(&ctx, s);
+        } else {
+            ctx.set_cursor_icon(egui::CursorIcon::None);
+            self.controls_gone();
+        }
         self.player_keys(&ctx, s, true);
+    }
+
+    fn controls_on_top(&mut self, ctx: &egui::Context, s: &Status) {
+        let [r, g, b] = overlay::BACKGROUND;
+        let area = egui::Area::new(egui::Id::unique("controls")).anchor(egui::Align2::LEFT_BOTTOM, [0.0, 0.0]).fade_in(false).show(ctx, |ui| {
+            // Always dark, whatever the picture and the rest of the app look like.
+            let mut look = egui::Visuals::dark();
+            look.widgets.noninteractive.fg_stroke.color = egui::Color32::from_gray(225);
+            look.widgets.inactive.bg_fill = egui::Color32::from_gray(95);
+            look.weak_text_color = Some(egui::Color32::from_gray(180));
+            *ui.visuals_mut() = look;
+            egui::Frame::NONE.fill(egui::Color32::from_rgb(r, g, b)).inner_margin(egui::Margin::symmetric(8, 2)).show(ui, |ui| {
+                ui.set_width(ctx.content_rect().width() - 16.0);
+                self.controls(ui, s);
+            });
+        });
+        let rect = area.response.rect.intersect(ctx.content_rect());
+        // One of the buttons may just have ended full screen, or the picture.
+        if !self.fullscreen() || self.playing.as_ref().is_none_or(|p| p.placed == [0; 4]) || rect.height() < 1.0 {
+            self.controls_gone();
+            return;
+        }
+        let scale = ctx.pixels_per_point();
+        let [x, y, w, h] = [rect.left(), rect.top(), rect.width(), rect.height()].map(|v| (v * scale).round() as i32);
+        self.lift_subtitles(h);
+        let overlay = self.overlay.get_or_insert_with(|| overlay::Overlay::new(self.window)).clone();
+        if !overlay.works() {
+            self.cut_video(h);
+            return;
+        }
+        if overlay.want() {
+            ctx.request_repaint();
+        }
+        let window = self.window;
+        let copy = eframe::egui_glow::CallbackFn::new(move |info, painter| {
+            overlay.copy(painter.gl(), window, [x, y, w, h], info.screen_size_px[1] as i32);
+        });
+        // After the controls themselves, and before any tips.
+        ctx.layer_painter(area.response.layer_id).add(egui::PaintCallback { rect, callback: std::sync::Arc::new(copy) });
+    }
+
+    /// Full screen without controls, or no full screen.
+    fn controls_gone(&mut self) {
+        if let Some(o) = &self.overlay {
+            o.hide();
+        }
+        self.lift_subtitles(0);
+        self.cut_video(0);
+    }
+
+    /// Moves the subtitles up by this many pixels.
+    fn lift_subtitles(&mut self, by: i32) {
+        if std::mem::replace(&mut self.lifted, by) != by {
+            self.send(Command::Lift(by));
+        }
+    }
+
+    /// Leaves the lowest part of VLC's window out, so that the controls beneath it can be seen.
+    fn cut_video(&mut self, by: i32) {
+        if std::mem::replace(&mut self.cut, by) == by {
+            return;
+        }
+        let Some(p) = &self.playing else { return };
+        use windows_sys::Win32::Graphics::Gdi::CreateRectRgn;
+        // Windows owns the region from here on.
+        let region = if by > 0 { unsafe { CreateRectRgn(0, 0, p.placed[2], p.placed[3] - by) } } else { std::ptr::null_mut() };
+        unsafe { windows_sys::Win32::Graphics::Gdi::SetWindowRgn(self.video as _, region, 1) };
     }
 
     /// The video with its controls below it, beside the lists.
     pub(crate) fn player_side(&mut self, ui: &mut Ui, s: &Status, covered: bool) {
+        self.controls_gone();
         let width = ui.available_width();
         let size = egui::vec2(width, (width * 9.0 / 16.0).min(ui.available_height() * 0.6));
         self.video(ui, size, s, !covered);
@@ -477,15 +567,14 @@ impl App {
             None => String::new(),
         };
         let on_now = self.guide.on_now(&p.guide_id, now()).filter(|_| live).map(|p| p.title.clone());
-        let slow = (p.stalls >= 2 && matches!(p.origin, Origin::Link(_))).then(|| {
-            let what = if live { "channel" } else { "film" };
-            let facts = if s.needed > 0.0 && s.arriving > 0.0 && s.arriving < s.needed {
-                format!("{} arrives and this {what} needs {}.", media::speed(s.arriving), media::speed(s.needed))
-            } else {
-                format!("This {what} has stopped to buffer {} times.", p.stalls)
-            };
-            format!("{facts} Try a lighter version{}", if live { ", or a larger buffer under Settings…" } else { ", or" })
-        });
+        let slow = p.stalls >= 2 && matches!(p.origin, Origin::Link(_));
+        let short = s.arriving > 0.0 && s.arriving < s.needed * 0.95;
+        let what = if live { "channel" } else { "film" };
+        let notice = if short {
+            format!("This {what} needs {}, but only {} arrives. That is why it keeps stopping.", media::speed(s.needed), media::speed(s.arriving))
+        } else {
+            format!("This {what} has stopped {} times to wait for more video.", p.stalls)
+        };
         let (key, p_title) = (p.key.clone(), p.title.clone());
         let (running, tracks, fullscreen) = (s.state == State::Playing && !p.paused_live, p.tracks, p.fullscreen);
         ui.add_space(4.0);
@@ -514,11 +603,28 @@ impl App {
                 ui.monospace(data::clock(length));
             });
         }
-        let (mut stop, mut download) = (false, false);
-        if let Some(text) = slow {
+        let (mut stop, mut download, mut buffer, mut lighter) = (false, false, None, None);
+        if slow {
+            if p.lighter.is_none() {
+                p.lighter = Some(lighter_copies(&self.playlist, &self.account.id, &p.key));
+            }
+            ui.add(Label::new(RichText::new(notice).color(ui.visuals().warn_fg_color)).wrap());
+            // What can be done about it, each as a button that does it.
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(text).color(ui.visuals().warn_fg_color));
-                download = !live && ui.button("Download and play when ready").on_hover_text("Stops now, and goes on from here once enough is there").clicked();
+                for (key, name, tip) in p.lighter.iter().flatten() {
+                    if ui.button(format!("Play the lighter version: {name}")).on_hover_text(tip).clicked() {
+                        lighter = Some(key.clone());
+                    }
+                }
+                if !live {
+                    download = ui.button("Download and play when ready").on_hover_text("Stops now, and goes on from here once enough is there").clicked();
+                }
+                if let Some(seconds) = self.settings.larger_buffer(live) {
+                    let tip = if short { "Helps only if the slow moment passes. The picture starts again" } else { "The picture starts again, and stops less often" };
+                    if ui.button(format!("Fetch {seconds} seconds ahead")).on_hover_text(tip).clicked() {
+                        buffer = Some(seconds);
+                    }
+                }
             });
         }
         ui.horizontal_wrapped(|ui| {
@@ -561,6 +667,19 @@ impl App {
             }
             volume.surrender_focus();
         });
+        if let Some(n) = lighter.and_then(|key| self.find(&key)) {
+            self.act(Act::Version(n));
+            return;
+        }
+        if let Some(seconds) = buffer {
+            *(if live { &mut self.settings.live_buffer } else { &mut self.settings.film_buffer }) = seconds;
+            self.settings.save();
+            if let Some(p) = &mut self.playing {
+                p.stalls = 0;
+            }
+            self.open();
+            return;
+        }
         if stop || download {
             self.close_player();
             match self.find(&key) {

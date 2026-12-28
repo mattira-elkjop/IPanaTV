@@ -4,7 +4,7 @@ use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::Path;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
-use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
 
 type Ptr = *mut c_void;
 
@@ -70,6 +70,62 @@ api! {
     track_description_list_release(*mut Track);
 }
 
+/// vlc_list_t
+#[repr(C)]
+struct List {
+    _kind: c_int,
+    count: c_int,
+    items: *mut Ptr,
+}
+
+/// What VLC's core offers beyond the public interface. It is the only way to move subtitles while
+/// they play. Without it they stay where they are. The VLC version is fixed, so this can't change.
+struct Core {
+    children: unsafe extern "C" fn(Ptr) -> *mut List,
+    release: unsafe extern "C" fn(*mut List),
+    kind: unsafe extern "C" fn(Ptr, *const c_char) -> c_int,
+    set: unsafe extern "C" fn(Ptr, *const c_char, c_int, i64) -> c_int,
+}
+
+impl Core {
+    fn load() -> Option<Core> {
+        let name: Vec<u16> = "libvlccore.dll\0".encode_utf16().collect();
+        unsafe {
+            let dll = GetModuleHandleW(name.as_ptr());
+            if dll.is_null() {
+                return None;
+            }
+            let get = |name: &CStr| GetProcAddress(dll, name.as_ptr() as _);
+            Some(Core {
+                children: std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "C" fn(Ptr) -> *mut List>(get(c"vlc_list_children")?),
+                release: std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "C" fn(*mut List)>(get(c"vlc_list_release")?),
+                kind: std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "C" fn(Ptr, *const c_char) -> c_int>(get(c"var_Type")?),
+                set: std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "C" fn(Ptr, *const c_char, c_int, i64) -> c_int>(get(c"var_SetChecked")?),
+            })
+        }
+    }
+    /// Sets the distance on the picture outputs below this object. True if there was one.
+    unsafe fn lift(&self, object: Ptr, by: i32, depth: u32) -> bool {
+        const NAME: *const c_char = c"sub-margin".as_ptr();
+        const INTEGER: c_int = 0x30;
+        unsafe {
+            if (self.kind)(object, NAME) & 0xf0 == INTEGER {
+                return (self.set)(object, NAME, INTEGER, by as i64) == 0;
+            }
+            let list = (self.children)(object);
+            if list.is_null() {
+                return false;
+            }
+            let mut found = false;
+            for i in 0..(*list).count.max(0) as usize {
+                found |= depth > 0 && self.lift(*(*list).items.add(i), by, depth - 1);
+            }
+            (self.release)(list);
+            found
+        }
+    }
+}
+
 pub enum Source {
     Link(String),
     File(std::path::PathBuf),
@@ -86,6 +142,8 @@ pub enum Command {
     SubtitleFile(std::path::PathBuf),
     /// In milliseconds. Later is positive.
     SubtitleDelay(i64),
+    /// Moves the subtitles up by this many pixels on the screen.
+    Lift(i32),
     Stop,
 }
 
@@ -206,6 +264,7 @@ pub fn file_link(path: &Path) -> String {
 
 fn work(window: isize, inbox: mpsc::Receiver<Command>, shared: &Mutex<Status>, wake: &dyn Fn()) -> Result<(), String> {
     let api = load()?;
+    let core = Core::load();
     let args: Vec<CString> = ["--quiet", "--no-video-title-show", "--no-osd"].map(text).into();
     let args: Vec<_> = args.iter().map(|a| a.as_ptr()).collect();
     unsafe {
@@ -225,6 +284,7 @@ fn work(window: isize, inbox: mpsc::Receiver<Command>, shared: &Mutex<Status>, w
         let mut was_playing = false;
         let mut tracks_at = Instant::now();
         let mut meter = Meter::default();
+        let (mut lift, mut lifted) = (0, 0);
         loop {
             let first = match inbox.recv_timeout(Duration::from_millis(if active { 200 } else { 60_000 })) {
                 Ok(c) => Some(c),
@@ -258,6 +318,8 @@ fn work(window: isize, inbox: mpsc::Receiver<Command>, shared: &Mutex<Status>, w
                         (api.media_release)(media);
                         (api.media_player_play)(player);
                         (active, was_playing, meter) = (true, false, Meter::default());
+                        // The new picture starts with the subtitles in their usual place.
+                        lifted = 0;
                     }
                     Command::Pause(on) => (api.media_player_set_pause)(player, on as c_int),
                     Command::Seek(ms) => (api.media_player_set_time)(player, ms),
@@ -272,6 +334,7 @@ fn work(window: isize, inbox: mpsc::Receiver<Command>, shared: &Mutex<Status>, w
                         tracks_at = Instant::now() + Duration::from_millis(500);
                     }
                     Command::SubtitleDelay(ms) => { (api.video_set_spu_delay)(player, ms * 1000); }
+                    Command::Lift(by) => lift = by,
                     Command::Stop => {
                         (api.media_player_stop)(player);
                         active = false;
@@ -294,6 +357,9 @@ fn work(window: isize, inbox: mpsc::Receiver<Command>, shared: &Mutex<Status>, w
                 // The sound output exists only now, so earlier volume changes had no effect.
                 (api.audio_set_volume)(player, volume);
                 (was_playing, tracks_at) = (true, Instant::now());
+            }
+            if lift != lifted && was_playing && core.as_ref().is_some_and(|c| c.lift(player, lift, 3)) {
+                lifted = lift;
             }
             let list = |first: *mut Track| {
                 let mut out = Vec::new();
