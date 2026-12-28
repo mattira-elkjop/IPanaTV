@@ -96,6 +96,14 @@ What AVPlay can and cannot do:
 - **Skip intro** by sound is doubtful: AVPlay can report the sound's spectrum, but Samsung has marked that as deprecated since Tizen 2.4
 - Speed goes only in whole steps: 1x, 2x, 4x and so on
 
+**Subtitles inside the provider's films and episodes must work**, or there is no point in a Tizen version: the owner has seen many players there fail at it, and some succeed. So this is tried first, before any screens:
+- A web page's own video element may not see such subtitles at all. On a TV of 2019 it found none in an MKV where AVPlay found six ([report](https://github.com/4gray/iptvnator/pull/2824))
+- AVPlay hands each line over as text (`onsubtitlechange`), and the app draws it. It works for SRT in MKV, by reports. In an MP4 a TV gave the first line only, and that app now reads the subtitles from the file by itself ([report](https://github.com/shayanline/OpenIPTV/pull/106))
+- `setSilentSubtitle` differs between TVs, and in Samsung's own text: it can stop the lines from coming. AVPlay may also choose a track by itself, so "off" has to be the app's own decision
+- Not known: ASS, picture subtitles (PGS, VobSub), and DVB subtitles and teletext of live channels. Samsung allows for pictures in the same call, but no report shows them working
+- Ways out, if AVPlay is not enough: read the subtitles from the file beside it, which may need a second connection that many providers do not allow. Or Samsung's WASM Player, where the app takes the stream apart itself: one connection and every kind of subtitle, but far more work
+- The trial: SRT, ASS and PGS in MKV, text in MP4, and a live channel with DVB subtitles, all made up for it. Also on, off, change of track, seeking and pause, on an old and a new TV
+
 Getting it to people, which is the hardest part:
 - Samsung's store: a new seller can publish only in the United States. Other countries need a partnership, approved by a content manager at Samsung
 - Outside the store: developer mode, a computer in the same network, a Samsung account, and a certificate that names each TV by its ID. The app's package cannot be installed from a USB stick
