@@ -30,27 +30,31 @@ impl App {
         if self.guide_from.is_some() && look::small_button(ui, &look, "Now").clicked() {
             (self.guide_from, self.programme) = (None, None);
         }
+        if look::icon_button(ui, &look, Icon::Search, "Search the TV guide", false, 32.0).clicked() {
+            self.ask(crate::mine::Ask::Programme);
+        }
         ui.add_space(6.0);
     }
 
     /// What another channel shows when the chosen programme starts, if that is not the one on now.
     pub(crate) fn same_time(&self, row: usize) -> Option<(String, i64)> {
         let at = self.programme.as_ref()?.1.max(self.guide_start());
-        let id = self.playlist.item(self.item_at(row)?).guide_id;
-        let there = self.guide.on_now(id, at).or_else(|| self.guide.upcoming(id, at).next())?;
-        (at > now()).then(|| (id.to_string(), there.start))
+        let tuned = self.lib.tune(&self.guide, self.item_at(row)?);
+        let there = tuned.on_now(at).or_else(|| tuned.upcoming(at).next())?;
+        (at > now()).then(|| (tuned.id.clone(), there.start))
     }
 
     /// To the next or the previous programme of the chosen channel.
     pub(crate) fn step_programme(&mut self, forward: bool) {
         let Some(n) = self.selected.and_then(|r| self.item_at(r)) else { return };
-        let id = self.playlist.item(n).guide_id.to_string();
+        let tuned = self.lib.tune(&self.guide, n);
+        let id = tuned.id.clone();
         let time = now();
-        let chosen = self.programme.as_ref().filter(|p| p.0 == id).and_then(|p| self.guide.starting(&id, p.1)).or_else(|| self.guide.on_now(&id, time));
+        let chosen = self.programme.as_ref().filter(|p| p.0 == id).and_then(|p| tuned.starting(p.1)).or_else(|| tuned.on_now(time));
         let to = match chosen {
-            Some(p) if forward => self.guide.upcoming(&id, p.stop).find(|n| n.start > p.start),
-            Some(p) => self.guide.before(&id, p.start),
-            None => self.guide.upcoming(&id, time).next(),
+            Some(p) if forward => tuned.upcoming(p.stop).find(|n| n.start > p.start),
+            Some(p) => tuned.before(p.start),
+            None => tuned.upcoming(time).next(),
         };
         let Some(to) = to else { return };
         let (start, stop) = (to.start, to.stop);
@@ -102,25 +106,26 @@ impl App {
                 let (rect, response) = ui.allocate_exact_size(vec2(width, HEIGHT), Sense::click());
                 let Row::Item(n) = self.rows[r] else { continue };
                 let item = self.lib.playlist.item(n);
+                let (tuned, title) = (self.lib.tune(&self.guide, n), self.lib.name_of(n));
                 let on = self.selected == Some(r);
                 let playing = self.playing.as_ref().is_some_and(|p| p.key == crate::data::key(&self.account.id, item.url));
-                response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, item.title));
+                response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &title));
                 let p = ui.painter();
                 let name = Rect::from_min_size(rect.min, vec2(NAMES - 6.0, HEIGHT));
                 if on || response.hovered() {
                     p.rect_filled(name, 8.0, if on { look.raised } else { look.hover() });
                 }
                 let logo = Rect::from_center_size(pos2(name.left() + 32.0, name.center().y), vec2(46.0, 30.0));
-                self.images.paint(ui, &look, logo, item.logo, item.title, || None);
-                look::line(ui.painter(), pos2(logo.right() + 10.0, name.center().y), name.right() - logo.right() - 16.0, item.title, bold(13.5), if playing { look.accent_line } else { look.text });
+                self.images.paint(ui, &look, logo, item.logo, &title, || None);
+                look::line(ui.painter(), pos2(logo.right() + 10.0, name.center().y), name.right() - logo.right() - 16.0, &title, bold(13.5), if playing { look.accent_line } else { look.text });
                 // The programmes, cut off at the edges of the view.
                 let view = Rect::from_min_max(pos2(left, rect.top()), pos2(rect.right(), rect.bottom()));
                 let p = ui.painter().with_clip_rect(view.intersect(ui.clip_rect()));
-                let pointer = response.interact_pointer_pos().filter(|_| response.clicked() || opened(&response));
+                let pointer = response.interact_pointer_pos().filter(|_| response.clicked() || response.secondary_clicked() || opened(&response));
                 let hover = response.hover_pos();
-                let chosen = self.programme.as_ref().filter(|c| c.0 == item.guide_id && on).map(|c| c.1);
+                let chosen = self.programme.as_ref().filter(|c| c.0 == tuned.id && on).map(|c| c.1);
                 let (mut hit, mut any) = (None, false);
-                for e in self.guide.upcoming(item.guide_id, from).take_while(|e| e.start < to) {
+                for e in tuned.upcoming(from).take_while(|e| e.start < to) {
                     any = true;
                     let cell = Rect::from_min_max(pos2(x(e.start).max(left), rect.top()), pos2(x(e.stop).min(rect.right()) - 3.0, rect.bottom()));
                     if cell.width() < 2.0 {
@@ -140,7 +145,7 @@ impl App {
                     look::line(&p, pos2(cell.left() + 9.0, cell.top() + 19.0), cell.width() - 14.0, e.title, if live { bold(13.5) } else { plain(13.5) }, color);
                     look::line(&p, pos2(cell.left() + 9.0, cell.top() + 38.0), cell.width() - 14.0, &format!("{} – {}", when(e.start, "%H:%M"), when(e.stop, "%H:%M")), plain(12.0), look.muted);
                     if pointer.is_some_and(|q| cell.contains(q)) {
-                        hit = Some(e.start);
+                        hit = Some((e.start, e.stop, e.title.to_string()));
                     }
                 }
                 if !any {
@@ -148,13 +153,20 @@ impl App {
                     look::line(&p, pos2(left + 9.0, rect.center().y), view.width() - 20.0, "Nothing is listed", plain(13.0), look.muted);
                 }
                 if opened(&response) {
-                    acts.push(Act::Play { row: r, start: Start::Resume });
-                } else if response.clicked() {
-                    let id = item.guide_id.to_string();
+                    acts.push(match hit {
+                        Some((start, stop, title)) if stop <= time && self.can_replay(n, start, time) => Act::Replay(n, title, start, stop),
+                        _ => Act::Play { row: r, start: Start::Resume },
+                    });
+                } else if response.clicked() || response.secondary_clicked() {
                     acts.push(Act::Select(r));
-                    acts.push(Act::Programme(hit.map(|at| (id, at))));
+                    acts.push(Act::Programme(hit.map(|h| (tuned.id.clone(), h.0))));
                 }
-                response.context_menu(|ui| self.title_menu(ui, r, acts));
+                response.context_menu(|ui| {
+                    if let Some(start) = chosen {
+                        self.programme_menu(ui, n, start, acts);
+                    }
+                    self.title_menu(ui, r, acts);
+                });
             }
         });
         self.list_top = out.state.clamped_offset().y;

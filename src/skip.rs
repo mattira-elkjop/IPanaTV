@@ -45,8 +45,22 @@ impl App {
         self.skip.is_new()
     }
 
+    /// What the button says. After the credits comes the next episode, if there is one.
+    pub(crate) fn skip_name(&mut self) -> String {
+        let part = self.skip.part().unwrap_or_default();
+        format!("{} (I)", if part == Part::Credits && self.next_episode().is_some() { "Next episode" } else { part.name() })
+    }
+
     pub(crate) fn skip_intro(&mut self) {
-        if let Some(to) = self.skip.take() {
+        let credits = self.skip.part() == Some(Part::Credits);
+        let Some(to) = self.skip.take() else { return };
+        if credits && self.next_episode().is_some() {
+            // Whoever leaves in the credits has seen it.
+            if let Some(p) = &mut self.playing {
+                p.position = p.length;
+            }
+            self.play_next_episode();
+        } else {
             self.seek(to);
         }
     }

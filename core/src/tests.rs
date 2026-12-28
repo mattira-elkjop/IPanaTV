@@ -34,7 +34,7 @@ fn tv_guide(dir: &std::path::Path) {
     let file = dir.join("guide.dat");
     let t = 1798452000; // 2026-12-28 10:00 UTC
     for bytes in [xml.into_bytes(), gz.finish().unwrap()] {
-        let built = guide::build(std::io::Cursor::new(bytes), &file, t - 86_400).unwrap();
+        let built = guide::build(std::io::Cursor::new(bytes), &file, |_| t - 86_400).unwrap();
         // The same after it has been opened from the file.
         for g in [built, guide::open(&file).unwrap()] {
             let now = g.on_now("one.fi", t).unwrap();
@@ -65,7 +65,7 @@ fn tv_guide(dir: &std::path::Path) {
     }
     // A guide without programmes leaves the earlier one alone.
     std::fs::write(&file, &good).unwrap();
-    assert!(guide::build(std::io::Cursor::new("<tv></tv>"), &file, 0).is_err());
+    assert!(guide::build(std::io::Cursor::new("<tv></tv>"), &file, |_| 0).is_err());
     assert_eq!(std::fs::read(&file).unwrap(), good);
     let _ = std::fs::remove_file(&file);
 }
@@ -265,6 +265,10 @@ fn storage_is_encrypted() {
     a_library_names_and_joins_series();
     a_tv_walks_through_the_lists();
     a_tv_searches_guides_and_goes_on();
+    channels_as_the_user_wants_them();
+    a_tv_with_a_pin_and_the_past();
+    devices_share_what_was_done(&dir);
+    a_drive_between_devices();
     // Tampering is noticed.
     let file = m3u("").playlist_file();
     let mut b = std::fs::read(&file).unwrap();
@@ -1328,7 +1332,7 @@ fn a_playlist_that_is_entered_again() {
 }
 
 fn a_tv_walks_through_the_lists() {
-    use crate::tv::{Deed, Place, Then, Tv};
+    use crate::tv::{Place, Then, Tv};
     // Whatever other tests have saved is not wanted here.
     for f in ["history", "picks", "settings"] {
         for copy in ["dat", "last", "opened", "new"] {
@@ -1369,11 +1373,11 @@ fn a_tv_walks_through_the_lists() {
 
     // The menu.
     let names = |tv: &mut Tv, row| tv.menu_of_row(row).iter().map(|o| o.name.clone()).collect::<Vec<_>>();
-    assert_eq!(names(&mut tv, 2), ["Continue from 9:55", "Play from the beginning", "Add to favourites", "Mark as watched", "Whole series and seasons", "Remove from history"]);
+    assert_eq!(names(&mut tv, 2), ["Continue from 9:55", "Play from the beginning", "Add to favourites", "Put into my categories", "Mark as watched", "Whole series and seasons", "Remove from history"]);
     let playing: Vec<_> = tv.menu_while_playing(2).iter().map(|o| o.name.clone()).collect();
-    assert_eq!((playing, tv.choose(0, 2)), (vec!["Play from the beginning".into(), "Add to favourites".to_string()], Then::Play(2, true)));
+    assert_eq!((playing, tv.choose(0, 2)), (vec!["Play from the beginning".into(), "Add to favourites".to_string(), "Put into my categories".into()], Then::Play(2, true)));
     names(&mut tv, 2);
-    let before = tv.menu().iter().position(|o| matches!(o.what, Deed::More(_))).unwrap();
+    let before = tv.menu().iter().position(|o| o.name == "Whole series and seasons").unwrap();
     assert_eq!(tv.choose(before, 2), Then::Menu);
     assert!(tv.menu()[0].name.starts_with("This and all before"));
     assert_eq!(tv.choose(0, 2), Then::Lists(2));
@@ -1464,7 +1468,7 @@ fn a_tv_searches_guides_and_goes_on() {
     let show = |c: u32, from: i64, to: i64, name: &str| format!("<programme start=\"{}\" stop=\"{}\" channel=\"c{c}\"><title>{name}</title><desc>About {name}</desc></programme>", time(t + from), time(t + to));
     let xml = format!("<tv>{}{}{}</tv>", show(11, -1800, 1800, "One"), show(11, 1800, 3600, "Two"), show(12, -60, 60, "Other"));
     let file = store::file("guide-tv-test.dat");
-    tv.take_guide(guide::build(std::io::Cursor::new(xml), &file, 0).unwrap());
+    tv.take_guide(guide::build(std::io::Cursor::new(xml), &file, |_| 0).unwrap());
     tv.go(Place::Live);
     tv.choose_side(2);
     tv.go(Place::Guide);
@@ -1534,11 +1538,11 @@ fn a_tv_searches_guides_and_goes_on() {
         std::thread::sleep(std::time::Duration::from_millis(100));
         hear(&mut tv, &[&loudness(7, 60.0), &song, &loudness(8, 60.0)], 75_000.0)
     });
-    assert!(found.is_some_and(|(to, new)| new && (to - 100_000).abs() < 600), "{found:?}");
+    assert!(found.is_some_and(|(to, new, name)| new && name == "Skip intro" && (to - 100_000).abs() < 600), "{found:?}");
     // Chapters say it at once. A jump away takes the offer back.
     assert_eq!(tv.heard(300_000, false, vec![], &[]), None);
     let chapters = [("Intro".to_string(), 10_000, 40_000)];
-    assert_eq!((tv.heard(12_000, false, vec![], &chapters), tv.heard(39_000, false, vec![], &chapters)), (Some((40_000, true)), None));
+    assert_eq!((tv.heard(12_000, false, vec![], &chapters), tv.heard(39_000, false, vec![], &chapters)), (Some((40_000, true, "Skip intro")), None));
     tv.played(&p.key, 4);
 
     // Settings: two values turn over, more open a menu.
@@ -1604,4 +1608,644 @@ fn a_tv_searches_guides_and_goes_on() {
     assert_eq!((left.id == account.id, tv.lib.history.entries.iter().any(|e| e.key == p.key), tv.lib.history.entries.iter().any(|e| e.key == q.key)), (true, true, false));
     assert!(!other.intros_file().exists());
     let _ = std::fs::remove_file(file);
+}
+
+/// Nothing that other tests have saved.
+fn afresh() {
+    for f in ["history", "picks", "settings", "gone", "sync"] {
+        for copy in ["dat", "last", "opened", "new", "damaged"] {
+            let _ = std::fs::remove_file(store::file(&format!("{f}.{copy}")));
+        }
+    }
+}
+
+#[test]
+fn passwords_and_codes() {
+    use crate::secret::{hide_code, is_code, is_shared, open_with, seal_with, stretch};
+    // Published examples for PBKDF2 with HMAC-SHA-256, the same on every system.
+    let hex = |k: [u8; 32]| k.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    assert_eq!(hex(stretch(b"password", b"salt", 1).unwrap()), "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b");
+    assert_eq!(hex(stretch(b"password", b"salt", 4096).unwrap()), "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a");
+    assert_ne!(stretch(&[b'x'; 65], b"salt", 2), stretch(&[b'x'; 64], b"salt", 2));
+    let sealed = seal_with("a good password", b"what was watched").unwrap();
+    assert_eq!(open_with("a good password", &sealed).unwrap(), b"what was watched");
+    assert!(open_with("a good Password", &sealed).is_none() && !sealed.windows(4).any(|w| w == b"what"));
+    // Cut off or changed anywhere it is refused, and never brings the app down.
+    for n in 0..sealed.len() {
+        // The rounds are left out: another number of them only takes long.
+        if (33..37).contains(&n) {
+            continue;
+        }
+        let mut bad = sealed.clone();
+        bad[n] ^= 1;
+        // A changed salt means another slow key, so one of them is enough.
+        assert!((18..33).contains(&n) || open_with("a good password", &bad).is_none(), "{n}");
+        assert!(!is_shared(&sealed[..n]) || n >= 65);
+    }
+    let code = hide_code("2580").unwrap();
+    assert!(is_code("2580", &code) && !is_code("2581", &code) && !is_code("", &code) && !is_code("2580", "") && !is_code("2580", &code[..32]) && !is_code("2580", "ä"));
+}
+
+#[test]
+fn short_names() {
+    let all = [("FI: One | FHD", "One"), ("|SE| Sport 2 HD", "Sport 2"), ("SE - Kids", "Kids"), ("One", "One"), ("AB One", "AB One"), ("TV-One", "TV-One"), ("SWE: Film", "Film"), ("FHD", "FHD"), ("FI:", "FI:"), ("", ""), ("ÄÖ: Å", "ÄÖ: Å")];
+    for (name, short) in all {
+        assert_eq!(data::tidy_name(name), short, "{name}");
+    }
+}
+
+#[test]
+fn chapters_that_can_be_skipped() {
+    use crate::skip::{Part, part_of};
+    let hour = 3_600_000;
+    assert_eq!(part_of("Recap", 0, 60_000, hour), Some(Part::Recap));
+    assert_eq!(part_of("Previously On", 0, 60_000, hour), Some(Part::Recap));
+    assert_eq!(part_of("End Credits", hour - 200_000, hour, hour), Some(Part::Credits));
+    assert_eq!(part_of("Opening", 60_000, 150_000, hour), Some(Part::Intro));
+    // Not by a chapter that is something else, too long, or in the wrong place.
+    for (name, start, end) in [("Credits", 0, 60_000), ("Recap", hour - 60_000, hour), ("Chapter 1", 0, 60_000), ("End Credits", hour / 2 + 1, hour * 2), ("The Recap of Alex", 0, 60_000)] {
+        assert_eq!(part_of(name, start, end, hour), None, "{name}");
+    }
+}
+
+#[test]
+fn programmes_of_the_past() {
+    use crate::past::{self, Kept};
+    let (from, stop, now) = (1_798_452_000, 1_798_455_600, 1_798_460_000); // 2026-12-28 10:00 UTC
+    let list = data::parse_playlist("#EXTM3U\n\
+#EXTINF:-1 catchup=\"default\" catchup-days=\"3\" catchup-source=\"http://h.test/a?from={utc}&to=${end}&for={duration:60}&ago={offset}&day={Y}-{m}-{d}&x={other}\",A\nhttp://h.test/live/u/p/1.ts\n\
+#EXTINF:-1 catchup=\"append\" catchup-days=\"2\" catchup-source=\"?utc={utc}\",B\nhttp://h.test/live/u/p/2.ts\n\
+#EXTINF:-1 catchup=\"shift\" catchup-days=\"2\",C\nhttp://h.test/live/u/p/3.ts?t=1\n\
+#EXTINF:-1 catchup=\"flussonic\" catchup-days=\"2\",D\nhttp://h.test/d/index.m3u8?token=x\n\
+#EXTINF:-1,E\nhttp://h.test/live/u/p/5.ts\n\
+#EXTINF:-1,F\nhttp://h.test/live/u/p/6.ts\n".into());
+    let account = Account { id: "a".into(), ..xtream("http://h.test:80") };
+    let mut kept = Kept::default();
+    kept.read(br#"[{"stream_id":5,"tv_archive":1,"tv_archive_duration":"4","epg_channel_id":"E.fi"},{"stream_id":"6","tv_archive":0,"tv_archive_duration":0},{"stream_id":null}]"#);
+    assert_eq!((0..6).map(|n| past::days(&list, &account, &kept, n)).collect::<Vec<_>>(), [3, 2, 2, 2, 4, 0]);
+    assert_eq!(kept.guides.get("e.fi"), Some(&4));
+    let link = |n| past::link(&list, &account, &kept, n, from, stop, now).unwrap();
+    assert_eq!(link(0).0, format!("http://h.test/a?from={from}&to={stop}&for=60&ago=8000&day=2026-12-28&x={{other}}"));
+    assert_eq!(link(1).0, format!("http://h.test/live/u/p/2.ts?utc={from}"));
+    assert_eq!(link(2).0, format!("http://h.test/live/u/p/3.ts?t=1&utc={from}&lutc={now}"));
+    assert_eq!(link(3).0, format!("http://h.test/d/archive-{from}-3600.m3u8?token=x"));
+    // By the server's clock, and from a whole minute.
+    kept.clock = past::clock(br#"{"server_info":{"timestamp_now":1798452000,"time_now":"2026-12-28 12:00:03"}}"#).unwrap();
+    assert_eq!(kept.clock, 7200);
+    assert_eq!(past::link(&list, &account, &kept, 4, from + 610, stop, now).unwrap(), ("http://h.test:80/timeshift/someone/p%26ss%2F9/50/2026-12-28:12-10/5.ts".into(), from + 600));
+    let key = past::key("a/live/5", from, stop).unwrap();
+    assert_eq!(past::read_key(&key), Some(("a/live/5".into(), from, stop)));
+    assert!([ "a/live/5", "a/past/5-4/live/1", "a/past/x/live/1", ""].iter().all(|k| past::read_key(k).is_none()));
+}
+
+/// A TV guide with these programmes: channel, start, stop and name.
+fn guide_of(shows: &[(&str, i64, i64, &str)]) -> guide::Guide {
+    let time = |s: i64| chrono::DateTime::from_timestamp(s, 0).unwrap().format("%Y%m%d%H%M%S +0000").to_string();
+    let xml: String = shows.iter().map(|(c, from, to, name)| format!("<programme start=\"{}\" stop=\"{}\" channel=\"{c}\"><title>{name}</title></programme>", time(*from), time(*to))).collect();
+    guide::build(std::io::Cursor::new(format!("<tv>{xml}</tv>")), &store::file("guide-small-test.dat"), |_| 0).unwrap()
+}
+
+/// Channels c10 to c13 in the categories News 0 and News 1, each with a name in the TV guide.
+fn four_channels() -> String {
+    "#EXTM3U\n".to_string() + &(10..14).map(|n| format!("#EXTINF:-1 tvg-id=\"c{n}\" group-title=\"News {}\",FI: Channel {n} HD\nhttp://h.test/live/u/p/{n}.ts\n", n % 2)).collect::<String>()
+}
+
+fn channels_as_the_user_wants_them() {
+    use crate::library::{Library, Row, View};
+    afresh();
+    let mut lib = library(&four_channels());
+    let key = |n: u32| format!("a/live/{n}");
+    let t = crate::now() / 60 * 60;
+    let g = guide_of(&[("c10", t - 600, t + 600, "Ten"), ("c10", t + 600, t + 1200, "Ten later"), ("c11", t - 600, t + 600, "Eleven"), ("other", t - 600, t + 600, "Other"), ("c10", t - 9000, t - 8000, "Ten of the past")]);
+    let on = |lib: &Library, n: usize| lib.tune(&g, n).on_now(t).map(|p| (p.title.to_string(), p.start));
+    assert_eq!((on(&lib, 0), on(&lib, 2)), (Some(("Ten".into(), t - 600)), None));
+    // Times: a general rule, one for the category, and one for the channel. The closest one counts.
+    lib.settings.guide_shift = 60;
+    assert_eq!(on(&lib, 0), None);
+    lib.set_shift(None, "News 0", Some(-30));
+    assert_eq!((lib.tune(&g, 0).shift, lib.tune(&g, 1).shift, lib.tune(&g, 2).shift), (-1800, 3600, -1800));
+    lib.set_shift(Some(&key(10)), "", Some(0));
+    assert_eq!((on(&lib, 0), lib.tune(&g, 2).shift), (Some(("Ten".into(), t - 600)), -1800));
+    lib.set_shift(Some(&key(10)), "", Some(5));
+    assert_eq!((on(&lib, 0), lib.tune(&g, 0).starting(t - 300).unwrap().title), (Some(("Ten".into(), t - 300)), "Ten"));
+    lib.set_shift(Some(&key(10)), "", None);
+    lib.set_shift(None, "News 0", None);
+    lib.settings.guide_shift = 0;
+    // Another name in the guide.
+    lib.choose_guide(&key(12), Some("other"));
+    assert_eq!((on(&lib, 2).unwrap().0.as_str(), lib.guide_choice(&key(12))), ("Other", Some("other")));
+    lib.choose_guide(&key(12), None);
+    assert_eq!((on(&lib, 2), lib.guide_names(&g, 0, "oth"), lib.guide_names(&g, 0, "").len()), (None, vec!["other".to_string()], 3));
+    // Looking for programmes: only channels that can be seen, and the past only where it is kept.
+    let found = |lib: &Library, text: &str| lib.search_guide(&g, text, t, 50).into_iter().map(|f| f.title).collect::<Vec<_>>();
+    assert_eq!((found(&lib, "ten"), found(&lib, "later TEN"), found(&lib, "nothing").len()), (vec!["Ten".to_string(), "Ten later".into()], vec!["Ten later".to_string()], 0));
+    lib.kept.days.insert(10, 1);
+    assert_eq!(found(&lib, "ten").last().unwrap(), "Ten of the past");
+    lib.own_picks().hidden.insert("News 0".into());
+    lib.arrange();
+    assert_eq!(found(&lib, "ten").len(), 0);
+    lib.own_picks().hidden.clear();
+    lib.arrange();
+    // Reminders are told once, the next one first, and not when they are old.
+    lib.toggle_reminder(0, "Ten later", t + 600);
+    lib.toggle_reminder(1, "Soon", t + 30);
+    lib.toggle_reminder(1, "Old", t - 5000);
+    lib.toggle_reminder(1, "Never", t + 40);
+    lib.toggle_reminder(1, "Never", t + 40);
+    assert_eq!((lib.reminds(&key(11), t + 30), lib.take_reminder(t).unwrap().title.as_str(), lib.take_reminder(t)), (true, "Soon", None));
+    // Names, volume, own categories.
+    assert_eq!(lib.name_of(0), "FI: Channel 10 HD");
+    lib.settings.tidy_names = true;
+    assert_eq!(lib.name_of(0), "Channel 10");
+    // The history keeps the provider's name, by which it follows another number.
+    lib.record(Watched { key: key(11), title: "Channel 11".into(), live: true, ..Default::default() });
+    assert_eq!(lib.history.entries.remove(0).title, "FI: Channel 11 HD");
+    lib.set_volume_of(&key(10), 130);
+    assert_eq!((lib.volume_of(&key(10)), lib.volume_of(&key(11))), (130, 100));
+    assert!(lib.add_folder("  My   own ") && !lib.add_folder("My own") && !lib.add_folder(" "));
+    lib.toggle_in_folder("My own", &key(13), "FI: Channel 13 HD");
+    lib.toggle_in_folder("My own", &key(10), "FI: Channel 10 HD");
+    lib.view = View::Own("My own".into());
+    lib.update_rows();
+    assert_eq!(lib.rows, [Row::Item(3), Row::Item(0)], "in the order they were put in");
+    assert!(lib.rename_folder("My own", "Mine") && lib.view == View::Own("Mine".into()) && lib.in_folder("Mine", &key(13)));
+    // The provider gives other numbers: the category, still there after a start, follows.
+    lib.take(Some(data::parse_playlist(four_channels().replace("/p/1", "/p/71"))));
+    lib.update_rows();
+    assert_eq!(lib.rows, [Row::Item(3), Row::Item(0)]);
+    assert!(Library::open().picks.0["a"].folders[0].titles[0].key == "a/live/713");
+    assert_eq!(lib.volume_of("a/live/710"), 130);
+    lib.remove_folder("Mine");
+    assert_eq!((lib.view.clone(), lib.folders().len()), (View::All, 0));
+
+    // New categories: hidden only if the user wants that, and never the first time.
+    let more = |n: u32| data::parse_playlist(four_channels() + &format!("#EXTINF:-1 group-title=\"More {n}\",M\nhttp://h.test/live/u/p/99.ts\n"));
+    let hidden = |lib: &Library| lib.playlist.groups.iter().zip(&lib.hidden).filter(|g| *g.1).map(|g| g.0.name.clone()).collect::<Vec<_>>();
+    lib.take(Some(more(1)));
+    assert!(hidden(&lib).is_empty());
+    lib.settings.hide_new = true;
+    lib.take(Some(more(2)));
+    assert_eq!(hidden(&lib), ["More 2"]);
+    lib.own_picks().hidden.clear();
+    lib.take(Some(more(2)));
+    assert!(hidden(&lib).is_empty(), "shown again by the user it stays");
+
+    // Private mode writes nothing down, and is off when the app opens.
+    lib.private = true;
+    lib.record(film("a/movie/1", 100_000));
+    assert!(lib.history.entries.is_empty() && !Library::open().private);
+    lib.private = false;
+    lib.record(film("a/movie/1", 100_000));
+    assert_eq!(Library::open().history.entries.len(), 1);
+
+    // Locked categories: in no list and no search until the PIN is entered.
+    assert!(!lib.set_pin("12") && !lib.set_pin("abcd") && lib.set_pin("2580"));
+    lib.toggle_favourite(&key(10), "FI: Channel 10 HD");
+    lib.history.record(Watched { live: true, ..film(&key(10), 0) });
+    lib.toggle_lock("News 0");
+    let count = |lib: &mut Library, view: View| {
+        lib.view = view;
+        lib.update_rows();
+        lib.rows.len()
+    };
+    let all = |lib: &mut Library| [View::All, View::Group("News 0".into()), View::Favourites, View::History].map(|v| count(lib, v));
+    assert_eq!(all(&mut lib), [5, 2, 1, 2]);
+    lib.lock();
+    assert_eq!(all(&mut lib), [3, 0, 0, 1]);
+    assert_eq!((found(&lib, "ten").len(), lib.is_shut("News 0"), lib.is_shut("News 1")), (0, true, false));
+    assert!(!lib.unlock("1234") && lib.unlock("2580"));
+    assert_eq!(all(&mut lib), [5, 2, 1, 2]);
+    lib.settings.lock_app = true;
+    assert!(!lib.must_unlock());
+    lib.lock();
+    assert!(lib.must_unlock() && lib.set_pin("") && !lib.must_unlock());
+    let _ = std::fs::remove_file(store::file("guide-small-test.dat"));
+}
+
+fn a_tv_with_a_pin_and_the_past() {
+    use crate::past;
+    use crate::tv::{Deed, Place, Then, Tv};
+    afresh();
+    let account = Account { link: "http://h.test".into(), user: "u".into(), password: "p".into(), ..Account::new(Kind::Xtream) };
+    let mut tv = Tv::default();
+    assert!(tv.open().is_none());
+    tv.use_account(account.clone(), data::parse_playlist(four_channels()));
+    tv.go(Place::Live);
+    let pick = |tv: &mut Tv, name: &str, row: usize| {
+        let at = tv.menu().iter().position(|o| o.name.trim_start_matches("✓  ").starts_with(name)).unwrap_or_else(|| panic!("no {name} in {:?}", tv.menu()));
+        tv.choose(at, row)
+    };
+    let sides = |tv: &Tv| tv.side().into_iter().map(|s| format!("{} {}", s.name, s.note)).collect::<Vec<_>>();
+    // An own category from the menu of a channel. It comes before the others, which can still be moved.
+    tv.menu_of_row(1);
+    assert_eq!((pick(&mut tv, "Put into", 1), pick(&mut tv, "A new category", 1)), (Then::Menu, Then::Ask));
+    assert_eq!((tv.question().digits, tv.answer("Mine", 1)), (false, Ok(Then::Lists(1))));
+    assert_eq!(sides(&tv), ["All channels 4", "Mine Yours", "News 0 2", "News 1 2"]);
+    tv.choose_side(1);
+    assert_eq!((tv.lib.rows.len(), tv.side_at(0), tv.line(0).unwrap().title.as_str()), (1, 1, "FI: Channel 11 HD"));
+    assert_eq!((tv.carry(2, true), sides(&tv)[2].as_str()), (3, "News 1 2"));
+    assert_eq!(tv.carry(2, false), 2, "not above the user's own");
+    assert_eq!((tv.choose_side(3), tv.side_at(0), tv.guide_name().as_str()), (0, 3, "News 0"));
+    // A lock asks for a PIN first, and then does what was meant.
+    tv.menu_of_side(3);
+    assert_eq!(pick(&mut tv, "Lock with a PIN", 0), Then::Ask);
+    assert!(tv.question().digits && tv.answer("1", 0).is_err() && tv.answer("2580", 0).is_ok());
+    assert!(tv.lib.is_locked("News 0") && !tv.is_shut());
+    tv.menu_of_side(3);
+    pick(&mut tv, "Lock again now", 0);
+    assert_eq!((sides(&tv)[0].as_str(), sides(&tv)[3].as_str()), ("All channels 2", "News 0 PIN"));
+    tv.choose_side(3);
+    assert_eq!((tv.is_shut(), tv.lib.rows.len()), (true, 0));
+    // Neither the menu nor the settings lead round it.
+    tv.menu_of_side(3);
+    assert_eq!(pick(&mut tv, "Open it without", 0), Then::Ask);
+    assert!(tv.answer("1111", 0).is_err() && tv.lib.is_locked("News 0"));
+    let line = |tv: &Tv, name: &str| tv.settings().iter().position(|s| s.name.starts_with(name)).unwrap();
+    let pin = line(&tv, "PIN for");
+    assert_eq!((tv.change(pin), tv.lib.has_pin()), (Then::Ask, true));
+    let app = line(&tv, "Ask for the PIN");
+    assert_eq!(tv.change(app), Then::Ask);
+    tv.ask_pin();
+    assert_eq!((tv.answer("2580", 0), tv.lib.rows.len(), tv.is_shut()), (Ok(Then::Lists(0)), 2, false));
+
+    // A programme of the past: from the guide, with a place to go on that is found in the history.
+    let t = crate::now() / 60 * 60;
+    tv.take_guide(guide_of(&[("c10", t - 7200, t - 3600, "Earlier"), ("c10", t - 600, t + 600, "Now"), ("c10", t + 600, t + 900, "Later")]));
+    tv.go(Place::Guide);
+    assert_eq!(tv.press_programme(0, t - 7200), Then::Play(0, false), "the provider does not keep it");
+    tv.lib.kept.days.insert(10, 2);
+    assert_eq!((tv.press_programme(0, t - 600), tv.press_programme(0, t - 7200)), (Then::Play(0, false), Then::Ready));
+    let p = tv.ready().unwrap();
+    assert!(!p.live && p.url.contains("/timeshift/u/p/60/") && p.length == 3_600_000 && p.from == Some(0) && p.title.ends_with(": Earlier"), "{p:?}");
+    let (url, from) = tv.replay_at(&p.key, 0, 1_830_000).unwrap();
+    assert!(url.contains("/30/") && from == 1_800_000, "{url} {from}");
+    // Whole minutes only: a small jump ahead goes to the next one, and one back to the one before.
+    assert_eq!((tv.replay_at(&p.key, 1_810_000, 1_840_000).unwrap().1, tv.replay_at(&p.key, 1_830_000, 1_820_000).unwrap().1), (1_860_000, 1_800_000));
+    tv.record(&p.key, &p.title, false, 1_830_000, p.length);
+    tv.played(&p.key, 0);
+    tv.go(Place::Continue);
+    tv.choose_side(1);
+    let row = tv.row_of(&p.key).unwrap();
+    let again = tv.play(row, false).unwrap();
+    assert_eq!((again.key.as_str(), again.start, again.from), (p.key.as_str(), 1_825_000, Some(1_800_000)));
+    assert!(past::read_key(&again.key).is_some());
+    // The menu of a programme to come reminds of it.
+    tv.go(Place::Guide);
+    tv.menu_of_programme(0, t + 600);
+    pick(&mut tv, "Remind me", 0);
+    assert!(tv.programme(0, t + 600).facts.contains("You will be reminded"));
+    // Searching the guide leads to what can be done about each.
+    tv.menu_of_row(0);
+    assert_eq!((pick(&mut tv, "Search the TV guide", 0), tv.answer("nothing at all", 0).is_err(), tv.answer("later", 0)), (Then::Ask, true, Ok(Then::Menu)));
+    assert_eq!((tv.menu().len(), tv.choose(0, 0), tv.menu()[0].name.as_str()), (1, Then::Menu, "Do not remind me"));
+    assert_eq!((pick(&mut tv, "Watch the channel", 0), tv.ready().unwrap().live), (Then::Ready, true));
+    // The guide's times, for one channel.
+    tv.menu_of_row(0);
+    assert_eq!((pick(&mut tv, "Move its times", 0), tv.menu()[0].name.as_str()), (Then::Menu, "✓  As its category"));
+    let hour = tv.menu().iter().position(|o| matches!(o.what, Deed::Shift(_, _, Some(60)))).unwrap();
+    tv.choose(hour, 0);
+    assert!(tv.programmes(0, t, t + 9000).contains(&("Now".into(), t + 3000, t + 4200)));
+    // Numbers are places in the list.
+    assert_eq!((tv.number(1).map(|n| n.0), tv.number(0), tv.number(9)), (Some(0), None, None));
+    // The credits lead to the next episode, or to their end.
+    tv.take(data::parse_playlist(series(&[(1, "Alex S01E01"), (2, "Alex S01E02")])), "");
+    tv.go(Place::Series);
+    tv.press(0);
+    let end = [("Start".to_string(), 0, 900_000), ("End credits".to_string(), 900_000, 950_000), ("After".into(), 950_000, 1_000_000)];
+    tv.play(0, true).unwrap();
+    assert_eq!(tv.heard(910_000, false, vec![], &end), Some((-1, true, "Next episode")));
+    tv.play(1, true).unwrap();
+    assert_eq!(tv.heard(910_000, false, vec![], &end), Some((950_000, true, "Skip credits")));
+    let _ = std::fs::remove_file(store::file("guide-small-test.dat"));
+}
+
+/// A device with a playlist under an id of its own.
+fn device(id: &str) -> crate::library::Library {
+    let account = Account { id: id.into(), name: "Home".into(), link: "http://h.test".into(), user: "u".into(), password: "p".into(), kind: Kind::Xtream, ..Default::default() };
+    let mut lib = crate::library::Library { account: account.clone(), part: Section::All, ..Default::default() };
+    lib.settings.accounts.push(account);
+    lib.take(Some(data::parse_playlist(four_channels() + &series(&[(1, "Alex S01E01"), (2, "Alex S01E02")]).replace("#EXTM3U\n", ""))));
+    lib
+}
+
+fn synced(sync: &mut crate::sync::Sync, lib: &mut crate::library::Library) {
+    sync.start(lib, || ());
+    for _ in 0..3000 {
+        sync.take(lib);
+        if !sync.busy() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("no end");
+}
+
+fn at(lib: &mut crate::library::Library, rest: &str, position: i64, last: i64) {
+    let key = format!("{}/{rest}", lib.account.id);
+    lib.history.record(Watched { last, length: 1_000_000, ..film(&key, position) });
+}
+
+fn position(lib: &crate::library::Library, rest: &str) -> Option<i64> {
+    lib.history.get(&format!("{}/{rest}", lib.account.id)).map(|e| e.position)
+}
+
+fn devices_share_what_was_done(dir: &std::path::Path) {
+    use crate::sync::{self, FILE, Place, Sync};
+    afresh();
+    let folder = dir.join("shared");
+    std::fs::create_dir_all(&folder).unwrap();
+    let now = crate::now();
+    let (mut tv, mut pc) = (device("tv"), device("pc"));
+    at(&mut tv, "movie/7", 100_000, now - 500);
+    at(&mut tv, "series/1", 300_000, now - 400);
+    at(&mut pc, "series/1", 600_000, now - 300);
+    at(&mut pc, "series/2", 200_000, now - 200);
+    tv.own_picks().toggle("tv/live/10", "Ten");
+    pc.own_picks().toggle("pc/live/11", "Eleven");
+    pc.add_folder("Mine");
+    pc.toggle_in_folder("Mine", "pc/live/12", "Twelve");
+    pc.set_shift(Some("pc/live/12"), "", Some(60));
+    let (mut a, mut b) = (Sync::default(), Sync::default());
+    assert!(a.turn_on(&mut tv, Place::Folder(folder.clone()), "short", false).is_err());
+    assert!(a.turn_on(&mut tv, Place::Folder(dir.join("nowhere")), "a good password", false).is_err());
+    a.turn_on(&mut tv, Place::Folder(folder.clone()), "a good password", false).unwrap();
+    b.turn_on(&mut pc, Place::Folder(folder.clone()), "a good password", false).unwrap();
+    synced(&mut a, &mut tv);
+    assert_eq!(a.problem(), "");
+    synced(&mut b, &mut pc);
+    synced(&mut a, &mut tv);
+    // Both have everything now, each under its own id, and the later position counts.
+    for lib in [&tv, &pc] {
+        assert_eq!(["movie/7", "series/1", "series/2"].map(|k| position(lib, k)), [Some(100_000), Some(600_000), Some(200_000)]);
+        assert!(lib.history.entries.windows(2).all(|w| w[0].last >= w[1].last));
+        let (id, p) = (&lib.account.id, &lib.picks.0[&lib.account.id]);
+        assert_eq!(p.favourites.len(), 2);
+        assert!(p.has(&format!("{id}/live/10")) && p.has(&format!("{id}/live/11")) && lib.in_folder("Mine", &format!("{id}/live/12")));
+        assert_eq!(lib.shift_of(Some(&format!("{id}/live/12")), ""), Some(60));
+    }
+    // Nothing readable is in the file.
+    let bytes = std::fs::read(folder.join(FILE)).unwrap();
+    assert!(!bytes.windows(4).any(|w| w == b"Alex" || w == b"live" || w == b"Mine"));
+    // With nothing new nothing is written, so that devices don't keep each other busy.
+    synced(&mut b, &mut pc);
+    synced(&mut a, &mut tv);
+    let quiet = std::fs::read(folder.join(FILE)).unwrap();
+    synced(&mut b, &mut pc);
+    synced(&mut a, &mut tv);
+    assert!(std::fs::read(folder.join(FILE)).unwrap() == quiet);
+
+    // Deleted on one device it goes on the other, also if that one was away meanwhile.
+    tv.forget("tv/movie/7");
+    tv.toggle_favourite("tv/live/11", "Eleven");
+    tv.settings.skip_intro = !tv.settings.skip_intro;
+    let intro = tv.settings.skip_intro;
+    synced(&mut a, &mut tv);
+    at(&mut pc, "live/13", 0, now);
+    pc.settings.next_episode = true;
+    synced(&mut b, &mut pc);
+    assert_eq!((position(&pc, "movie/7"), pc.picks.0["pc"].favourites.len(), pc.settings.skip_intro), (None, 1, intro));
+    assert!(position(&pc, "live/13").is_some() && position(&tv, "movie/7").is_none());
+    synced(&mut a, &mut tv);
+    assert!(position(&tv, "live/13").is_some() && position(&tv, "movie/7").is_none());
+    // Watched to the end on one device stays so.
+    at(&mut tv, "series/1", 990_000, now + 1);
+    synced(&mut a, &mut tv);
+    synced(&mut b, &mut pc);
+    assert!(pc.history.get("pc/series/1").unwrap().done);
+
+    // The history is lost on a device, or its favourites or settings: all of it comes back, and nothing
+    // of that reaches the other device.
+    let (seen, own) = (tv.history.entries.len(), tv.picks.0["tv"].favourites.len());
+    tv.history.entries.clear();
+    tv.picks.0.clear();
+    tv.settings = store::Settings { accounts: tv.settings.accounts.clone(), ..Default::default() };
+    synced(&mut a, &mut tv);
+    assert_eq!((tv.history.entries.len(), tv.picks.0["tv"].favourites.len(), tv.settings.next_episode, tv.settings.skip_intro), (seen, own, true, intro));
+    synced(&mut b, &mut pc);
+    assert_eq!((pc.history.entries.len(), pc.picks.0["pc"].favourites.len(), pc.settings.next_episode), (seen, own, true));
+    // Taking the last favourite away is a choice, though.
+    tv.toggle_favourite("tv/live/10", "Ten");
+    synced(&mut a, &mut tv);
+    synced(&mut b, &mut pc);
+    assert_eq!((tv.picks.0["tv"].favourites.len(), pc.picks.0["pc"].favourites.len()), (0, 0));
+
+    // A new device that knows nothing gets everything, and takes nothing away.
+    let mut new = device("new");
+    let mut c = Sync::default();
+    c.turn_on(&mut new, Place::Folder(folder.clone()), "a good password", false).unwrap();
+    synced(&mut c, &mut new);
+    synced(&mut b, &mut pc);
+    assert_eq!((new.history.entries.len(), pc.history.entries.len(), new.settings.next_episode), (seen, seen, true));
+    // The shared file is gone, or another one replaced it: it is made again.
+    std::fs::remove_file(folder.join(FILE)).unwrap();
+    synced(&mut a, &mut tv);
+    assert_eq!((a.problem(), folder.join(FILE).exists()), ("", true));
+    // A copy that a cloud program made of two writers is read too, and one that nobody can read does no harm.
+    // It was watched after it had been deleted elsewhere, and times count in seconds.
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let mut lone = device("lone");
+    at(&mut lone, "movie/7", 555_000, crate::now());
+    let other = dir.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let mut d = Sync::default();
+    d.turn_on(&mut lone, Place::Folder(other.clone()), "a good password", false).unwrap();
+    synced(&mut d, &mut lone);
+    std::fs::copy(other.join(FILE), folder.join("IPanaTV (copy).sync")).unwrap();
+    std::fs::write(folder.join("IPanaTV 2.sync"), b"rubbish").unwrap();
+    synced(&mut a, &mut tv);
+    assert_eq!((a.problem(), position(&tv, "movie/7")), ("", Some(555_000)));
+
+    // Another password, or a damaged file: it says so, changes nothing and overwrites nothing.
+    let before = std::fs::read(folder.join(FILE)).unwrap();
+    let mut wrong = device("wrong");
+    at(&mut wrong, "movie/7", 1, now);
+    let mut e = Sync::default();
+    e.turn_on(&mut wrong, Place::Folder(folder.clone()), "another password", false).unwrap();
+    synced(&mut e, &mut wrong);
+    assert!(e.problem().contains("password") && std::fs::read(folder.join(FILE)).unwrap() == before && wrong.history.entries.len() == 1);
+    std::fs::write(folder.join(FILE), &before[..before.len() / 2]).unwrap();
+    synced(&mut a, &mut tv);
+    assert!(!a.problem().is_empty() && std::fs::read(folder.join(FILE)).unwrap().len() == before.len() / 2 && tv.history.entries.len() == seen + 1);
+    // Forgotten passwords: a device begins anew with what it knows.
+    a.begin_anew("quite another one").unwrap();
+    synced(&mut a, &mut tv);
+    synced(&mut b, &mut pc);
+    assert!(a.problem().is_empty() && b.problem().contains("password"));
+    b.turn_on(&mut pc, Place::Folder(folder.clone()), "quite another one", false).unwrap();
+    synced(&mut b, &mut pc);
+    assert_eq!((b.problem(), position(&pc, "movie/7")), ("", Some(555_000)));
+    // What was done just before the end is shared too.
+    at(&mut pc, "series/2", 777_000, now + 3);
+    b.last_call(&mut pc, std::time::Duration::from_secs(20));
+    synced(&mut a, &mut tv);
+    assert_eq!(position(&tv, "series/2"), Some(777_000));
+
+    // Playlists go along only if the user wants that, and one that was removed does not come back.
+    let bare = || crate::library::Library { part: Section::All, ..Default::default() };
+    let (mut empty, mut f) = (bare(), Sync::default());
+    f.turn_on(&mut empty, Place::Folder(folder.clone()), "quite another one", true).unwrap();
+    synced(&mut f, &mut empty);
+    assert!(empty.settings.accounts.is_empty());
+    a.set_logins(true);
+    synced(&mut a, &mut tv);
+    synced(&mut f, &mut empty);
+    assert_eq!((empty.settings.accounts.len(), empty.settings.accounts[0].password.as_str()), (1, "p"));
+    let id = empty.settings.accounts[0].id.clone();
+    assert!(id != "tv" && empty.history.get(&format!("{id}/series/2")).is_some());
+    // The settings are lost with the playlists in them: those come back.
+    empty.settings = Default::default();
+    synced(&mut f, &mut empty);
+    assert_eq!(empty.settings.accounts.len(), 1);
+    let id = empty.settings.accounts[0].id.clone();
+    empty.remove_account(&id);
+    synced(&mut f, &mut empty);
+    synced(&mut f, &mut empty);
+    assert!(empty.settings.accounts.is_empty() && tv.settings.accounts.len() == 1);
+    a.set_logins(false);
+    synced(&mut a, &mut tv);
+
+    // A backup: it brings back what is missing, and leaves what was watched since.
+    let saved = sync::backup(&tv, "for the backup", true).unwrap();
+    assert!(sync::backup(&tv, "short", true).is_err() && !saved.windows(6).any(|w| w == b"h.test"));
+    at(&mut tv, "series/2", 888_000, now + 50);
+    at(&mut tv, "movie/7", 990_000, now + 51);
+    tv.forget("tv/movie/7");
+    at(&mut tv, "live/10", 0, now + 52);
+    let (change, missing) = sync::restore(&mut tv, "for the backup", &saved).unwrap();
+    assert!(change.lists && !change.accounts && missing.is_empty());
+    assert_eq!((position(&tv, "series/2"), position(&tv, "movie/7"), position(&tv, "live/10")), (Some(888_000), Some(555_000), Some(0)));
+    let mut empty = bare();
+    let (change, _) = sync::restore(&mut empty, "for the backup", &saved).unwrap();
+    assert!(change.accounts && empty.settings.accounts.len() == 1 && !empty.history.entries.is_empty());
+    // Without logins it names the playlist that has to be added first.
+    let bare_file = sync::backup(&tv, "for the backup", false).unwrap();
+    let mut empty = bare();
+    assert_eq!(sync::restore(&mut empty, "for the backup", &bare_file).unwrap().1, ["Home"]);
+    for bad in [&b"rubbish"[..], b"", &saved[..saved.len() - 1]] {
+        assert!(sync::restore(&mut empty, "for the backup", bad).is_err());
+    }
+    assert!(sync::restore(&mut empty, "not that one", &saved).is_err() && empty.history.entries.is_empty());
+    // Off again: the file stays for the others.
+    a.turn_off(&mut tv);
+    assert!(!a.on() && !tv.sharing && folder.join(FILE).exists() && !tv.history.entries.is_empty());
+}
+
+/// A made-up Google with one user's hidden folder: signing in, and files by their id.
+fn google() -> (String, Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    let files = Arc::new(std::sync::Mutex::new(vec![]));
+    let kept: Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>> = files.clone();
+    std::thread::spawn(move || {
+        let (mut asked, mut made) = (0, 0);
+        for s in l.incoming() {
+            let mut s = s.unwrap();
+            let (mut head, mut b) = (vec![], [0; 1]);
+            while !head.ends_with(b"\r\n\r\n") && s.read(&mut b).unwrap_or(0) > 0 {
+                head.push(b[0]);
+            }
+            let head = String::from_utf8(head).unwrap();
+            let length = head.to_lowercase().split("content-length: ").nth(1).and_then(|r| r.split('\r').next()?.parse().ok()).unwrap_or(0);
+            let mut body = vec![0; length];
+            s.read_exact(&mut body).unwrap();
+            let text = String::from_utf8_lossy(&body).into_owned();
+            let mut first = head.split(' ');
+            let (method, path) = (first.next().unwrap(), first.next().unwrap());
+            let signed = head.contains("Bearer for-now");
+            let id = path.split('?').next().unwrap().rsplit('/').next().unwrap().to_string();
+            let mut files = kept.lock().unwrap();
+            let (code, answer): (u16, Vec<u8>) = match (method, path) {
+                (_, "/device/code") if text.contains("client_id=test-id") && text.contains("drive.appdata") => (200, br#"{"device_code":"d","user_code":"ABCD-EFGH","verification_url":"https://www.google.com/device","expires_in":60,"interval":1}"#.to_vec()),
+                (_, "/token") if text.contains("device_code=d") => {
+                    asked += 1;
+                    if asked < 2 { (428, br#"{"error":"authorization_pending"}"#.to_vec()) } else { (200, br#"{"access_token":"for-now","refresh_token":"lasting"}"#.to_vec()) }
+                }
+                (_, "/token") if text.contains("refresh_token=lasting") => (200, br#"{"access_token":"for-now"}"#.to_vec()),
+                (_, "/token") => (400, br#"{"error":"invalid_grant"}"#.to_vec()),
+                (_, "/revoke") => (200, vec![]),
+                _ if !signed => (401, vec![]),
+                ("GET", p) if p.contains("spaces=appDataFolder") => (200, format!("{{\"files\":[{}]}}", files.iter().map(|f| format!("{{\"id\":\"{}\"}}", f.0)).collect::<Vec<_>>().join(",")).into_bytes()),
+                ("GET", _) => files.iter().find(|f| f.0 == id).map_or((404, vec![]), |f| (200, f.1.clone())),
+                ("POST", _) if text.contains("\"parents\":[\"appDataFolder\"]") => {
+                    made += 1;
+                    let mark = b"application/octet-stream\r\n\r\n";
+                    let from = body.windows(mark.len()).position(|w| w == mark).unwrap() + mark.len();
+                    let end = body.windows(6).rposition(|w| w == b"\r\n--ip").unwrap();
+                    files.push((format!("file{made}"), body[from..end].to_vec()));
+                    (200, b"{}".to_vec())
+                }
+                ("PATCH", _) => files.iter_mut().find(|f| f.0 == id).map_or((404, vec![]), |f| {
+                    f.1 = body.clone();
+                    (200, b"{}".to_vec())
+                }),
+                ("DELETE", _) => {
+                    files.retain(|f| f.0 != id);
+                    (204, vec![])
+                }
+                _ => (400, vec![]),
+            };
+            let _ = s.write_all(format!("HTTP/1.1 {code} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", answer.len()).as_bytes()).and_then(|_| s.write_all(&answer));
+        }
+    });
+    (url, files)
+}
+
+fn a_drive_between_devices() {
+    use crate::drive::{SIGN_IN, Step, tests::HOST};
+    use crate::sync::{Place, Sync};
+    afresh();
+    let (host, files) = google();
+    let _ = HOST.set(host);
+    let now = crate::now();
+    let sign_in = |s: &mut Sync| {
+        s.sign_in(|| ());
+        let mut code = String::new();
+        for _ in 0..500 {
+            match s.signing() {
+                Some(Step::Done(_)) => return code,
+                Some(Step::Code { code: c, .. }) => code = c,
+                Some(Step::Failed(e)) => panic!("{e}"),
+                _ => {}
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("no sign-in")
+    };
+    let (mut tv, mut pc, mut a, mut b) = (device("tv"), device("pc"), Sync::default(), Sync::default());
+    assert!(a.turn_on(&mut tv, Place::Drive, "a good password", false).is_err(), "not signed in");
+    assert_eq!(sign_in(&mut a), "ABCD-EFGH");
+    sign_in(&mut b);
+    at(&mut tv, "movie/7", 100_000, now - 5);
+    at(&mut pc, "series/1", 200_000, now - 4);
+    a.turn_on(&mut tv, Place::Drive, "a good password", false).unwrap();
+    b.turn_on(&mut pc, Place::Drive, "a good password", false).unwrap();
+    synced(&mut a, &mut tv);
+    assert_eq!((a.problem(), files.lock().unwrap().len()), ("", 1));
+    synced(&mut b, &mut pc);
+    synced(&mut a, &mut tv);
+    assert_eq!((position(&tv, "series/1"), position(&pc, "movie/7"), files.lock().unwrap().len()), (Some(200_000), Some(100_000), 1));
+    // Two devices that began at the same moment have made two files: one is left, with all of it.
+    let copy = files.lock().unwrap()[0].1.clone();
+    files.lock().unwrap().insert(0, ("early".into(), copy));
+    at(&mut tv, "series/2", 300_000, now);
+    synced(&mut a, &mut tv);
+    synced(&mut b, &mut pc);
+    assert_eq!((files.lock().unwrap().len(), position(&pc, "series/2")), (1, Some(300_000)));
+    assert!(!files.lock().unwrap()[0].1.windows(4).any(|w| w == b"live"));
+    // Opened again it is still on. Without access it says so, and nothing is lost.
+    let mut again = Sync::load();
+    assert!(again.on() && again.signed_in());
+    a.turn_off(&mut tv);
+    assert!(!a.signed_in() && !Sync::load().on());
+    again = Sync::default();
+    assert!(again.turn_on(&mut tv, Place::Drive, "a good password", false).is_err());
+    assert!(!SIGN_IN.is_empty());
+}
+
+#[test]
+fn details_of_a_stream() {
+    let d = media::Details { video: "h264".into(), width: 1920, height: 1080, frames: 50.0, audio: "a52 ".into(), channels: 6, rate: 48_000 };
+    assert_eq!(d.text(750_000.0), "1920 × 1080, 50 fps, H.264  ·  Dolby Digital 5.1  ·  6.0 Mbit/s");
+    let d = media::Details { video: "video/hevc".into(), frames: 23.976, audio: "audio/new".into(), channels: 2, ..Default::default() };
+    assert_eq!((d.text(0.0).as_str(), media::Details::default().text(0.0)), ("23.98 fps, HEVC  ·  NEW stereo", String::new()));
 }

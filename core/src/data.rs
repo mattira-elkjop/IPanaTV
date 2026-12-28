@@ -56,6 +56,8 @@ struct Entry {
     group: u32,
     kind: &'static str,
     section: Section,
+    /// For how many days the provider keeps what a channel has shown, if the playlist tells.
+    kept: u8,
     /// Number of the show, or `NONE`.
     show: u32,
 }
@@ -103,6 +105,8 @@ pub struct Playlist {
     names: std::cell::OnceCell<Vec<u32>>,
     /// Another name of an episode whose title does not tell the show, by its number.
     full: HashMap<u32, Span>,
+    /// How to ask for what a channel has shown: the kind and the form of the address.
+    past: HashMap<u32, (Span, Span)>,
     /// Guide address named in the playlist header, if any.
     pub guide_link: String,
 }
@@ -119,6 +123,13 @@ impl Playlist {
         let part = |s: Span| &self.text[s.0 as usize..s.1 as usize];
         let title = if e.title.0 == e.title.1 { "(no name)" } else { part(e.title) };
         Item { title, url: part(e.url), guide_id: part(e.guide_id), logo: part(e.logo), group: e.group as usize, kind: e.kind, section: e.section }
+    }
+    /// How to ask for what a channel has shown: for how many days, the kind, and the form of the address.
+    pub fn past(&self, n: usize) -> Option<(u8, &str, &str)> {
+        let part = |s: &Span| &self.text[s.0 as usize..s.1 as usize];
+        let e = self.entries.get(n).filter(|e| e.kept > 0)?;
+        let (kind, form) = self.past.get(&(n as u32)).map_or(("", ""), |(k, f)| (part(k), part(f)));
+        Some((e.kept, kind, form))
     }
     pub fn show_of(&self, n: usize) -> Option<usize> {
         Some(self.entries[n].show).filter(|s| *s != NONE).map(|s| s as usize)
@@ -288,6 +299,16 @@ fn parse(text: &str) -> Playlist {
                 groups[group].counts[section as usize] += 1;
                 groups[group].counts[Section::All as usize] += 1;
             }
+            let mut kept = 0;
+            if section == Section::Live && (info.contains("catchup") || info.contains("tvg-rec=") || info.contains("timeshift=")) {
+                let (kind, form) = (attr(info, "catchup=\""), attr(info, "catchup-source=\""));
+                let kind = if kind.is_empty() { attr(info, "catchup-type=\"") } else { kind };
+                let days = ["catchup-days=\"", "tvg-rec=\"", "timeshift=\""].iter().find_map(|a| attr(info, a).parse::<u32>().ok());
+                kept = days.unwrap_or(if kind.is_empty() && form.is_empty() { 0 } else { 3 }).min(30) as u8;
+                if kept > 0 && !(kind.is_empty() && form.is_empty()) {
+                    list.past.insert(list.entries.len() as u32, (span(kind), span(form)));
+                }
+            }
             list.entries.push(Entry {
                 title: span(title),
                 url: span(line),
@@ -296,6 +317,7 @@ fn parse(text: &str) -> Playlist {
                 group: group as u32,
                 kind,
                 section,
+                kept,
                 show: NONE,
             });
         }
@@ -455,6 +477,24 @@ pub fn without_quality(title: &str) -> String {
     let end = title.split_whitespace().rev().take_while(|w| title_words(w).all(|(_, quality)| quality)).count();
     let words: Vec<&str> = title.split_whitespace().collect();
     words[..words.len() - end].join(" ").trim_matches([' ', '-', '|', ':']).to_string()
+}
+
+/// The name of a channel without the country before it and the quality after it: "One" for
+/// "FI: One | FHD". Only what is surely one of these goes.
+pub fn tidy_name(title: &str) -> String {
+    const LONG: [&str; 22] = ["SWE", "NOR", "FIN", "DEN", "DNK", "ISL", "GER", "DEU", "AUT", "SUI", "FRA", "ITA", "ESP", "POR", "POL", "NED", "NLD", "BEL", "USA", "CAN", "AUS", "EST"];
+    let land = |s: &str| s.len() == 2 && s.bytes().all(|b| b.is_ascii_uppercase()) || LONG.contains(&s);
+    let t = title.trim();
+    let open = t.trim_start_matches(['|', '[', '(', '┃', ' ']);
+    let end = open.find(|c: char| !c.is_ascii_uppercase()).unwrap_or(open.len());
+    let (code, rest) = open.split_at(end);
+    let after = rest.trim_start_matches(' ');
+    // "SE: One", "|SE| One" and "SE - One", but not "AB One" or "TV-One".
+    let marked = after.starts_with([':', '|', ']', ')', '┃', '★']) || rest.starts_with(" -") || rest.starts_with(" •");
+    let name = if land(code) && marked { after.trim_start_matches([':', '|', ']', ')', '┃', '★', '-', '•', ' ']) } else { t };
+    let short = without_quality(name);
+    let short = short.trim_end_matches(['|', '-', '┃', '(', '[', ' ']);
+    if short.chars().any(char::is_alphanumeric) { short.to_string() } else { t.to_string() }
 }
 
 /// "Film" of "Film (2024)", if it ends with this year.

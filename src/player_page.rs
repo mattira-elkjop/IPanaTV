@@ -25,7 +25,25 @@ pub enum Start {
     At(i64),
 }
 
-const SKIP: &str = "Skip intro (I)";
+/// How fast films and episodes can be played.
+const RATES: [f32; 7] = [0.75, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
+
+/// The shape of the picture.
+#[derive(Clone, Copy, PartialEq, Default)]
+pub enum Shape {
+    #[default]
+    Own,
+    /// Cut off at the edges, so that nothing stays black.
+    Fill,
+    Stretch,
+    Wide,
+    Old,
+}
+
+const SHAPES: [(Shape, &str, &str); 5] = [
+    (Shape::Own, "As it is", ""), (Shape::Fill, "Fill", "No black edges: a little is cut off instead"), (Shape::Stretch, "Stretch", "No black edges: the picture is pulled wide or tall instead"),
+    (Shape::Wide, "16:9", "For a picture that is squeezed together"), (Shape::Old, "4:3", "For an old programme that is pulled wide"),
+];
 
 /// The width of the list over the picture.
 const LIST: f32 = 440.0;
@@ -75,7 +93,8 @@ pub struct Playing {
     pub(crate) key: String,
     title: String,
     pub(crate) live: bool,
-    guide_id: String,
+    /// A programme of the past: how far into it the stream has begun.
+    replay: Option<i64>,
     origin: Origin,
     pub(crate) position: i64,
     pub(crate) length: i64,
@@ -96,6 +115,9 @@ pub struct Playing {
     /// The remembered subtitle choice has been applied to this stream.
     subtitle_set: bool,
     subtitle_delay: i64,
+    sound_delay: i64,
+    /// What the engine was last told about the shape.
+    shaped: (String, String),
     /// The same for the remembered audio language.
     audio_set: bool,
     fullscreen: bool,
@@ -104,7 +126,7 @@ pub struct Playing {
 }
 
 impl App {
-    pub(crate) fn play(&mut self, key: String, title: String, live: bool, guide_id: String, source: Source, start: Start) {
+    pub(crate) fn play(&mut self, key: String, title: String, live: bool, source: Source, start: Start) {
         // A third quick click on a title that has just been opened.
         if start == Start::Resume && self.playing.as_ref().is_some_and(|p| p.key == key && p.saved.elapsed() < Duration::from_secs(1)) {
             return;
@@ -134,11 +156,13 @@ impl App {
         let length = self.history.get(&key).map_or(0, |e| e.length);
         let time = Instant::now();
         self.playing = Some(Playing {
-            id: 0, key, title, live, guide_id, origin, length, fullscreen,
+            replay: ipanatv_core::past::read_key(&key).map(|_| 0),
+            id: 0, key, title, live, origin, length, fullscreen,
             position: resume.unwrap_or(0),
             target: None, saved: time, retries: 0, retry_at: None, good_since: None, message: None,
             flow: media::Flow::new(time), lighter: None,
-            paused_live: false, tracks: false, list: false, subtitle_set: false, audio_set: false, subtitle_delay: 0, mouse: time, placed: [0; 4],
+            paused_live: false, tracks: false, list: false, subtitle_set: false, audio_set: false, subtitle_delay: 0, sound_delay: 0,
+            shaped: Default::default(), mouse: time, placed: [0; 4],
         });
         if self.player.is_none() {
             // A plain black child window for VLC to draw in. It is disabled so that mouse and
@@ -156,12 +180,17 @@ impl App {
             let ctx = self.ctx.clone();
             self.player = Some(Player::new(self.video, move || ctx.request_repaint()));
         }
-        self.send(Command::Volume(self.settings.volume));
+        self.send_volume();
         let key = self.playing.as_ref().filter(|p| !p.live).map(|p| p.key.clone());
         if let Some(key) = key {
             self.listen_to(&key);
         }
         self.open();
+    }
+
+    /// Silence, while the app is closing.
+    pub(crate) fn send_stop(&self) {
+        self.send(Command::Stop);
     }
 
     fn send(&self, command: Command) {
@@ -172,19 +201,33 @@ impl App {
 
     /// Opens the current stream at the remembered position. Live channels always open at the live moment.
     fn open(&mut self) {
+        // The provider is asked for the place in a programme of the past.
+        let past = self.playing.as_ref().filter(|p| p.replay.is_some()).map(|p| (p.key.clone(), p.position));
+        let past = past.and_then(|(key, at)| self.lib.replay_key(&key, "", at));
+        self.open_at(past);
+    }
+
+    fn open_at(&mut self, past: Option<crate::library::Replay>) {
         self.next_id += 1;
         let Some(p) = &mut self.playing else { return };
+        if let Some(r) = past {
+            (p.origin, p.replay) = (Origin::Link(r.url), Some(r.from));
+        }
         (p.id, p.retry_at, p.good_since, p.paused_live) = (self.next_id, None, None, false);
-        (p.subtitle_set, p.audio_set, p.subtitle_delay) = (false, false, 0);
+        (p.subtitle_set, p.audio_set) = (false, false);
         let source = match p.origin.clone() {
             Origin::Link(l) => Source::Link(l),
             Origin::File(f) => Source::File(f),
         };
-        let start = if p.live { 0 } else { p.position };
+        let start = if p.live || p.replay.is_some() { 0 } else { p.position };
+        let rate = if p.live { 1.0 } else { self.rate };
+        let delays = Command::Delays(p.subtitle_delay, p.sound_delay);
         p.flow.interrupted(Instant::now());
         let id = p.id;
         let buffer = if p.live { self.lib.settings.live_buffer } else { self.lib.settings.film_buffer };
-        let listen = !p.live && self.lib.settings.skip_intro;
+        let listen = !p.live && p.replay.is_none() && self.lib.settings.skip_intro;
+        self.send(delays);
+        self.send(Command::Rate(rate));
         self.send(Command::Play { id, source, start, buffer, listen });
     }
 
@@ -200,11 +243,10 @@ impl App {
         let entry = Watched { key: p.key.clone(), title: p.title.clone(), live: p.live, position, length, last: now(), done: false };
         if self.in_history() && self.history.entries.first().is_none_or(|e| e.key != entry.key) {
             // The list on screen changes its order.
-            self.keep_selection(|app| app.history.record(entry));
+            self.keep_selection(|app| app.lib.record(entry));
         } else {
-            self.history.record(entry);
+            self.lib.record(entry);
         }
-        self.save_history();
     }
 
     pub(crate) fn plays_from(&self, account: &str) -> bool {
@@ -238,6 +280,7 @@ impl App {
         }
         unsafe { ShowWindow(self.video as _, SW_HIDE) };
         self.settings.save();
+        self.sync.soon();
         // A finished film leaves "Continue watching".
         self.keep_selection(|_| ());
     }
@@ -251,14 +294,52 @@ impl App {
         }
         let ms = ms.clamp(0, (p.length - 2_000).max(0));
         let ms = if there < 1.0 { ms.min((p.length as f64 * there) as i64 - 30_000).max(0) } else { ms };
-        (p.position, p.target) = (ms, Some((ms, Instant::now())));
+        let before = std::mem::replace(&mut p.position, ms);
+        p.target = Some((ms, Instant::now()));
         p.flow.interrupted(Instant::now());
+        if p.replay.is_some() {
+            let key = p.key.clone();
+            let past = self.lib.replay_jump(&key, before, ms);
+            return self.open_at(past);
+        }
         self.send(Command::Seek(ms));
     }
 
     fn change_volume(&mut self, by: i32) {
         self.settings.volume = (self.settings.volume + by).clamp(0, 125);
-        self.send(Command::Volume(self.settings.volume));
+        self.send_volume();
+    }
+
+    /// The channel's own loudness on top of the app's.
+    fn send_volume(&self) {
+        let own = self.playing.as_ref().map_or(100, |p| self.volume_of(&self.channel_of(p)));
+        self.send(Command::Volume((self.settings.volume * own / 100).min(200)));
+    }
+
+    /// The key of the channel, also for its programmes of the past.
+    fn channel_of(&self, p: &Playing) -> String {
+        ipanatv_core::past::read_key(&p.key).map_or_else(|| p.key.clone(), |k| k.0)
+    }
+
+    /// Gives the picture the chosen shape, by the size that it has now.
+    fn send_shape(&mut self) {
+        let Some(p) = &mut self.playing else { return };
+        let [_, _, w, h] = p.placed;
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let window = format!("{w}:{h}");
+        let want = match self.shape {
+            Shape::Own => (String::new(), String::new()),
+            Shape::Fill => (String::new(), window),
+            Shape::Stretch => (window, String::new()),
+            Shape::Wide => ("16:9".into(), String::new()),
+            Shape::Old => ("4:3".into(), String::new()),
+        };
+        if p.shaped != want {
+            p.shaped = want.clone();
+            self.send(Command::Shape(want.0, want.1));
+        }
     }
 
     fn toggle_pause(&mut self, s: &Status) {
@@ -356,15 +437,16 @@ impl App {
                         player.send(Command::Audio(id));
                     }
                 }
-                if s.length > 0 {
+                // The length of a programme is known from the guide.
+                if s.length > 0 && p.replay.is_none() {
                     p.length = s.length;
                 }
                 // Until a jump has taken effect the engine still reports the old position.
-                if p.target.is_some_and(|(ms, at)| (s.time - ms).abs() < 5_000 || at.elapsed() > Duration::from_secs(20)) {
+                if p.target.is_some_and(|(ms, at)| (s.time + p.replay.unwrap_or(0) - ms).abs() < 5_000 || p.replay.is_some() && s.time > 0 || at.elapsed() > Duration::from_secs(20)) {
                     p.target = None;
                 }
                 if p.target.is_none() && s.time > 0 && !p.live {
-                    p.position = s.time;
+                    p.position = s.time + p.replay.unwrap_or(0);
                 }
             }
             State::Ended if !p.live && p.length > 0 && p.position >= p.length / 100 * 95 => {
@@ -402,6 +484,7 @@ impl App {
         self.follow(&s);
         self.after_the_end(&s);
         self.look_for_intro(&s);
+        self.send_shape();
         self.ctx.request_repaint_after(Duration::from_millis(500));
         match &self.playing {
             Some(p) if p.id == s.id => s,
@@ -434,6 +517,8 @@ impl App {
             }
         }
         self.player_keys(&ctx, s, true);
+        self.reminder_toast(&ctx);
+        self.number_toast(&ctx);
         if self.fullscreen() {
             self.uncover_popups(&ctx);
         }
@@ -517,10 +602,10 @@ impl App {
         if !self.can_skip() {
             return None;
         }
-        let over = self.over;
+        let (over, name) = (self.over, self.skip_name());
         let button = egui::Area::new(egui::Id::unique("skip")).anchor(egui::Align2::RIGHT_BOTTOM, [-28.0, -132.0]).fade_in(false).show(ctx, |ui| {
             *ui.visuals_mut() = over.visuals();
-            egui::Frame::NONE.fill(over.bg).inner_margin(Margin::same(10)).show(ui, |ui| look::button(ui, &over, Some(Icon::Forward), SKIP, true).clicked()).inner
+            egui::Frame::NONE.fill(over.bg).inner_margin(Margin::same(10)).show(ui, |ui| look::button(ui, &over, Some(Icon::Forward), &name, true).clicked()).inner
         });
         if button.inner {
             self.skip_intro();
@@ -534,7 +619,7 @@ impl App {
         let over = self.over;
         let name = match &self.view {
             View::Show(n) => self.playlist.shows[*n].name.clone(),
-            View::Group(name) => name.clone(),
+            View::Group(name) | View::Own(name) => name.clone(),
             View::Favourites => "Favourites".into(),
             _ => "All channels".into(),
         };
@@ -560,7 +645,7 @@ impl App {
         let Some(n) = self.selected.and_then(|r| self.item_at(r)) else { return String::new() };
         let i = self.playlist.item(n);
         if i.is_live() {
-            let text = self.guide.on_now(i.guide_id, now()).and_then(|p| p.text);
+            let text = self.lib.tune(&self.guide, n).on_now(now()).and_then(|p| p.text);
             return self.texts.get(&self.guide, text).map_or(String::new(), |t| t.to_string());
         }
         let id = crate::info::number(&self.key_of(Row::Item(n)));
@@ -713,6 +798,7 @@ impl App {
                 self.seek(at + 30_000);
             }
         }
+        self.number_keys(ctx);
         if press(Key::I) {
             self.skip_intro();
         }
@@ -790,7 +876,9 @@ impl App {
     fn controls(&mut self, ui: &mut Ui, s: &Status) {
         let sleep = self.sleep_notice();
         let has_list = self.has_list();
-        let can_skip = self.can_skip();
+        let can_skip = self.can_skip().then(|| self.skip_name());
+        let typed = self.typed_number();
+        let item = self.playing_item();
         let Some(p) = &mut self.playing else { return };
         let look = if p.fullscreen { self.over } else { self.look };
         let time = now();
@@ -799,13 +887,14 @@ impl App {
         let mut jump = None;
         let busy = match &p.message {
             Some(m) => m.clone(),
+            None if typed.is_some() => typed.unwrap(),
             None if sleep.is_some() => sleep.unwrap(),
             None if p.paused_live => "Paused. Play continues live.".into(),
             None if s.state == State::Paused => "Paused".into(),
             None if p.good_since.is_none() || p.target.is_some() || p.flow.waiting => "Buffering…".into(),
             None => String::new(),
         };
-        let on_now = self.guide.on_now(&p.guide_id, time).filter(|_| live);
+        let on_now = item.filter(|_| live).and_then(|n| self.lib.tune(&self.guide, n).on_now(time));
         let stops = p.flow.stops(Instant::now());
         let slow = stops >= 2 && matches!(p.origin, Origin::Link(_));
         let short = s.arriving > 0.0 && s.arriving < s.needed * 0.95;
@@ -967,6 +1056,7 @@ impl App {
         }
         if tracks {
             self.track_rows(ui, &look, s);
+            self.picture_rows(ui, &look, s, live);
             self.extra_rows(ui, &look, live);
             ui.add_space(4.0);
         }
@@ -974,7 +1064,9 @@ impl App {
             self.seek(ms);
         }
         // Below the others, so that they stay where they are when it comes.
-        if !fullscreen && can_skip && look::button(ui, &look, Some(Icon::Forward), SKIP, true).clicked() {
+        if let Some(name) = can_skip.filter(|_| !fullscreen)
+            && look::button(ui, &look, Some(Icon::Forward), &name, true).clicked()
+        {
             self.skip_intro();
         }
     }
@@ -1016,13 +1108,111 @@ impl App {
                         && let Some(p) = &mut self.playing
                     {
                         p.subtitle_delay += by;
-                        let ms = p.subtitle_delay;
-                        self.send(Command::SubtitleDelay(ms));
+                        let delays = Command::Delays(p.subtitle_delay, p.sound_delay);
+                        self.send(delays);
                     }
                 }
                 let delay = self.playing.as_ref().map_or(0, |p| p.subtitle_delay);
                 look::label(ui, &format!("{:+.1} s", delay as f64 / 1000.0), None, 30.0);
             });
         }
+    }
+
+    /// The speed, the shape of the picture, when the sound comes, and what the stream is made of.
+    fn picture_rows(&mut self, ui: &mut Ui, look: &look::Look, s: &Status, live: bool) {
+        let row = |ui: &mut Ui, name: &str, add: &mut dyn FnMut(&mut Ui)| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                look::label(ui, name, Some(80.0), 30.0);
+                add(ui);
+            });
+        };
+        row(ui, "Sound comes", &mut |ui| {
+            for (by, text) in [(-100, "−0.1 s"), (100, "+0.1 s")] {
+                if look::small_button(ui, look, text).on_hover_text("When the voices do not fit the lips. It counts for this title").clicked()
+                    && let Some(p) = &mut self.playing
+                {
+                    p.sound_delay = (p.sound_delay + by).clamp(-5_000, 5_000);
+                    let delays = Command::Delays(p.subtitle_delay, p.sound_delay);
+                    self.send(delays);
+                }
+            }
+            let ms = self.playing.as_ref().map_or(0, |p| p.sound_delay);
+            look::label(ui, &if ms == 0 { "on time".into() } else { format!("{:.1} s {}", ms.abs() as f64 / 1000.0, if ms > 0 { "later" } else { "earlier" }) }, None, 30.0);
+        });
+        if !live {
+            row(ui, "Speed", &mut |ui| {
+                for rate in RATES {
+                    if look::chip(ui, look, &format!("{rate}×"), self.rate == rate).clicked() {
+                        self.rate = rate;
+                        self.send(Command::Rate(rate));
+                    }
+                }
+            });
+        }
+        row(ui, "Picture", &mut |ui| {
+            for (shape, name, tip) in SHAPES {
+                let chip = look::chip(ui, look, name, self.shape == shape);
+                let chip = if tip.is_empty() { chip } else { chip.on_hover_text(tip) };
+                if chip.clicked() {
+                    self.shape = shape;
+                }
+            }
+        });
+        let channel = self.playing.as_ref().map(|p| self.channel_of(p)).filter(|k| k.contains("/live/") && self.plays_from(&self.account.id));
+        if let Some(key) = channel {
+            row(ui, "Loudness", &mut |ui| {
+                let now = self.volume_of(&key);
+                for (by, text) in [(-10, "−10 %"), (10, "+10 %")] {
+                    if look::small_button(ui, look, text).on_hover_text("Of this channel only, for one that is louder or quieter than the others. It is remembered").clicked() {
+                        self.set_volume_of(&key, now + by);
+                        self.send_volume();
+                    }
+                }
+                look::label(ui, &format!("{now} %"), None, 30.0);
+            });
+        }
+        let details = s.details.text(if s.needed > 0.0 { s.needed } else { s.arriving });
+        if !details.is_empty() {
+            row(ui, "Stream", &mut |ui| {
+                ui.add(Label::new(RichText::new(&details).color(look.muted)).wrap());
+            });
+        }
+    }
+
+    /// Digits that are typed one after the other are the place of a channel in the list.
+    pub(crate) fn number_keys(&mut self, ctx: &egui::Context) {
+        const DIGITS: [Key; 10] = [Key::Num0, Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
+        if let Some(n) = DIGITS.iter().position(|k| ctx.input(|i| i.key_pressed(*k) && i.modifiers.is_none())) {
+            let (text, _) = self.digits.get_or_insert_with(|| (String::new(), Instant::now()));
+            if text.len() < 5 && (n > 0 || !text.is_empty()) {
+                text.push((b'0' + n as u8) as char);
+            }
+            self.digits = self.digits.take().filter(|d| !d.0.is_empty()).map(|d| (d.0, Instant::now()));
+        }
+        let Some((text, at)) = &self.digits else { return };
+        if at.elapsed() < Duration::from_millis(1500) && !ctx.input(|i| i.key_pressed(Key::Enter)) {
+            return ctx.request_repaint_after(Duration::from_millis(200));
+        }
+        let row = text.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+        self.digits = None;
+        let Some(row) = row.filter(|r| self.is_channel(*r)) else { return };
+        (self.selected, self.scroll_to) = (Some(row), Some(row));
+        // Beside a film the number only finds the channel.
+        if self.playing.as_ref().is_some_and(|p| p.live) {
+            self.act(Act::Play { row, start: Start::Resume });
+        }
+    }
+
+    fn is_channel(&self, row: usize) -> bool {
+        self.item_at(row).is_some_and(|n| self.playlist.item(n).is_live())
+    }
+
+    /// "12  Name", while a number is typed.
+    pub(crate) fn typed_number(&self) -> Option<String> {
+        let text = &self.digits.as_ref()?.0;
+        let row = text.parse::<usize>().ok()?.checked_sub(1)?;
+        let name = if self.is_channel(row) { self.item_at(row).map(|n| self.name_of(n)) } else { None };
+        Some(format!("{text}  {}", name.unwrap_or("–".into())))
     }
 }

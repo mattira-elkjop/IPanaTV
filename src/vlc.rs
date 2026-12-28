@@ -1,5 +1,6 @@
 //! The built-in VLC engine (libVLC 3). It runs on its own thread, because stopping a stream can
 //! block until the window thread has responded. The window only sends commands and reads `Status`.
+use ipanatv_core::media::Details;
 use std::ffi::{CStr, CString, c_char, c_float, c_int, c_void};
 use std::path::Path;
 use std::sync::{Arc, Mutex, mpsc};
@@ -25,10 +26,12 @@ struct Stats {
     _rest: [u32; 12],
 }
 
-/// libvlc_media_track_t. For sound, `more` points to the number of channels and the rate.
+/// libvlc_media_track_t. For sound, `more` points to the number of channels and the rate. For a
+/// picture to its height, width, the shape of its dots, and its frames per second as a fraction.
 #[repr(C)]
 struct Part {
-    _codec: [u32; 2],
+    codec: u32,
+    _original: u32,
     id: c_int,
     kind: c_int,
     _level: [c_int; 2],
@@ -84,6 +87,11 @@ api! {
     video_set_spu(Ptr, c_int) -> c_int;
     video_get_spu_description(Ptr) -> *mut Track;
     video_set_spu_delay(Ptr, i64) -> c_int;
+    audio_set_delay(Ptr, i64) -> c_int;
+    media_player_set_rate(Ptr, c_float) -> c_int;
+    video_set_aspect_ratio(Ptr, *const c_char);
+    video_set_crop_geometry(Ptr, *const c_char);
+    video_get_track(Ptr) -> c_int;
     media_tracks_get(Ptr, *mut *mut *mut Part) -> u32;
     media_tracks_release(*mut *mut Part, u32);
     media_player_get_full_chapter_descriptions(Ptr, c_int, *mut *mut *mut Mark) -> c_int;
@@ -211,8 +219,11 @@ pub enum Command {
     Audio(i32),
     Subtitle(i32),
     SubtitleFile(std::path::PathBuf),
-    /// In milliseconds. Later is positive.
-    SubtitleDelay(i64),
+    /// Of the subtitles and the sound, in milliseconds. Later is positive.
+    Delays(i64, i64),
+    Rate(f32),
+    /// The shape that the picture is given, and the one that is cut out of it, such as "16:9", or nothing.
+    Shape(String, String),
     /// Moves the subtitles up by this many pixels on the screen.
     Lift(i32),
     Stop,
@@ -244,6 +255,7 @@ pub struct Status {
     /// Bytes per second that arrive now, and that the stream has used on average. Zero if not known.
     pub arriving: f64,
     pub needed: f64,
+    pub details: Details,
     /// Set when the engine itself could not start.
     pub error: Option<String>,
 }
@@ -402,23 +414,33 @@ fn load() -> Result<Api, String> {
     unsafe { Api::load(LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH)) }.ok_or(missing.into())
 }
 
-/// Samples per second of the sound that is playing, or 0.
-unsafe fn sound_rate(api: &Api, player: Ptr) -> u32 {
+/// What the picture and the sound that are playing are made of.
+unsafe fn details(api: &Api, player: Ptr) -> Details {
     unsafe {
         let media = (api.media_player_get_media)(player);
         if media.is_null() {
-            return 0;
+            return Details::default();
         }
         let mut parts: *mut *mut Part = std::ptr::null_mut();
         let count = (api.media_tracks_get)(media, &mut parts);
-        let now = (api.audio_get_track)(player);
-        let sounds = (0..count as usize).map(|n| &**parts.add(n)).filter(|p| p.kind == 0 && !p.more.is_null());
-        let rate = sounds.min_by_key(|p| p.id != now).map_or(0, |p| (*p.more)[1]);
+        // The one that is chosen, or the first.
+        let part = |kind: c_int, now: c_int| (0..count as usize).map(|n| &**parts.add(n)).filter(|p| p.kind == kind && !p.more.is_null()).min_by_key(|p| p.id != now);
+        let name = |p: &Part| String::from_utf8_lossy(&p.codec.to_le_bytes()).trim_matches(['\0', ' ']).to_string();
+        let mut told = Details::default();
+        if let Some(p) = part(0, (api.audio_get_track)(player)) {
+            let [channels, rate] = *p.more;
+            (told.audio, told.channels, told.rate) = (name(p), channels, rate);
+        }
+        if let Some(p) = part(1, (api.video_get_track)(player)) {
+            let [height, width, _, _, frames, by] = *(p.more as *const [u32; 6]);
+            (told.video, told.width, told.height) = (name(p), width, height);
+            told.frames = if by > 0 && frames / by < 1000 { frames as f32 / by as f32 } else { 0.0 };
+        }
         if count > 0 {
             (api.media_tracks_release)(parts, count);
         }
         (api.media_release)(media);
-        rate
+        told
     }
 }
 
@@ -471,6 +493,7 @@ fn work(window: isize, inbox: mpsc::Receiver<Command>, shared: &Mutex<Status>, l
         let mut meter = Meter::default();
         let mut rate = 0;
         let (mut lift, mut lifted) = (0, 0);
+        let mut delays = (0, 0);
         loop {
             let first = match inbox.recv_timeout(Duration::from_millis(if active { 200 } else { 60_000 })) {
                 Ok(c) => Some(c),
@@ -533,7 +556,21 @@ fn work(window: isize, inbox: mpsc::Receiver<Command>, shared: &Mutex<Status>, l
                         (api.media_player_add_slave)(player, 0, text(&file_link(&f)).as_ptr(), true);
                         tracks_at = Instant::now() + Duration::from_millis(500);
                     }
-                    Command::SubtitleDelay(ms) => { (api.video_set_spu_delay)(player, ms * 1000); }
+                    Command::Delays(subtitles, sound) => {
+                        delays = (subtitles, sound);
+                        (api.video_set_spu_delay)(player, subtitles * 1000);
+                        (api.audio_set_delay)(player, sound * 1000);
+                    }
+                    Command::Rate(rate) => {
+                        (api.media_player_set_rate)(player, rate);
+                        places.open(1);
+                    }
+                    Command::Shape(shape, cut) => {
+                        let given = |t: &str| if t.is_empty() { None } else { Some(text(t)) };
+                        let (shape, cut) = (given(&shape), given(&cut));
+                        (api.video_set_aspect_ratio)(player, shape.as_ref().map_or(std::ptr::null(), |t| t.as_ptr()));
+                        (api.video_set_crop_geometry)(player, cut.as_ref().map_or(std::ptr::null(), |t| t.as_ptr()));
+                    }
                     Command::Lift(by) => lift = by,
                     Command::Stop => {
                         (api.media_player_stop)(player);
@@ -556,7 +593,7 @@ fn work(window: isize, inbox: mpsc::Receiver<Command>, shared: &Mutex<Status>, l
             let told = std::mem::take(&mut *HEARD.lock().unwrap());
             if !told.is_empty() {
                 if rate == 0 {
-                    rate = sound_rate(&api, player);
+                    rate = details(&api, player).rate;
                 }
                 let told = places.add(told, time, rate);
                 levels.lock().unwrap().1.extend(told);
@@ -564,6 +601,11 @@ fn work(window: isize, inbox: mpsc::Receiver<Command>, shared: &Mutex<Status>, l
             if state == State::Playing && !was_playing {
                 // The sound output exists only now, so earlier volume changes had no effect.
                 (api.audio_set_volume)(player, volume);
+                // They belong to a stream, so a new one begins without.
+                if delays != (0, 0) {
+                    (api.video_set_spu_delay)(player, delays.0 * 1000);
+                    (api.audio_set_delay)(player, delays.1 * 1000);
+                }
                 (was_playing, tracks_at) = (true, Instant::now());
             }
             if lift != lifted && was_playing && core.as_ref().is_some_and(|c| c.lift(player, lift, 3)) {
@@ -594,7 +636,10 @@ fn work(window: isize, inbox: mpsc::Receiver<Command>, shared: &Mutex<Status>, l
                 if count > 0 {
                     (api.chapter_descriptions_release)(marks, count as u32);
                 }
-                shared.lock().unwrap().chapters = chapters;
+                let told = details(&api, player);
+                let mut s = shared.lock().unwrap();
+                (s.chapters, s.details) = (chapters, told);
+                drop(s);
                 (list((api.audio_get_track_description)(player)), (api.audio_get_track)(player), list((api.video_get_spu_description)(player)), (api.video_get_spu)(player))
             });
             let media = (api.media_player_get_media)(player);

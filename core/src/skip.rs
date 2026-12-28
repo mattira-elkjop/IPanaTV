@@ -1,5 +1,6 @@
 //! Offers to skip an intro: where a chapter of the file says so, or where the sound is that of an
-//! intro which the series has had before (`intro.rs`). The apps only draw the button.
+//! intro which the series has had before (`intro.rs`). Recaps and end credits have no sound in common,
+//! so those are only known from chapters. The apps only draw the button.
 use crate::accounts::Account;
 use crate::intro::{Recorder, STEP, Sample, Series};
 use crate::store::Watched;
@@ -29,9 +30,27 @@ struct Episode {
     checked: Option<Instant>,
 }
 
+/// What can be skipped.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Part {
+    #[default]
+    Intro,
+    /// "Previously on".
+    Recap,
+    Credits,
+}
+
+impl Part {
+    /// What the button says.
+    pub fn name(self) -> &'static str {
+        ["Skip intro", "Skip recap", "Skip credits"][self as usize]
+    }
+}
+
 /// An intro that is playing: from where the button is there, and where it leads.
 #[derive(Clone, Copy)]
 struct Offer {
+    part: Part,
     from: i64,
     to: i64,
     since: Instant,
@@ -56,6 +75,26 @@ pub fn is_intro(name: &str, start: i64, end: i64) -> bool {
     let name = name.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end();
     let names = ["intro", "op", "opening", "opening credits", "opening titles", "opening theme", "opening song", "main title", "main titles", "main theme", "title sequence", "titles", "theme song", "intro start", "vorspann", "intro credits", "vinjett", "tunnari", "alkutunnari", "alkutekstit", "generique"];
     names.contains(&name) && (8_000..=240_000).contains(&(end - start))
+}
+
+/// What a chapter is, by its name and its place in the file.
+pub fn part_of(name: &str, start: i64, end: i64, last: i64) -> Option<Part> {
+    if is_intro(name, start, end) {
+        return Some(Part::Intro);
+    }
+    let name = crate::shows::plain(name);
+    let name = name.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end();
+    let recap = ["recap", "previously", "previously on", "last time", "last time on", "story so far", "the story so far", "ruckblick", "was bisher geschah", "tidigare", "aiemmin", "aiemmin tapahtunut"];
+    let credits = ["credits", "end credits", "closing credits", "ending credits", "end titles", "closing titles", "credits start", "ending", "ed", "outro", "abspann", "eftertexter", "lopputekstit", "rulletekster", "generique de fin"];
+    // "Credits" at the beginning are the opening ones.
+    let long = end - start;
+    if recap.contains(&name) && (5_000..=300_000).contains(&long) && start < last / 2 {
+        Some(Part::Recap)
+    } else if credits.contains(&name) && (8_000..=1_200_000).contains(&long) && start > last / 2 {
+        Some(Part::Credits)
+    } else {
+        None
+    }
 }
 
 impl Skip {
@@ -158,15 +197,16 @@ impl Skip {
                     let to = told / STEP * STEP + left;
                     // Each look may place the end a little differently. The first one stays.
                     if self.offer.is_none_or(|o| (o.to - to).abs() > 2_000) && to - position > SOON {
-                        self.offer = Some(Offer { from: position, to, since: Instant::now() });
+                        self.offer = Some(Offer { part: Part::Intro, from: position, to, since: Instant::now() });
                     }
                 }
             }
         }
-        if let Some((_, from, to)) = chapters.iter().find(|(name, from, to)| is_intro(name, *from, *to) && (*from..*to - SOON).contains(&position))
+        let last = chapters.iter().map(|c| c.2).max().unwrap_or(0);
+        if let Some((part, from, to)) = chapters.iter().find_map(|(name, from, to)| Some((part_of(name, *from, *to, last)?, from, to)).filter(|_| (*from..*to - SOON).contains(&position)))
             && self.offer.is_none_or(|o| o.to != *to)
         {
-            self.offer = Some(Offer { from: *from, to: *to, since: Instant::now() });
+            self.offer = Some(Offer { part, from: *from, to: *to, since: Instant::now() });
         }
         if self.offer.is_some_and(|o| !(o.from - 1_000..o.to - SOON).contains(&position)) {
             self.offer = None;
@@ -181,6 +221,11 @@ impl Skip {
     /// Where a skip leads now, if there is an intro.
     pub fn to(&self) -> Option<i64> {
         self.offer.map(|o| o.to)
+    }
+
+    /// What is playing that can be skipped.
+    pub fn part(&self) -> Option<Part> {
+        self.offer.map(|o| o.part)
     }
 
     /// Whether the button is new enough to be over the picture by itself.

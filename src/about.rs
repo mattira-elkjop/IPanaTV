@@ -87,7 +87,7 @@ impl App {
     }
 
     /// The place in the playlist of what is playing. Looked up once per title.
-    fn playing_item(&mut self) -> Option<usize> {
+    pub(crate) fn playing_item(&mut self) -> Option<usize> {
         let key = &self.playing.as_ref()?.key;
         if self.here.0 != *key {
             self.here = (key.clone(), self.find(key));
@@ -99,14 +99,15 @@ impl App {
         let look = self.look;
         let time = now();
         let i = self.playlist.item(n);
-        let (id, title, logo) = (i.guide_id.to_string(), i.title.to_string(), i.logo.to_string());
+        let (tuned, title, logo) = (self.lib.tune(&self.guide, n), self.name_of(n), i.logo.to_string());
+        let id = tuned.id.clone();
         let start = self.programme.as_ref().filter(|p| p.0 == id).map(|p| p.1);
         // The channel, and then the programme that is chosen or on.
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
         let at = egui::Rect::from_min_size(rect.min, vec2(50.0, 34.0));
         self.images.paint(ui, &look, at, &logo, &title, || None);
         look::line(ui.painter(), pos2(at.right() + 12.0, rect.center().y), rect.right() - at.right() - 12.0, &title, bold(16.0), look.text);
-        let shown = start.and_then(|s| self.guide.starting(&id, s)).or_else(|| self.guide.on_now(&id, time));
+        let shown = start.and_then(|s| tuned.starting(s)).or_else(|| tuned.on_now(time));
         let (mut from, listed) = (time, shown.is_some());
         if let Some(p) = shown {
             from = p.stop;
@@ -125,13 +126,19 @@ impl App {
                 ui.add_space(2.0);
                 ui.add(Label::new(RichText::new(&*text).color(look.text)).wrap());
             }
+            for (name, does) in self.programme_buttons(p.start, p.stop, n, time) {
+                ui.add_space(2.0);
+                if look::small_button(ui, &look, name).clicked() {
+                    acts.push(does(p.title.into()));
+                }
+            }
         }
         ui.add_space(4.0);
         self.buttons(ui, Row::Item(n), acts);
         self.choices(ui, n, acts);
         ui.add_space(6.0);
         // Only what fits a day or two, so that a long guide costs nothing.
-        let next: Vec<(i64, String)> = self.guide.upcoming(&id, from).filter(|p| p.start >= from).take(40).map(|p| (p.start, p.title.to_string())).collect();
+        let next: Vec<(i64, String)> = self.lib.tune(&self.guide, n).upcoming(from).filter(|p| p.start >= from).take(40).map(|p| (p.start, p.title.to_string())).collect();
         if next.is_empty() {
             if !listed {
                 ui.weak(if self.guide.is_empty() { "There is no TV guide for this playlist yet." } else { "The TV guide lists nothing for this channel." });

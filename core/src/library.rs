@@ -7,9 +7,11 @@ use crate::info::{self, Ask, What};
 use crate::names::{self, Names, Own, Wanted};
 use crate::order::{self, Only, Sort};
 use crate::shows::{self, Progress};
-use crate::store::{AllPicks, Downloads, Favourite, History, Known, Picks, Settings, Watched};
-use crate::{now, when};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use crate::guide::{Found, Guide, Tuned};
+use crate::past::{self, Kept};
+use crate::store::{AllPicks, Downloads, Favourite, Folder, Gone, History, Known, Picks, Reminder, Settings, Watched};
+use crate::{now, secret, when};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -17,6 +19,8 @@ pub enum View {
     #[default]
     All,
     Group(String),
+    /// One of the user's own categories.
+    Own(String),
     Favourites,
     Continue,
     History,
@@ -94,12 +98,37 @@ pub struct Library {
     pub found: Vec<Option<usize>>,
     /// Something could not be saved. The app takes this and tells the user.
     pub not_saved: bool,
+    /// What was deleted from the history since other devices were told. Only noted while `sharing`.
+    pub gone: Gone,
+    pub sharing: bool,
+    /// Which channels the provider keeps.
+    pub kept: Kept,
+    /// The PIN was entered. It is forgotten when the app closes.
+    pub unlocked: bool,
+    /// By category whether it is closed now, because it needs the PIN.
+    pub shut: Vec<bool>,
+    /// Nothing is written into the history. Never on by itself, so that nothing is lost by mistake.
+    pub private: bool,
+}
+
+/// A programme of the past, ready to be played.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Replay {
+    /// Its key in the watch history.
+    pub key: String,
+    pub title: String,
+    pub url: String,
+    /// The channel's number in the playlist.
+    pub item: usize,
+    /// How far into the programme the address begins, and the programme's length, in milliseconds.
+    pub from: i64,
+    pub length: i64,
 }
 
 impl Library {
     /// With everything that is saved, apart from the playlist.
     pub fn open() -> Self {
-        Self { settings: Settings::load(), history: History::load(), downloads: Downloads::load(), picks: AllPicks::load(), part: Section::All, ..Default::default() }
+        Self { settings: Settings::load(), history: History::load(), downloads: Downloads::load(), picks: AllPicks::load(), gone: Gone::load(), part: Section::All, ..Default::default() }
     }
 
     pub fn save_history(&mut self) {
@@ -120,13 +149,15 @@ impl Library {
         let show = if let View::Show(n) = self.view { Some(self.key_of(Row::Show(n))) } else { None };
         let regrouped = list.is_none();
         self.remember_episodes();
+        let named = if regrouped { vec![] } else { self.named() };
         match list {
-            Some(list) => self.playlist = list,
+            Some(list) => (self.playlist, self.kept) = (list, Kept::load(&self.account)),
             None => self.playlist.collect(),
         }
         self.sort_into_series();
         if !regrouped {
-            self.follow_moved();
+            self.follow_moved(&named);
+            self.meet_groups();
         }
         self.follow_renamed_shows();
         self.find_new_episodes(regrouped);
@@ -144,7 +175,15 @@ impl Library {
     }
 
     /// Writes down where something is being watched.
-    pub fn record(&mut self, entry: Watched) {
+    pub fn record(&mut self, mut entry: Watched) {
+        if self.private {
+            return;
+        }
+        // The provider's own name finds the title again under another number, a tidy one would not.
+        if entry.live && self.settings.tidy_names {
+            let known = self.history.get(&entry.key).map(|e| e.title.clone());
+            entry.title = known.or_else(|| self.find(&entry.key).map(|n| self.playlist.item(n).title.to_string())).unwrap_or(entry.title);
+        }
         self.history.record(entry);
         self.save_history();
     }
@@ -156,15 +195,342 @@ impl Library {
             self.history.mark(&titles, now());
             self.save_history();
         } else {
-            self.history.unmark(&titles);
-            self.save_history_after_delete();
+            let keys: HashSet<&str> = titles.iter().map(|t| t.0.as_str()).collect();
+            self.delete_history(|e| keys.contains(e.key.as_str()));
         }
     }
 
     pub fn forget(&mut self, key: &str) {
-        self.history.entries.retain(|e| e.key != key);
+        self.delete_history(|e| e.key == key);
+    }
+
+    /// Deletes from the watch history because the user wants it. Other devices will be told.
+    pub fn delete_history(&mut self, which: impl Fn(&Watched) -> bool) {
+        let (sharing, time) = (self.sharing, now());
+        let gone = &mut self.gone.0;
+        self.history.entries.retain(|e| {
+            let stays = !which(e);
+            if !stays && sharing {
+                gone.insert(e.key.clone(), time);
+            }
+            stays
+        });
+        if sharing {
+            self.gone.save();
+        }
         self.save_history_after_delete();
     }
+
+    // --- channels ---
+
+    /// The name of a title on screen.
+    pub fn name_of(&self, item: usize) -> String {
+        let i = self.playlist.item(item);
+        if self.settings.tidy_names && i.is_live() { data::tidy_name(i.title) } else { i.title.to_string() }
+    }
+
+    fn of_mine<T>(&self, look: impl FnOnce(&Picks) -> Option<T>) -> Option<T> {
+        self.picks.0.get(&self.account.id).and_then(look)
+    }
+
+    /// How loud a channel is, in percent of what the app is set to.
+    pub fn volume_of(&self, key: &str) -> i32 {
+        self.of_mine(|p| p.volumes.get(key).copied()).unwrap_or(100)
+    }
+    pub fn set_volume_of(&mut self, key: &str, percent: i32) {
+        let volumes = &mut self.own_picks().volumes;
+        if percent == 100 { volumes.remove(key); } else { volumes.insert(key.into(), percent.clamp(10, 200)); }
+        self.save_picks();
+    }
+
+    /// The TV guide as this channel uses it: by its own name there, and with its own times.
+    pub fn tune<'a>(&self, guide: &'a Guide, item: usize) -> Tuned<'a> {
+        let i = self.playlist.item(item);
+        let none = Picks::default();
+        let p = self.picks.0.get(&self.account.id).unwrap_or(&none);
+        let key = if p.guides.is_empty() && p.shifts.is_empty() { String::new() } else { data::key(&self.account.id, i.url) };
+        let id = p.guides.get(&key).map_or(i.guide_id, String::as_str).to_string();
+        // What is closest to the channel decides.
+        let minutes = p.shifts.get(&key).or_else(|| p.group_shifts.get(&self.playlist.groups[i.group].name)).copied().unwrap_or(self.settings.guide_shift);
+        Tuned { guide, id, shift: minutes as i64 * 60 }
+    }
+
+    /// The name in the TV guide that the user has chosen for a channel.
+    pub fn guide_choice(&self, key: &str) -> Option<&str> {
+        self.picks.0.get(&self.account.id)?.guides.get(key).map(String::as_str)
+    }
+    pub fn choose_guide(&mut self, key: &str, id: Option<&str>) {
+        let guides = &mut self.own_picks().guides;
+        match id {
+            Some(id) => drop(guides.insert(key.into(), id.into())),
+            None => drop(guides.remove(key)),
+        }
+        self.save_picks();
+    }
+
+    /// Minutes that the guide is moved by for a channel (by its key) or a category (by its name), if
+    /// it has an own rule.
+    pub fn shift_of(&self, channel: Option<&str>, group: &str) -> Option<i32> {
+        self.of_mine(|p| channel.map_or_else(|| p.group_shifts.get(group), |k| p.shifts.get(k)).copied())
+    }
+    pub fn set_shift(&mut self, channel: Option<&str>, group: &str, minutes: Option<i32>) {
+        let p = self.own_picks();
+        let (all, key) = channel.map_or((&mut p.group_shifts, group), |k| (&mut p.shifts, k));
+        match minutes {
+            Some(m) => drop(all.insert(key.into(), m)),
+            None => drop(all.remove(key)),
+        }
+        self.save_picks();
+    }
+
+    /// The names in the guide that may be meant for a channel: those that look like its name first.
+    pub fn guide_names(&self, guide: &Guide, item: usize, search: &str) -> Vec<String> {
+        let words = data::words(search);
+        let plain = |s: &str| shows::plain(&data::tidy_name(s)).to_lowercase();
+        let own = plain(self.playlist.item(item).title);
+        let own: Vec<&str> = own.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+        let joined = own.concat();
+        let mut all: Vec<(usize, &str)> = guide.ids().into_iter().filter(|id| data::has_words(id, &words)).map(|id| {
+            let bare: String = plain(id).chars().filter(|c| c.is_alphanumeric()).collect();
+            let alike = own.iter().filter(|w| bare.contains(**w)).count() * 2 + usize::from(!joined.is_empty() && bare.starts_with(&joined)) * 3;
+            (usize::MAX - alike, id)
+        }).collect();
+        all.sort();
+        all.into_iter().map(|(_, id)| id.to_string()).collect()
+    }
+
+    /// Live channels that can be seen now.
+    fn channels(&self) -> impl Iterator<Item = usize> {
+        self.playlist.items().enumerate().filter(|(_, i)| i.is_live() && self.can_see(i.group)).map(|(n, _)| n)
+    }
+
+    fn can_see(&self, group: usize) -> bool {
+        !self.hidden.get(group).copied().unwrap_or(false) && self.open_to_all(group)
+    }
+    fn open_to_all(&self, group: usize) -> bool {
+        !self.shut.get(group).copied().unwrap_or(false)
+    }
+
+    /// Looks for programmes: those to come, and those of the past that can still be watched.
+    pub fn search_guide(&self, guide: &Guide, text: &str, now: i64, most: usize) -> Vec<Found> {
+        // Many channels are there several times, such as in HD and in SD. The first one stands for all.
+        let mut seen = HashSet::new();
+        let channels: Vec<(usize, Tuned)> = self.channels().map(|n| (n, self.tune(guide, n))).filter(|(_, t)| !t.id.is_empty() && seen.insert((t.id.to_lowercase(), t.shift))).collect();
+        let mut found = guide.search(&channels, text, 0);
+        found.retain(|f| f.stop > now || self.can_replay(f.item, f.start, now));
+        // What is on or comes first, and then the past, the latest first.
+        let past = found.partition_point(|f| f.start <= now);
+        let mut old = found.drain(..past).collect::<Vec<_>>();
+        let mut on = old.extract_if(.., |f| f.stop > now).collect::<Vec<_>>();
+        old.reverse();
+        on.extend(found);
+        on.extend(old);
+        on.truncate(most);
+        on
+    }
+
+    // --- reminders ---
+
+    pub fn reminds(&self, key: &str, start: i64) -> bool {
+        self.of_mine(|p| p.reminders.iter().any(|r| r.key == key && r.start == start).then_some(())).is_some()
+    }
+    /// Sets a reminder, or takes it away.
+    pub fn toggle_reminder(&mut self, item: usize, title: &str, start: i64) {
+        let new = Reminder { key: self.key_of(Row::Item(item)), channel: self.name_of(item), title: title.into(), start };
+        let all = &mut self.own_picks().reminders;
+        let before = all.len();
+        all.retain(|r| r.key != new.key || r.start != new.start);
+        if all.len() == before {
+            all.push(new);
+            all.sort_by_key(|r| r.start);
+        }
+        self.save_picks();
+    }
+    /// A programme that begins within a minute, or has just begun. It is told once.
+    pub fn take_reminder(&mut self, now: i64) -> Option<Reminder> {
+        let first = self.of_mine(|p| p.reminders.first().map(|r| r.start))?;
+        if first > now + 60 {
+            return None;
+        }
+        let due = self.own_picks().reminders.remove(0);
+        self.save_picks();
+        // One from while the app was closed is of no use any more.
+        if due.start < now - 900 { self.take_reminder(now) } else { Some(due) }
+    }
+
+    // --- programmes of the past ---
+
+    pub fn can_replay(&self, item: usize, start: i64, now: i64) -> bool {
+        let days = past::days(&self.playlist, &self.account, &self.kept, item) as i64;
+        days > 0 && start <= now && start > now - days * 86_400
+    }
+
+    /// How to play a programme that has been on, from this many milliseconds in.
+    pub fn replay(&self, item: usize, title: &str, start: i64, stop: i64, at: i64) -> Option<Replay> {
+        let key = past::key(&self.key_of(Row::Item(item)), start, stop)?;
+        if !self.can_replay(item, start, now()) {
+            return None;
+        }
+        // The times on screen are the right ones, also where the user has moved them.
+        let (url, begins) = past::link(&self.playlist, &self.account, &self.kept, item, start + at.max(0) / 1000, stop, now())?;
+        Some(Replay { key, title: title.into(), url, item, from: ((begins - start) * 1000).max(0), length: (stop - start) * 1000 })
+    }
+
+    /// The same for an entry of the history.
+    pub fn replay_key(&self, key: &str, title: &str, at: i64) -> Option<Replay> {
+        let (channel, start, stop) = past::read_key(key)?;
+        self.replay(self.find(&channel)?, title, start, stop, at)
+    }
+
+    /// How to go to another place in a programme of the past that is at `at` now. Some providers only
+    /// go to whole minutes, and a jump ahead must never lead back.
+    pub fn replay_jump(&self, key: &str, at: i64, to: i64) -> Option<Replay> {
+        let first = self.replay_key(key, "", to)?;
+        if to > at && first.from <= at { self.replay_key(key, "", to + 60_000).or(Some(first)) } else { Some(first) }
+    }
+
+    // --- own categories ---
+
+    pub fn folders(&self) -> &[Folder] {
+        self.picks.0.get(&self.account.id).map_or(&[], |p| &p.folders)
+    }
+    pub fn in_folder(&self, name: &str, key: &str) -> bool {
+        self.folders().iter().any(|f| f.name == name && f.titles.iter().any(|t| t.key == key))
+    }
+    /// Makes a category. False if there is one of that name.
+    pub fn add_folder(&mut self, name: &str) -> bool {
+        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        if name.is_empty() || self.folders().iter().any(|f| f.name == name) {
+            return false;
+        }
+        self.own_picks().folders.push(Folder { name, titles: vec![] });
+        self.save_picks();
+        true
+    }
+    pub fn rename_folder(&mut self, name: &str, to: &str) -> bool {
+        let to = to.split_whitespace().collect::<Vec<_>>().join(" ");
+        if to.is_empty() || self.folders().iter().any(|f| f.name == to) {
+            return false;
+        }
+        if let Some(f) = self.own_picks().folders.iter_mut().find(|f| f.name == name) {
+            f.name = to.clone();
+        }
+        if self.view == View::Own(name.into()) {
+            self.view = View::Own(to);
+        }
+        self.save_picks();
+        true
+    }
+    pub fn remove_folder(&mut self, name: &str) {
+        self.own_picks().folders.retain(|f| f.name != name);
+        if self.view == View::Own(name.into()) {
+            self.view = View::All;
+        }
+        self.save_picks();
+    }
+    /// Copies a title into a category, or takes it out again.
+    pub fn toggle_in_folder(&mut self, name: &str, key: &str, title: &str) {
+        let Some(f) = self.own_picks().folders.iter_mut().find(|f| f.name == name) else { return };
+        match f.titles.iter().position(|t| t.key == key) {
+            Some(n) => drop(f.titles.remove(n)),
+            None => f.titles.push(Favourite { key: key.into(), title: title.into() }),
+        }
+        self.save_picks();
+    }
+
+    /// The titles with these keys that are in the playlist, in the same order.
+    fn find_all(&self, titles: &[Favourite]) -> Vec<Row> {
+        let mut left: HashMap<&str, usize> = titles.iter().enumerate().map(|(n, f)| (f.key.as_str(), n)).collect();
+        let mut found = vec![];
+        if !left.is_empty() {
+            for (n, i) in self.playlist.items().enumerate() {
+                if let Some(place) = left.remove(data::key(&self.account.id, i.url).as_str()) {
+                    found.push((place, Row::Item(n)));
+                }
+            }
+            if left.keys().any(|k| k.contains("/show/")) {
+                for n in 0..self.playlist.shows.len() {
+                    if let Some(place) = left.remove(self.key_of(Row::Show(n)).as_str()) {
+                        found.push((place, Row::Show(n)));
+                    }
+                }
+            }
+        }
+        found.sort_by_key(|f| f.0);
+        found.into_iter().map(|(_, n)| n).collect()
+    }
+
+    /// Hides categories that the provider has added, if the user wants that.
+    fn meet_groups(&mut self) {
+        let names: BTreeSet<String> = self.playlist.groups.iter().map(|g| g.name.clone()).collect();
+        let hide = self.settings.hide_new;
+        if names.is_empty() || self.of_mine(|p| names.is_subset(&p.known_groups).then_some(())).is_some() {
+            return;
+        }
+        let picks = self.own_picks();
+        // The first time all of them are new, and none is.
+        if hide && !picks.known_groups.is_empty() {
+            picks.hidden.extend(names.difference(&picks.known_groups).cloned());
+        }
+        picks.known_groups.extend(names);
+        self.save_picks();
+    }
+
+    // --- the PIN ---
+
+    pub fn has_pin(&self) -> bool {
+        !self.settings.pin.is_empty()
+    }
+    /// Sets a PIN of digits, or takes it away with nothing.
+    pub fn set_pin(&mut self, pin: &str) -> bool {
+        if pin.is_empty() {
+            (self.settings.pin, self.settings.lock_app) = (String::new(), false);
+        } else if (4..=8).contains(&pin.len()) && pin.bytes().all(|b| b.is_ascii_digit()) {
+            let Some(hidden) = secret::hide_code(pin) else { return false };
+            self.settings.pin = hidden;
+        } else {
+            return false;
+        }
+        self.unlocked = true;
+        self.settings.save();
+        self.arrange();
+        true
+    }
+    pub fn unlock(&mut self, pin: &str) -> bool {
+        if !secret::is_code(pin, &self.settings.pin) {
+            return false;
+        }
+        self.unlocked = true;
+        self.arrange();
+        true
+    }
+    pub fn lock(&mut self) {
+        self.unlocked = false;
+        self.arrange();
+        if matches!(&self.view, View::Group(name) if self.is_shut(name)) || matches!(self.view, View::Show(n) if self.shut[self.playlist.shows[n].group]) {
+            self.view = View::All;
+        }
+    }
+    /// The whole app waits for the PIN.
+    pub fn must_unlock(&self) -> bool {
+        self.settings.lock_app && self.has_pin() && !self.unlocked
+    }
+    /// Whether this category waits for the PIN.
+    pub fn is_shut(&self, group: &str) -> bool {
+        self.playlist.groups.iter().zip(&self.shut).any(|(g, shut)| *shut && g.name == group)
+    }
+    pub fn is_locked(&self, group: &str) -> bool {
+        self.of_mine(|p| p.locked.contains(group).then_some(())).is_some()
+    }
+    pub fn toggle_lock(&mut self, group: &str) {
+        let locked = &mut self.own_picks().locked;
+        if !locked.remove(group) {
+            locked.insert(group.into());
+        }
+        self.save_picks();
+        self.arrange();
+    }
+
 
     pub fn toggle_favourite(&mut self, key: &str, title: &str) {
         self.own_picks().toggle(key, title);
@@ -244,7 +610,7 @@ impl Library {
 
     /// How many titles a section has, without the hidden categories.
     pub fn titles(&self, section: Section) -> usize {
-        self.playlist.groups.iter().zip(&self.hidden).filter(|(_, hidden)| !**hidden).map(|(g, _)| g.count(section)).sum()
+        self.playlist.groups.iter().enumerate().filter(|(n, _)| self.can_see(*n)).map(|(_, g)| g.count(section)).sum()
     }
 
     /// The chosen section, or all if this playlist has nothing in it.
@@ -403,11 +769,21 @@ impl Library {
 
     /// The history goes by time and a series by episode. Everything else can be sorted.
     pub fn sortable(&self) -> bool {
-        matches!(self.view, View::All | View::Group(_) | View::Favourites)
+        matches!(self.view, View::All | View::Group(_) | View::Own(_) | View::Favourites)
     }
 
     /// Keeps history and favourites with titles that the provider has given another number.
-    pub fn follow_moved(&mut self) {
+    /// Channels with something of their own, such as a volume, with their names in this playlist.
+    fn named(&self) -> Vec<(String, String)> {
+        let Some(p) = self.picks.0.get(&self.account.id) else { return vec![] };
+        let keys: HashSet<&String> = p.volumes.keys().chain(p.guides.keys()).chain(p.shifts.keys()).chain(p.reminders.iter().map(|r| &r.key)).collect();
+        if keys.is_empty() {
+            return vec![];
+        }
+        self.playlist.items().filter(|i| i.is_live()).map(|i| (data::key(&self.account.id, i.url), i.title)).filter(|(k, _)| keys.contains(k)).map(|(k, t)| (k, t.to_string())).collect()
+    }
+
+    pub fn follow_moved(&mut self, named: &[(String, String)]) {
         let account = &self.account.id;
         let history = self.own_history().map(|(_, e)| (e.key.as_str(), e.title.as_str()));
         let new = data::moved(&self.playlist, account, history);
@@ -415,15 +791,45 @@ impl Library {
         let mut changed = false;
         for e in &mut self.history.entries {
             if let Some(key) = new.get(&e.key).filter(|k| !taken.contains(*k)) {
+                // Otherwise the old one would come back from the other devices.
+                if self.sharing {
+                    self.gone.0.insert(e.key.clone(), now());
+                }
                 (e.key, changed) = (key.clone(), true);
             }
         }
         if changed {
             self.save_history();
+            if self.sharing {
+                self.gone.save();
+            }
         }
         let Some(picks) = self.picks.0.get_mut(&self.account.id) else { return };
+        let mut changed = false;
+        for f in &mut picks.folders {
+            let new = data::moved(&self.playlist, &self.account.id, f.titles.iter().filter(|f| !f.key.contains("/show/")).map(|f| (f.key.as_str(), f.title.as_str())));
+            for t in &mut f.titles {
+                if let Some(key) = new.get(&t.key) {
+                    (t.key, changed) = (key.clone(), true);
+                }
+            }
+        }
+        // What belongs to a channel is kept without its name, which the earlier playlist still knew.
+        let new = data::moved(&self.playlist, &self.account.id, named.iter().map(|(k, t)| (k.as_str(), t.as_str())));
+        for (old, key) in &new {
+            fn follow<T>(all: &mut BTreeMap<String, T>, old: &str, key: &str) {
+                if let Some(v) = all.remove(old) {
+                    all.insert(key.into(), v);
+                }
+            }
+            follow(&mut picks.volumes, old, key);
+            follow(&mut picks.guides, old, key);
+            follow(&mut picks.shifts, old, key);
+            picks.reminders.iter_mut().filter(|r| r.key == *old).for_each(|r| r.key = key.clone());
+            changed = true;
+        }
         let new = data::moved(&self.playlist, &self.account.id, picks.favourites.iter().filter(|f| !f.key.contains("/show/")).map(|f| (f.key.as_str(), f.title.as_str())));
-        if !new.is_empty() {
+        if !new.is_empty() || changed {
             for f in &mut picks.favourites {
                 if let Some(key) = new.get(&f.key) {
                     f.key = key.clone();
@@ -702,6 +1108,8 @@ impl Library {
         self.settings.accounts.remove(n).delete_files();
         self.history.entries.retain(|e| e.key.split('/').next() != Some(id));
         self.save_history_after_delete();
+        let own = format!("{id}/");
+        self.gone.0.retain(|k, _| !k.starts_with(&own));
         self.picks.0.remove(id);
         self.save_picks();
         self.settings.save_after_delete();
@@ -764,7 +1172,7 @@ impl Library {
             Row::Item(n) => {
                 let i = self.playlist.item(n);
                 let group = text(&self.playlist.groups[i.group].name);
-                let mut line = Line { logo: Some(i.logo.into()), title: i.title.into(), star: Some(self.is_favourite(row)), text: group, ..Default::default() };
+                let mut line = Line { logo: Some(i.logo.into()), title: self.name_of(n), star: Some(self.is_favourite(row)), text: group, ..Default::default() };
                 if i.is_live() {
                     return line;
                 }
@@ -824,12 +1232,13 @@ impl Library {
             found.into_iter().filter_map(row).collect()
         };
         self.rows = match &self.view {
-            View::All => sorted(data::filter(&self.playlist, self.section(), |g| !self.hidden[g], &self.search)),
+            View::All => sorted(data::filter(&self.playlist, self.section(), |g| self.can_see(g), &self.search)),
             View::Group(name) => match self.playlist.groups.iter().position(|g| g.name == *name) {
-                Some(g) => sorted(data::filter(&self.playlist, self.section(), |n| n == g, &self.search)),
-                None => vec![],
+                Some(g) if self.open_to_all(g) => sorted(data::filter(&self.playlist, self.section(), |n| n == g, &self.search)),
+                _ => vec![],
             },
-            View::Favourites => self.favourites.iter().copied().filter(|r| self.part.has(self.section_of(*r)) && data::has_words(&self.title_of(*r).to_lowercase(), &words)).collect(),
+            View::Own(name) => self.folders().iter().find(|f| f.name == *name).map(|f| self.find_all(&f.titles)).unwrap_or_default().into_iter().filter(|r| self.section().has(self.section_of(*r)) && self.is_open(*r) && data::has_words(&self.title_of(*r).to_lowercase(), &words)).collect(),
+            View::Favourites => self.favourites.iter().copied().filter(|r| self.is_open(*r) && self.part.has(self.section_of(*r)) && data::has_words(&self.title_of(*r).to_lowercase(), &words)).collect(),
             View::Show(s) => {
                 let show = &self.playlist.shows[*s];
                 let fits = |e: &&shows::Episode| words.is_empty() || data::has_words(&self.playlist.item(e.item as usize).title.to_lowercase(), &words);
@@ -866,6 +1275,21 @@ impl Library {
                 }
             }
             self.found = found;
+            if self.shut.iter().any(|s| *s) {
+                let open: Vec<bool> = self.found.iter().map(|f| f.is_none_or(|n| self.is_open(Row::Item(n)))).collect();
+                let (mut a, mut b) = (open.iter(), open.iter());
+                self.rows.retain(|_| *a.next().unwrap_or(&true));
+                self.found.retain(|_| *b.next().unwrap_or(&true));
+            }
+        }
+    }
+
+    /// Whether a title may be shown without the PIN.
+    fn is_open(&self, row: Row) -> bool {
+        match row {
+            Row::Item(n) => self.open_to_all(self.playlist.item(n).group),
+            Row::Show(n) => self.open_to_all(self.playlist.shows[n].group),
+            _ => true,
         }
     }
 
@@ -896,25 +1320,11 @@ impl Library {
             order::Order::Most => self.groups.sort_by_key(|g| std::cmp::Reverse(all[*g].count(Section::All))),
         }
         self.hidden = self.playlist.groups.iter().map(|g| picks.hidden.contains(&g.name)).collect();
-        let mut left: HashMap<&str, usize> = picks.favourites.iter().enumerate().map(|(n, f)| (f.key.as_str(), n)).collect();
-        let mut found = vec![];
-        if !left.is_empty() {
-            for (n, i) in self.playlist.items().enumerate() {
-                if let Some(place) = left.remove(data::key(&self.account.id, i.url).as_str()) {
-                    found.push((place, Row::Item(n)));
-                }
-            }
-            if left.keys().any(|k| k.contains("/show/")) {
-                for n in 0..self.playlist.shows.len() {
-                    if let Some(place) = left.remove(self.key_of(Row::Show(n)).as_str()) {
-                        found.push((place, Row::Show(n)));
-                    }
-                }
-            }
-        }
+        let closed = self.has_pin() && !self.unlocked;
+        self.shut = self.playlist.groups.iter().map(|g| closed && picks.locked.contains(&g.name)).collect();
+        let favourites = self.find_all(&picks.favourites);
         self.numbered = self.playlist.items().take(200).any(|i| order::number(i.url).is_some());
-        found.sort_by_key(|f| f.0);
-        self.favourites = found.into_iter().map(|(_, n)| n).collect();
+        self.favourites = favourites;
     }
 }
 

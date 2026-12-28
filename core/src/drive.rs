@@ -1,0 +1,193 @@
+//! The app's own hidden folder in the user's Google Drive, reached with a sign-in by code: the code is
+//! entered on any phone or computer. Google allows this way only for the app's own files, so nothing
+//! else in the Drive can be seen. The access is kept encrypted on the device and nowhere else.
+use crate::accounts::escape;
+use crate::net;
+use serde_json::Value;
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
+use std::time::{Duration, Instant};
+
+/// The app's public ID at Google comes from whoever builds the app, and tells nothing about any user.
+/// Without one there is no sign-in. Google calls the other one a secret too, but it is in every app.
+const ID: Option<&str> = option_env!("IPANATV_GOOGLE_ID");
+const SECRET: Option<&str> = option_env!("IPANATV_GOOGLE_SECRET");
+const SCOPE: &str = "https://www.googleapis.com/auth/drive.appdata";
+const NAME: &str = crate::sync::FILE;
+
+/// The servers for signing in and for the files. A build for trying it can name another one.
+fn hosts() -> (String, String) {
+    #[cfg(test)]
+    if let Some(host) = tests::HOST.get() {
+        return (host.clone(), host.clone());
+    }
+    match option_env!("IPANATV_GOOGLE_HOST") {
+        Some(h) if !h.is_empty() => (h.into(), h.into()),
+        _ => ("https://oauth2.googleapis.com".into(), "https://www.googleapis.com".into()),
+    }
+}
+
+fn id() -> Option<&'static str> {
+    if cfg!(test) { Some("test-id") } else { ID.filter(|i| !i.is_empty()) }
+}
+
+/// Whether this build of the app can use a Drive.
+pub fn possible() -> bool {
+    id().is_some()
+}
+
+fn form(path: &str, fields: &[(&str, &str)]) -> Result<Value, String> {
+    let own = [("client_id", id().unwrap_or("")), ("client_secret", SECRET.unwrap_or(""))];
+    let body = own.iter().chain(fields).filter(|(_, v)| !v.is_empty()).map(|(k, v)| format!("{k}={}", escape(v))).collect::<Vec<_>>().join("&");
+    let (status, answer) = net::send("POST", &format!("{}{path}", hosts().0), None, "application/x-www-form-urlencoded", body.as_bytes())?;
+    serde_json::from_slice(&answer).map_err(|_| format!("Google gave an unexpected answer ({status})"))
+}
+
+fn text(v: &Value, name: &str) -> String {
+    v[name].as_str().unwrap_or("").to_string()
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Step {
+    Asking,
+    /// What to enter where.
+    Code { code: String, page: String },
+    /// With the lasting access.
+    Done(String),
+    Failed(String),
+}
+
+/// A sign-in on its way, on a thread of its own.
+pub struct SignIn {
+    step: Arc<Mutex<Step>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl SignIn {
+    pub fn begin(wake: impl Fn() + Send + 'static) -> Self {
+        let (step, stop) = (Arc::new(Mutex::new(Step::Asking)), Arc::new(AtomicBool::new(false)));
+        let (told, stopped) = (step.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let tell = |s: Step| {
+                *told.lock().unwrap() = s;
+                wake();
+            };
+            let end = sign_in(&tell, &stopped);
+            tell(end.map_or_else(Step::Failed, Step::Done));
+        });
+        Self { step, stop }
+    }
+    pub fn step(&self) -> Step {
+        self.step.lock().unwrap().clone()
+    }
+}
+
+impl Drop for SignIn {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+fn sign_in(tell: &dyn Fn(Step), stop: &AtomicBool) -> Result<String, String> {
+    let v = form("/device/code", &[("scope", SCOPE)])?;
+    let (device, code) = (text(&v, "device_code"), text(&v, "user_code"));
+    if device.is_empty() || code.is_empty() {
+        return Err(format!("Google refused the sign-in ({})", text(&v, "error")));
+    }
+    let page = [text(&v, "verification_url"), text(&v, "verification_uri"), "https://www.google.com/device".into()].into_iter().find(|p| !p.is_empty()).unwrap_or_default();
+    tell(Step::Code { code, page });
+    let until = Instant::now() + Duration::from_secs(v["expires_in"].as_u64().unwrap_or(900).min(3600));
+    let mut pause = Duration::from_secs(v["interval"].as_u64().unwrap_or(5).clamp(1, 60));
+    while Instant::now() < until {
+        let next = Instant::now() + pause;
+        while Instant::now() < next {
+            if stop.load(Ordering::Relaxed) {
+                return Err("The sign-in was stopped".into());
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        // A short break of the network does not end it.
+        let Ok(v) = form("/token", &[("device_code", &device), ("grant_type", "urn:ietf:params:oauth:grant-type:device_code")]) else { continue };
+        let lasting = text(&v, "refresh_token");
+        if !lasting.is_empty() {
+            return Ok(lasting);
+        }
+        match text(&v, "error").as_str() {
+            "authorization_pending" => {}
+            "slow_down" => pause += Duration::from_secs(5),
+            "access_denied" => return Err("The access was not allowed".into()),
+            "expired_token" => break,
+            e => return Err(format!("Google refused the sign-in ({e})")),
+        }
+    }
+    Err("The code is too old now. Try again".into())
+}
+
+/// Says that the user has to sign in again.
+pub const SIGN_IN: &str = "Google asks for a new sign-in";
+
+/// The user's folder, open for a few minutes.
+pub struct Drive {
+    token: String,
+}
+
+impl Drive {
+    pub fn open(lasting: &str) -> Result<Self, String> {
+        let v = form("/token", &[("refresh_token", lasting), ("grant_type", "refresh_token")])?;
+        let token = text(&v, "access_token");
+        match text(&v, "error").as_str() {
+            _ if !token.is_empty() => Ok(Self { token }),
+            "invalid_grant" => Err(SIGN_IN.into()),
+            e => Err(format!("Google refused the access ({e})")),
+        }
+    }
+
+    fn ask(&self, method: &str, path: &str, kind: &str, body: &[u8]) -> Result<Vec<u8>, String> {
+        match net::send(method, &format!("{}{path}", hosts().1), Some(&self.token), kind, body)? {
+            (200..=299, answer) => Ok(answer),
+            (401, _) => Err(SIGN_IN.into()),
+            (status, answer) => {
+                let full = String::from_utf8_lossy(&answer).contains("storageQuotaExceeded");
+                Err(if full { "The Drive is full".into() } else { format!("Google Drive refused it ({status})") })
+            }
+        }
+    }
+
+    /// The app's files there, the oldest first. Two devices may have begun at the same moment.
+    pub fn files(&self) -> Result<Vec<String>, String> {
+        let query = format!("spaces=appDataFolder&orderBy=createdTime&pageSize=20&fields=files(id)&q={}", escape(&format!("name='{NAME}' and trashed=false")));
+        let v: Value = serde_json::from_slice(&self.ask("GET", &format!("/drive/v3/files?{query}"), "", &[])?).map_err(|_| "Google Drive gave an unexpected answer")?;
+        let list = v["files"].as_array().ok_or("Google Drive gave an unexpected answer")?;
+        Ok(list.iter().map(|f| text(f, "id")).filter(|id| !id.is_empty()).collect())
+    }
+
+    pub fn read(&self, id: &str) -> Result<Vec<u8>, String> {
+        self.ask("GET", &format!("/drive/v3/files/{}?alt=media", escape(id)), "", &[])
+    }
+
+    /// Writes into this file, or a new one.
+    pub fn write(&self, id: Option<&str>, bytes: &[u8]) -> Result<(), String> {
+        const EDGE: &str = "ipanatv-7f3a90c1d5";
+        if let Some(id) = id {
+            return self.ask("PATCH", &format!("/upload/drive/v3/files/{}?uploadType=media", escape(id)), "application/octet-stream", bytes).map(drop);
+        }
+        let about = format!("{{\"name\":\"{NAME}\",\"parents\":[\"appDataFolder\"]}}");
+        let head = format!("--{EDGE}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{about}\r\n--{EDGE}\r\nContent-Type: application/octet-stream\r\n\r\n");
+        let body = [head.as_bytes(), bytes, format!("\r\n--{EDGE}--\r\n").as_bytes()].concat();
+        self.ask("POST", "/upload/drive/v3/files?uploadType=multipart", &format!("multipart/related; boundary={EDGE}"), &body).map(drop)
+    }
+
+    pub fn delete(&self, id: &str) -> Result<(), String> {
+        self.ask("DELETE", &format!("/drive/v3/files/{}", escape(id)), "", &[]).map(drop)
+    }
+}
+
+/// Gives the access back to Google, when the user signs out.
+pub fn sign_out(lasting: String) {
+    std::thread::spawn(move || form("/revoke", &[("token", &lasting)]));
+}
+
+#[cfg(test)]
+pub mod tests {
+    /// The made-up server of the tests.
+    pub static HOST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+}

@@ -1,8 +1,8 @@
 //! Fetching the playlist and guide, and resumable downloads.
 use crate::accounts::{Account, Kind};
-use crate::{data, guide::{self, Guide}, media, secret, store};
+use crate::{data, guide::{self, Guide}, media, past::Kept, secret, store};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
@@ -97,6 +97,7 @@ pub fn fetch_playlist(account: &Account) -> Result<data::Playlist, String> {
     let packed = packed.write_all(list.text().as_bytes()).and_then(|_| packed.finish()).map_err(|e| e.to_string())?;
     let sealed = secret::seal(&store::folder(), &packed).ok_or("it could not be encrypted")?;
     store::write(&account.playlist_file(), &sealed).map_err(|e| e.to_string())?;
+    Kept::fetch(account, &list);
     Ok(list)
 }
 
@@ -211,12 +212,38 @@ impl Read for Watch {
     }
 }
 
+/// Sends something, and returns how the server judged it and its answer. Only for the user's own
+/// cloud drive: nothing else is ever sent anywhere.
+pub fn send(method: &str, url: &str, token: Option<&str>, kind: &str, body: &[u8]) -> Result<(u16, Vec<u8>), String> {
+    let mut request = ureq::http::Request::builder().method(method).uri(url);
+    if let Some(token) = token {
+        request = request.header("Authorization", format!("Bearer {token}"));
+    }
+    if !kind.is_empty() {
+        request = request.header("Content-Type", kind);
+    }
+    let limit = Some(Duration::from_secs(60));
+    let answer = if body.is_empty() && matches!(method, "GET" | "DELETE") {
+        let request = request.body(()).map_err(|_| "the request is not valid")?;
+        AGENT.run(AGENT.configure_request(request).timeout_global(limit).build())
+    } else {
+        let request = request.body(body).map_err(|_| "the request is not valid")?;
+        AGENT.run(AGENT.configure_request(request).timeout_global(limit).build())
+    };
+    let answer = answer.map_err(|e| reason(&e))?;
+    let status = answer.status().as_u16();
+    let mut bytes = vec![];
+    answer.into_body().into_reader().take(64_000_000).read_to_end(&mut bytes).map_err(|_| LOST)?;
+    Ok((status, bytes))
+}
+
 /// Fetches all guides of a playlist. One that fails is replaced by its earlier copy.
 pub fn fetch_guides(account: &Account, links: &[String]) -> Result<Guide, String> {
+    let kept = Kept::load(account).guides;
     let mut all: Option<Guide> = None;
     let mut problem = "the playlist names no guide".to_string();
     for (n, link) in links.iter().enumerate() {
-        let got = fetch_guide(link, &account.guide_file(n)).or_else(|e| { problem = e; read_guide(account, n).ok_or(()) });
+        let got = fetch_guide(link, &account.guide_file(n), kept.clone()).or_else(|e| { problem = e; read_guide(account, n).ok_or(()) });
         if let Ok(g) = got {
             let _ = std::fs::remove_file(account.old_guide_file(n));
             match &mut all {
@@ -238,10 +265,12 @@ pub fn read_guides(account: &Account) -> Result<Guide, String> {
 /// How far back the guide goes, in seconds.
 const PAST: i64 = 12 * 3600;
 
-fn fetch_guide(link: &str, target: &Path) -> Result<Guide, String> {
+fn fetch_guide(link: &str, target: &Path, kept: BTreeMap<String, u8>) -> Result<Guide, String> {
     let lost = Arc::new(AtomicBool::new(false));
     let watch = Watch(source(link)?, lost.clone());
-    let from = chrono::Utc::now().timestamp() - PAST;
+    let now = crate::now();
+    // Further back where the provider keeps what was shown.
+    let from = move |id: &str| now - kept.get(id).map_or(PAST, |days| PAST.max(*days as i64 * 86_400));
     let new = target.with_extension("fetched");
     // Only a complete guide replaces the earlier copy.
     let result = guide::build(watch, &new, from).and_then(|_| if lost.load(Ordering::Relaxed) { Err(LOST.to_string()) } else { Ok(()) });
@@ -260,7 +289,7 @@ fn read_guide(account: &Account, n: usize) -> Option<Guide> {
     // Without the damaged file the guide is fetched again.
     let _ = std::fs::remove_file(&file);
     let age = std::fs::metadata(&old).and_then(|m| m.modified()).ok();
-    let guide = guide::build(File::open(&old).ok()?, &file, chrono::Utc::now().timestamp() - PAST).ok()?;
+    let guide = guide::build(File::open(&old).ok()?, &file, |_| crate::now() - PAST).ok()?;
     // It is as old as it was, so that the next refresh comes in time.
     if let (Some(age), Ok(f)) = (age, OpenOptions::new().write(true).open(&file)) {
         let _ = f.set_modified(age);

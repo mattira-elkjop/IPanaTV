@@ -2,6 +2,7 @@
 //! what is saved. It knows nothing of a window, a remote control or a video engine.
 pub mod accounts;
 pub mod data;
+pub mod drive;
 pub mod finder;
 pub mod guide;
 pub mod info;
@@ -11,10 +12,12 @@ pub mod media;
 pub mod names;
 pub mod net;
 pub mod order;
+pub mod past;
 pub mod secret;
 pub mod shows;
 pub mod skip;
 pub mod store;
+pub mod sync;
 #[cfg(test)]
 mod tests;
 pub mod themes;

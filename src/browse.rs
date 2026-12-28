@@ -1,6 +1,7 @@
 //! The window: places at the left, categories, the list, and the video with what a title is about.
 use crate::extras;
 use crate::finder::About;
+use crate::mine::Ask;
 use crate::icons::{self, Icon};
 use crate::look::{self, Look, bold, plain};
 use crate::order::{Only, Sort};
@@ -38,7 +39,7 @@ impl App {
 
     fn can_have_covers(&self) -> bool {
         match self.view {
-            View::All | View::Group(_) => matches!(self.section(), Section::Movies | Section::Series),
+            View::All | View::Group(_) | View::Own(_) => matches!(self.section(), Section::Movies | Section::Series),
             View::Favourites => matches!(self.part, Section::Movies | Section::Series),
             View::Continue | View::History => true,
             View::Show(_) | View::Downloads => false,
@@ -47,7 +48,7 @@ impl App {
 
     fn can_have_guide(&self) -> bool {
         match self.view {
-            View::All | View::Group(_) => self.section() == Section::Live,
+            View::All | View::Group(_) | View::Own(_) => self.section() == Section::Live,
             View::Favourites => self.part == Section::Live,
             _ => false,
         }
@@ -60,7 +61,7 @@ impl App {
 
     pub(crate) fn browse(&mut self, ui: &mut Ui, status: Option<&vlc::Status>) {
         let mut acts = vec![];
-        let modal = self.confirm_clear || self.dialog.is_some();
+        let modal = self.confirm_clear || self.dialog.is_some() || self.asking.is_some() || self.sync.signing().is_some();
         // Esc has already left the text field when it gets here, and must not also stop the player.
         let wants = ui.ctx().egui_wants_keyboard_input();
         let typing = std::mem::replace(&mut self.typing, wants) || wants;
@@ -71,6 +72,8 @@ impl App {
         }
         if let (false, Some(s)) = (modal || typing || menu, status) {
             self.player_keys(&ui.ctx().clone(), s, false);
+        } else if !(modal || typing || menu) && self.page.is_none() {
+            self.number_keys(&ui.ctx().clone());
         }
         if !(modal || typing || menu) && self.page.is_none() {
             self.list_keys(ui, &mut acts);
@@ -139,6 +142,8 @@ impl App {
         self.look_at_episodes(ui.ctx(), modal || self.page.is_some());
         if !modal {
             self.update_toast(ui.ctx());
+            self.reminder_toast(ui.ctx());
+            self.number_toast(ui.ctx());
         }
         if self.confirm_clear {
             egui::Modal::new(egui::Id::unique("clear")).show(ui.ctx(), |ui| {
@@ -154,6 +159,7 @@ impl App {
             });
         }
         self.series_dialog(ui.ctx());
+        self.asking_dialog(ui.ctx());
         self.uncover_popups(ui.ctx());
     }
 
@@ -208,7 +214,7 @@ impl App {
         // Within a series, the place it was opened from stays marked.
         let here = self.here();
         let (section, page) = (self.section(), self.page.is_some());
-        let browsing = matches!(here, View::All | View::Group(_)) && !page;
+        let browsing = matches!(here, View::All | View::Group(_) | View::Own(_)) && !page;
         ui.spacing_mut().item_spacing.y = 4.0;
         ui.add_space(8.0);
         let place = |ui: &mut Ui, icon: Icon, name: &str, on: bool, enabled: bool| {
@@ -350,7 +356,39 @@ impl App {
         if look::entry(ui, &look, all, &look::count(self.titles(section)), here == View::All, height).clicked() {
             acts.push(Act::Show(View::All));
         }
+        for f in self.folders() {
+            let button = look::entry(ui, &look, &f.name, &look::count(f.titles.len()), here == View::Own(f.name.clone()), height).on_hover_text("Your own category. Right-click a title to put it in or take it out");
+            if button.clicked() {
+                acts.push(Act::Show(View::Own(f.name.clone())));
+            }
+            button.context_menu(|ui| {
+                if ui.button("Rename…").clicked() {
+                    acts.push(Act::Ask(Ask::Rename(f.name.clone())));
+                }
+                if ui.button("Delete the category").on_hover_text("Its titles stay in the playlist").clicked() {
+                    acts.push(Act::RemoveFolder(f.name.clone()));
+                }
+            });
+        }
         self.categories(ui, section, &here, height, acts);
+    }
+
+    /// What a right click on a category offers beyond its place.
+    fn group_menu(&self, ui: &mut Ui, name: &str, section: Section, acts: &mut Vec<Act>) {
+        let locked = self.is_locked(name);
+        if ui.button(if locked { "Open it without the PIN" } else { "Lock with a PIN…" }).clicked() {
+            acts.push(Act::Lock(name.into()));
+        }
+        if matches!(section, Section::Live | Section::All) {
+            ui.menu_button("Move its times in the TV guide", |ui| {
+                if let Some(m) = crate::mine::shift_choice(ui, self.shift_of(None, name), Some("As in the settings")) {
+                    acts.push(Act::Shift(None, name.into(), m));
+                }
+            });
+        }
+        if ui.button("A new category of your own…").clicked() {
+            acts.push(Act::Ask(Ask::Folder(None)));
+        }
     }
 
     fn playlist_choice(&mut self, ui: &mut Ui) {
@@ -399,7 +437,8 @@ impl App {
                 let g = &self.playlist.groups[n];
                 if !self.edit_groups {
                     let on = matches!(here, View::Group(name) if *name == g.name);
-                    let button = look::entry(ui, &look, &g.name, &look::count(g.count(section)), on, height);
+                    let note = if self.shut[n] { "PIN".into() } else { look::count(g.count(section)) };
+                    let button = look::entry(ui, &look, &g.name, &note, on, height);
                     if button.clicked() {
                         acts.push(Act::Show(View::Group(g.name.clone())));
                     }
@@ -410,6 +449,7 @@ impl App {
                         if ui.button("Hide").clicked() {
                             acts.push(Act::Categories(Change::Hide(vec![place], true)));
                         }
+                        self.group_menu(ui, &g.name, section, acts);
                     });
                     continue;
                 }
@@ -445,7 +485,7 @@ impl App {
     fn category_menu(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
         let look = self.look;
         let name = match &self.view {
-            View::Group(name) => name.clone(),
+            View::Group(name) | View::Own(name) => name.clone(),
             View::Favourites => "Favourite channels".into(),
             _ => "All channels".into(),
         };
@@ -454,13 +494,17 @@ impl App {
         egui::Popup::menu(&button).width(250.0).close_behavior(egui::PopupCloseBehavior::CloseOnClick).show(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             let shown: Vec<usize> = self.groups.iter().copied().filter(|g| self.playlist.groups[*g].count(Section::Live) > 0 && !self.hidden[*g]).collect();
-            egui::ScrollArea::vertical().max_height(420.0).show_rows(ui, 32.0, shown.len() + 2, |ui, range| {
+            egui::ScrollArea::vertical().max_height(420.0).show_rows(ui, 32.0, shown.len() + 2 + self.folders().len(), |ui, range| {
                 for n in range {
                     let (name, count, view) = match n {
                         0 => ("All channels", self.titles(Section::Live), View::All),
                         1 => ("Favourite channels", self.favourites.iter().filter(|r| self.section_of(**r) == Section::Live).count(), View::Favourites),
+                        n if n - 2 < self.folders().len() => {
+                            let f = &self.folders()[n - 2];
+                            (f.name.as_str(), f.titles.len(), View::Own(f.name.clone()))
+                        }
                         n => {
-                            let g = &self.playlist.groups[shown[n - 2]];
+                            let g = &self.playlist.groups[shown[n - 2 - self.folders().len()]];
                             (g.name.as_str(), g.count(Section::Live), View::Group(g.name.clone()))
                         }
                     };
@@ -542,9 +586,9 @@ impl App {
         let n = if self.search.trim().is_empty() { self.count() } else { 0 };
         let one = match (&self.view, self.section()) {
             (View::Show(_), _) => "episode",
-            (View::All | View::Group(_), Section::Live) => "channel",
-            (View::All | View::Group(_), Section::Movies) => "movie",
-            (View::All | View::Group(_), Section::Series) => "series",
+            (View::All | View::Group(_) | View::Own(_), Section::Live) => "channel",
+            (View::All | View::Group(_) | View::Own(_), Section::Movies) => "movie",
+            (View::All | View::Group(_) | View::Own(_), Section::Series) => "series",
             _ => "title",
         };
         let hint = if n > 0 { format!("Search {}", look::counted(n, one)) } else { "Search".into() };
@@ -622,7 +666,7 @@ impl App {
     /// Below the search: how to look in the whole playlist instead.
     fn elsewhere(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
         let whole = self.view == View::All && self.section() == Section::All;
-        if self.search.trim().is_empty() || whole || !matches!(self.view, View::All | View::Group(_)) {
+        if self.search.trim().is_empty() || whole || !matches!(self.view, View::All | View::Group(_) | View::Own(_)) {
             return;
         }
         let look = self.look;
@@ -647,6 +691,8 @@ impl App {
             View::Continue => "Films and episodes that you have begun are here, at the place where you stopped.",
             View::History => "What you have watched is listed here.",
             View::Downloads => "Films and episodes that you download are here.",
+            View::Own(_) => "Nothing here yet. Right-click a title to put it into this category.",
+            View::Group(name) if self.is_shut(name) => "This category is locked. Click it to enter the PIN.",
             _ => "There is nothing in this category.",
         };
         ui.add_space(16.0);
@@ -751,8 +797,7 @@ impl App {
                     line.number = look::count(r + 1);
                 }
                 line.text = None;
-                let id = self.playlist.item(n).guide_id;
-                if let Some(p) = self.guide.on_now(id, time) {
+                if let Some(p) = self.lib.tune(&self.guide, n).on_now(time) {
                     (line.sub, line.end, line.part) = (p.title.into(), when(p.stop, "%H:%M"), Some(p.part(time)));
                     line.text = self.texts.get(&self.guide, p.text);
                 }
@@ -1047,6 +1092,7 @@ impl App {
             return;
         }
         self.watched_menu(ui, row, self.item_at(r), acts);
+        self.channel_menu(ui, self.item_at(r).map_or(row, Row::Item), acts);
         if let Row::Show(n) = row {
             self.naming_menu(ui, n, acts);
         }
@@ -1128,15 +1174,18 @@ impl App {
             if (wide || self.loading[0]) && again(ui, list, !self.loading[0], "Fetch the playlist again") {
                 self.refresh_playlist();
             }
+            if self.private && ui.add(egui::Label::new(small("Private mode".into()).color(look.alert)).sense(Sense::click()).selectable(false)).on_hover_text("Nothing is written into the watch history. Click to turn it off").clicked() {
+                self.lib.private = false;
+            }
             if let Some((text, true)) = self.account.expires.map(|e| subscription(e, now())) {
                 ui.label(small(text).color(look.alert));
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 let n = self.count();
                 let one = match (&self.view, self.section()) {
-                    (View::All | View::Group(_), Section::Live) => "channel",
-                    (View::All | View::Group(_), Section::Movies) => "movie",
-                    (View::All | View::Group(_), Section::Series) => "series",
+                    (View::All | View::Group(_) | View::Own(_), Section::Live) => "channel",
+                    (View::All | View::Group(_) | View::Own(_), Section::Movies) => "movie",
+                    (View::All | View::Group(_) | View::Own(_), Section::Series) => "series",
                     (View::Show(_), _) => "episode",
                     _ => "title",
                 };

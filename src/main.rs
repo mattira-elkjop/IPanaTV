@@ -6,6 +6,7 @@ mod extras;
 mod icons;
 mod images;
 mod look;
+mod mine;
 mod overlay;
 mod player_page;
 mod playlists;
@@ -93,6 +94,20 @@ enum Act {
     /// Marks playlist items as watched or not.
     Mark(Vec<usize>, bool),
     ClearHistory,
+    /// Asks for something to be typed.
+    Ask(mine::Ask),
+    /// Copies a title into an own category or takes it out: the category, the key and the name.
+    Folder(String, String, String),
+    RemoveFolder(String),
+    Lock(String),
+    LockNow,
+    /// A channel's name in the TV guide, or the playlist's.
+    GuideName(String, Option<String>),
+    /// Moves the guide's times for a channel by its key, or for a category by its name.
+    Shift(Option<String>, String, Option<i32>),
+    /// A programme of the past: the channel, its title, start and stop.
+    Replay(usize, String, i64, i64),
+    Remind(usize, String, i64),
 }
 
 /// A change to the list of categories. Numbers are places in the user's order.
@@ -172,6 +187,16 @@ struct App {
     guide_menu: bool,
     confirm_clear: bool,
     dialog: Option<series::Dialog>,
+    asking: Option<mine::Dialog>,
+    /// Keeps other devices in step.
+    sync: ipanatv_core::sync::Sync,
+    /// A programme that begins, and since when that is told.
+    reminder: Option<(store::Reminder, Instant)>,
+    /// The number of a channel that is being typed.
+    digits: Option<(String, Instant)>,
+    /// How fast films are played, and the shape of the picture, until the app closes.
+    rate: f32,
+    shape: player_page::Shape,
     /// The search for the names of series without one.
     naming: series::Naming,
     skip: skip::Skip,
@@ -298,6 +323,12 @@ impl App {
             confirm_clear: false,
             lib,
             dialog: None,
+            asking: None,
+            sync: ipanatv_core::sync::Sync::load(),
+            reminder: None,
+            digits: None,
+            rate: 1.0,
+            shape: Default::default(),
             naming: Default::default(),
             skip: Default::default(),
             download: None,
@@ -318,6 +349,7 @@ impl App {
             next_id: 0,
             typing: false,
         };
+        app.lib.sharing = app.sync.on();
         app.dress();
         app.activate(&app.settings.active.clone(), false);
         if let Some(problem) = update::last_problem() {
@@ -544,7 +576,7 @@ impl App {
     fn download_ready(&mut self, d: &net::Download) {
         if !self.play_when_ready {
         } else if self.playing.is_none() {
-            self.play(d.key.clone(), d.title.clone(), false, String::new(), Source::File(d.path.clone()), Start::Resume);
+            self.play(d.key.clone(), d.title.clone(), false, Source::File(d.path.clone()), Start::Resume);
         } else {
             self.status = format!("Can be watched now, with Watch download: {}", d.title);
         }
@@ -677,6 +709,7 @@ impl App {
                 self.scroll_to = Some(0);
                 self.update_rows();
             }
+            Act::Show(View::Group(name)) if self.is_shut(&name) => self.ask(mine::Ask::Unlock(Some(Box::new(Act::Show(View::Group(name)))))),
             Act::Show(view) => {
                 self.page = None;
                 if self.view != view {
@@ -740,13 +773,20 @@ impl App {
                     self.selected = Some(row);
                     self.play_item(n, start);
                 }
-                None => self.status = "That title is no longer in your playlist.".into(),
+                None => {
+                    // A programme of the past is in the history without being a title of the playlist.
+                    let past = self.entry_at(row).and_then(|e| self.replay_key(&e.key, &e.title, 0));
+                    match past {
+                        Some(r) => self.play_replay(r, start),
+                        None => self.status = "That title is no longer in your playlist.".into(),
+                    }
+                }
             },
             Act::PlayFile(key) => {
                 let title = self.downloads.files.iter().position(|f| f.key == key).map(|n| self.title_of(Row::File(n)).to_string());
                 let title = self.find(&key).map(|n| self.playlist.item(n).title.to_string()).or(title).unwrap_or_default();
                 if let Some(file) = self.downloads.get(&key).map(|f| f.path.clone()) {
-                    self.play(key, title, false, String::new(), Source::File(file), Start::Resume);
+                    self.play(key, title, false, Source::File(file), Start::Resume);
                 }
             }
             Act::Download(n) => self.start_download(n),
@@ -815,28 +855,61 @@ impl App {
             }
             Act::ClearHistory => {
                 let own = format!("{}/", self.account.id);
-                self.history.entries.retain(|e| !e.key.starts_with(&own));
-                self.save_history_after_delete();
+                self.delete_history(|e| e.key.starts_with(&own));
                 self.forget_heard();
                 self.own_picks().series.clear();
                 self.lib.news.clear();
                 self.save_picks();
                 self.update_rows();
             }
+            Act::Ask(ask) => self.ask(ask),
+            Act::Folder(name, key, title) => {
+                self.toggle_in_folder(&name, &key, &title);
+                if self.view == View::Own(name) {
+                    self.keep_selection(|_| ());
+                }
+            }
+            Act::RemoveFolder(name) => {
+                self.remove_folder(&name);
+                self.update_rows();
+            }
+            Act::Lock(name) => {
+                let again = Some(Box::new(Act::Lock(name.clone())));
+                if !self.has_pin() {
+                    return self.ask(mine::Ask::NewPin(again));
+                }
+                if !self.unlocked {
+                    return self.ask(mine::Ask::Unlock(again));
+                }
+                self.toggle_lock(&name);
+                self.arrange();
+                if self.is_locked(&name) {
+                    self.status = format!("{name} asks for the PIN after the app was closed, or after Lock now.");
+                }
+            }
+            Act::LockNow => {
+                self.lib.lock();
+                self.arrange();
+                self.update_rows();
+            }
+            Act::GuideName(key, id) => self.choose_guide(&key, id.as_deref()),
+            Act::Shift(channel, group, minutes) => self.set_shift(channel.as_deref(), &group, minutes),
+            Act::Replay(n, title, start, stop) => self.play_past(n, title, start, stop),
+            Act::Remind(n, title, start) => self.toggle_reminder(n, &title, start),
         }
     }
 
     fn play_item(&mut self, n: usize, start: Start) {
         let i = self.playlist.item(n);
-        let (title, guide, url) = (i.title.to_string(), i.guide_id.to_string(), i.url.to_string());
-        self.play(data::key(&self.account.id, i.url), title, i.is_live(), guide, Source::Link(url), start);
+        let (title, url) = (self.name_of(n), i.url.to_string());
+        self.play(data::key(&self.account.id, i.url), title, i.is_live(), Source::Link(url), start);
     }
 
     pub(crate) fn download_and_play(&mut self, n: usize) {
         let key = data::key(&self.account.id, self.playlist.item(n).url);
         if let Some(f) = self.downloads.get(&key).filter(|f| f.done) {
             let (path, title) = (f.path.clone(), self.playlist.item(n).title.to_string());
-            self.play(key, title, false, String::new(), Source::File(path), Start::Resume);
+            self.play(key, title, false, Source::File(path), Start::Resume);
             return;
         }
         self.start_download(n);
@@ -893,6 +966,7 @@ impl eframe::App for App {
             self.status = NOT_SAVED.into();
         }
         self.refresh_when_due();
+        self.keep_in_step();
         self.find_names();
         if self.opened[0].is_none() {
             self.opened[0] = running_for();
@@ -910,6 +984,7 @@ impl eframe::App for App {
         self.save_settings_soon();
         let status = self.playing.is_some().then(|| self.player_status());
         match &status {
+            _ if self.must_unlock() => self.locked_page(ui),
             Some(s) if self.fullscreen() => self.player_full(ui, s),
             s => self.browse(ui, s.as_ref()),
         }
@@ -921,6 +996,12 @@ impl eframe::App for App {
         self.remember(true);
         self.listened();
         self.settings.save();
+        if self.sync.on() {
+            // The window goes at once, and what was watched last is still shared.
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(self.window as _, 0) };
+            self.send_stop();
+            self.sync.last_call(&mut self.lib, Duration::from_secs(5));
+        }
         self.updates.install(self.updates.now);
         // Everything is saved. Leave at once rather than wait for a slow stream to close.
         use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};

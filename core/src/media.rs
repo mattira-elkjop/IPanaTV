@@ -191,3 +191,55 @@ impl Flow {
         self.stops.iter().filter(|t| now - **t < Self::REMEMBERED).count()
     }
 }
+
+/// What a stream consists of, as an engine tells it. Codecs by VLC's four letters or Android's names.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Details {
+    pub video: String,
+    pub width: u32,
+    pub height: u32,
+    /// Frames per second, 0 if not known.
+    pub frames: f32,
+    pub audio: String,
+    pub channels: u32,
+    pub rate: u32,
+}
+
+fn codec(name: &str) -> String {
+    let n = name.trim().to_lowercase();
+    let n = n.rsplit('/').next().unwrap_or("");
+    let known = [
+        ("h264", "H.264"), ("avc", "H.264"), ("avc1", "H.264"), ("hevc", "HEVC"), ("hvc1", "HEVC"), ("h265", "HEVC"), ("av01", "AV1"), ("vp09", "VP9"), ("vp90", "VP9"), ("x-vnd.on2.vp9", "VP9"),
+        ("mpgv", "MPEG-2"), ("mp2v", "MPEG-2"), ("mpeg2", "MPEG-2"), ("mp4v", "MPEG-4"), ("dolby-vision", "Dolby Vision"),
+        ("mp4a", "AAC"), ("aac", "AAC"), ("mp4a-latm", "AAC"), ("a52", "Dolby Digital"), ("ac3", "Dolby Digital"), ("eac3", "Dolby Digital Plus"), ("eac3-joc", "Dolby Atmos"),
+        ("mpga", "MPEG audio"), ("mpeg", "MPEG audio"), ("mpeg-l2", "MPEG audio"), ("mp3", "MP3"), ("dts", "DTS"), ("vnd.dts", "DTS"), ("vnd.dts.hd", "DTS-HD"), ("mlp", "Dolby TrueHD"), ("trhd", "Dolby TrueHD"), ("true-hd", "Dolby TrueHD"), ("opus", "Opus"), ("vorb", "Vorbis"), ("vorbis", "Vorbis"), ("flac", "FLAC"),
+    ];
+    known.iter().find(|k| k.0 == n).map_or(n.to_uppercase(), |k| k.1.into())
+}
+
+impl Details {
+    /// "1920 × 1080, 50 fps, H.264  ·  Dolby Digital 5.1  ·  48 Mbit/s". `speed` is in bytes per second.
+    pub fn text(&self, speed: f64) -> String {
+        let mut picture = vec![];
+        if self.width > 0 && self.height > 0 {
+            picture.push(format!("{} × {}", self.width, self.height));
+        }
+        if self.frames > 0.0 {
+            picture.push(format!("{} fps", (self.frames * 100.0).round() / 100.0));
+        }
+        if !self.video.is_empty() {
+            picture.push(codec(&self.video));
+        }
+        let channels = match self.channels {
+            0 => String::new(),
+            1 => " mono".into(),
+            2 => " stereo".into(),
+            6 => " 5.1".into(),
+            8 => " 7.1".into(),
+            n => format!(" {n} channels"),
+        };
+        let sound = if self.audio.is_empty() { String::new() } else { codec(&self.audio) + &channels };
+        let speed = if speed > 0.0 { format!("{:.1} Mbit/s", speed * 8.0 / 1e6) } else { String::new() };
+        [picture.join(", "), sound, speed].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("  ·  ")
+    }
+}

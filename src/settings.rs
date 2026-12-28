@@ -8,13 +8,16 @@ use eframe::egui::{self, Align, Color32, Label, Layout, RichText, Sense, Stroke,
 pub enum Page {
     Appearance,
     Playback,
+    Channels,
     Playlists,
     Pictures,
+    Devices,
+    Privacy,
     Updates,
     About,
 }
 
-const PAGES: [(Page, &str); 6] = [(Page::Appearance, "Appearance"), (Page::Playback, "Playback"), (Page::Playlists, "Playlists"), (Page::Pictures, "Covers and texts"), (Page::Updates, "Updates"), (Page::About, "About")];
+const PAGES: [(Page, &str); 9] = [(Page::Appearance, "Appearance"), (Page::Playback, "Playback"), (Page::Channels, "Channels and guide"), (Page::Playlists, "Playlists"), (Page::Pictures, "Covers and texts"), (Page::Devices, "Backup and sync"), (Page::Privacy, "Privacy"), (Page::Updates, "Updates"), (Page::About, "About")];
 
 /// How far the download of a new version is.
 fn update_bar(ui: &mut Ui, look: &look::Look, got: u64, size: u64) {
@@ -30,14 +33,14 @@ fn update_bar(ui: &mut Ui, look: &look::Look, got: u64, size: u64) {
     ui.weak(text);
 }
 
-fn title(ui: &mut Ui, look: &look::Look, text: &str) {
+pub fn title(ui: &mut Ui, look: &look::Look, text: &str) {
     ui.add_space(14.0);
     ui.label(RichText::new(text).font(bold(15.0)).color(look.text));
     ui.add_space(2.0);
 }
 
 /// A few words of explanation.
-fn note(ui: &mut Ui, text: &str) {
+pub fn note(ui: &mut Ui, text: &str) {
     ui.add(Label::new(RichText::new(text).weak()).wrap());
 }
 
@@ -86,6 +89,9 @@ impl App {
             match page {
                 Page::Appearance => self.appearance(ui),
                 Page::Playback => self.playback(ui),
+                Page::Channels => self.channels_page(ui),
+                Page::Devices => self.devices_page(ui),
+                Page::Privacy => self.privacy_page(ui),
                 Page::Playlists => {
                     let mut w: Window = std::mem::take(&mut self.playlists);
                     self.playlists_page(ui, &mut w);
@@ -210,9 +216,9 @@ impl App {
         note(ui, "Less starts sooner and changes channels faster: 1 s suits a fast and steady connection, and 0.5 s may stop now and then. More rides out short slow moments, but not a provider that is always too slow. It applies from the next title you play.");
         title(ui, &look, "Series");
         ui.checkbox(&mut self.settings.next_episode, "Play the next episode by itself");
-        title(ui, &look, "Intros");
-        ui.checkbox(&mut self.settings.skip_intro, "Show a Skip intro button");
-        note(ui, "The app learns the intro of a series from its sound, while you watch two episodes in which it plays through. The button then comes from the third one on, and nothing is ever skipped by itself. What it keeps is only how loud the intro is, encrypted on this computer. Where a file marks its intro as a chapter, films too, the button is there at once.");
+        title(ui, &look, "Intros, recaps and credits");
+        ui.checkbox(&mut self.settings.skip_intro, "Show a button to skip them");
+        note(ui, "The app learns the intro of a series from its sound, while you watch two episodes in which it plays through. The button then comes from the third one on, and nothing is ever skipped by itself. What it keeps is only how loud the intro is, encrypted on this computer. Where a file marks its intro, recap or end credits as a chapter, films too, the button is there at once. In the credits it leads to the next episode.");
     }
 
     fn pictures(&mut self, ui: &mut Ui) {
@@ -299,7 +305,7 @@ impl App {
         for (key, what) in [
             ("Enter", "Plays the chosen title, or opens a series"), ("Arrows", "Move in the lists"), ("Ctrl+K", "Search"), ("S", "Favourite"),
             ("Backspace", "Back from a series"), ("F", "Full screen"), ("Space", "Pause"), ("← →", "10 seconds back, 30 forward"),
-            ("Page Up, Page Down", "Previous and next channel"), ("L", "The last channel"), ("Esc", "Leaves full screen, or stops"),
+            ("Page Up, Page Down", "Previous and next channel"), ("L", "The last channel"), ("1 2 3 …", "The channel with that number in the list"), ("I", "Skips the intro, recap or credits"), ("Esc", "Leaves full screen, or stops"),
             ("In full screen: Enter", "The list over the picture"), ("In full screen: ↑ ↓", "Volume"),
         ] {
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());

@@ -89,7 +89,7 @@ impl Guide {
         Programme { start: s.start as i64, stop: s.stop as i64, title, text }
     }
     /// The programmes that end after a time, in order.
-    pub fn upcoming(&self, id: &str, now: i64) -> impl Iterator<Item = Programme<'_>> {
+    pub fn upcoming(&self, id: &str, now: i64) -> impl Iterator<Item = Programme<'_>> + use<'_> {
         let (part, list) = self.list(id);
         // Programmes may overlap a little, so look at a few before the first that fits.
         let first = list.partition_point(|s| (s.start as i64) <= now).saturating_sub(8);
@@ -107,6 +107,75 @@ impl Guide {
     pub fn before(&self, id: &str, start: i64) -> Option<Programme<'_>> {
         let (part, list) = self.list(id);
         list[..list.partition_point(|s| (s.start as i64) < start)].last().map(|s| self.programme(part, s))
+    }
+}
+
+impl Guide {
+    /// The names of all channels in it, in alphabetical order.
+    pub fn ids(&self) -> Vec<&str> {
+        let mut ids: Vec<&str> = self.channels.keys().map(String::as_str).collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// The programmes of a channel whose titles have all the words, and that end after `from`.
+    /// `known` keeps what was found out about a title, because most are used many times.
+    fn titled<'a>(&'a self, id: &str, words: &'a [String], from: i64, known: &'a mut HashMap<(u32, u32), bool>) -> impl Iterator<Item = Programme<'a>> {
+        let (part, list) = self.list(id);
+        list.iter().filter(move |s| s.stop as i64 > from).filter_map(move |s| {
+            let p = self.programme(part, s);
+            known.entry((part, s.title)).or_insert_with(|| data::has_words(&p.title.to_lowercase(), words)).then_some(p)
+        })
+    }
+
+    /// Looks for programmes in these channels.
+    pub fn search<'a>(&'a self, channels: &[(usize, Tuned<'a>)], text: &str, from: i64) -> Vec<Found> {
+        let words = data::words(text);
+        if words.is_empty() {
+            return vec![];
+        }
+        let (mut known, mut out) = (HashMap::new(), vec![]);
+        for (item, t) in channels {
+            out.extend(self.titled(&t.id, &words, from - t.shift, &mut known).map(|p| Found { item: *item, start: p.start + t.shift, stop: p.stop + t.shift, title: p.title.to_string() }));
+        }
+        out.sort_by_key(|f| f.start);
+        out
+    }
+}
+
+/// A programme that was looked for, with the channel's number in the playlist.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Found {
+    pub item: usize,
+    pub start: i64,
+    pub stop: i64,
+    pub title: String,
+}
+
+/// The guide as one channel uses it: under this name there, and with its times moved by so many seconds.
+#[derive(Clone)]
+pub struct Tuned<'a> {
+    pub guide: &'a Guide,
+    pub id: String,
+    pub shift: i64,
+}
+
+impl<'a> Tuned<'a> {
+    fn moved(p: Programme<'a>, by: i64) -> Programme<'a> {
+        Programme { start: p.start + by, stop: p.stop + by, ..p }
+    }
+    pub fn upcoming(&self, now: i64) -> impl Iterator<Item = Programme<'a>> + use<'a> {
+        let by = self.shift;
+        self.guide.upcoming(&self.id, now - by).map(move |p| Self::moved(p, by))
+    }
+    pub fn on_now(&self, now: i64) -> Option<Programme<'a>> {
+        self.guide.on_now(&self.id, now - self.shift).map(|p| Self::moved(p, self.shift))
+    }
+    pub fn starting(&self, start: i64) -> Option<Programme<'a>> {
+        self.guide.starting(&self.id, start - self.shift).map(|p| Self::moved(p, self.shift))
+    }
+    pub fn before(&self, start: i64) -> Option<Programme<'a>> {
+        self.guide.before(&self.id, start - self.shift).map(|p| Self::moved(p, self.shift))
     }
 }
 
@@ -200,8 +269,9 @@ fn guide_time(text: &str) -> Option<i64> {
 }
 
 /// Reads an XMLTV guide and writes it to `target` in the app's own form, which opens much faster.
-/// Programmes that ended before `since` are left out. The file is not touched if this fails.
-pub fn build(source: impl Read + 'static, target: &Path, since: i64) -> Result<Guide, String> {
+/// Programmes that ended before `since`, which is asked for each channel, are left out. The file is
+/// not touched if this fails.
+pub fn build(source: impl Read + 'static, target: &Path, since: impl Fn(&str) -> i64) -> Result<Guide, String> {
     let io = |e: std::io::Error| e.to_string();
     let mut source: Box<dyn BufRead> = Box::new(BufReader::with_capacity(1 << 16, source));
     // It may be compressed, and an earlier version of the app compressed that once more.
@@ -216,7 +286,7 @@ pub fn build(source: impl Read + 'static, target: &Path, since: i64) -> Result<G
         let mut out = File::create(&new).map_err(io)?;
         out.write_all(MARK).map_err(io)?;
         let mut writer = Writer { out, at: MARK.len() as u64, block: vec![], blocks: vec![], known: HashMap::new() };
-        let (titles, lists) = read_xml(source, since, &mut writer).map_err(io)?;
+        let (titles, lists) = read_xml(source, &since, &mut writer).map_err(io)?;
         if lists.is_empty() {
             return Err("there are no programmes in it".to_string());
         }
@@ -247,7 +317,7 @@ enum Field {
     Text,
 }
 
-fn read_xml(source: impl BufRead, since: i64, writer: &mut Writer) -> std::io::Result<(String, HashMap<String, Vec<Slot>>)> {
+fn read_xml(source: impl BufRead, since: &dyn Fn(&str) -> i64, writer: &mut Writer) -> std::io::Result<(String, HashMap<String, Vec<Slot>>)> {
     use quick_xml::events::Event;
     let mut xml = quick_xml::Reader::from_reader(source);
     let mut buf = Vec::new();
@@ -268,8 +338,9 @@ fn read_xml(source: impl BufRead, since: i64, writer: &mut Writer) -> std::io::R
             Event::Start(e) if e.name().0 == "programme" => {
                 let get = |key: &str| e.try_get_attribute(key).ok().flatten().and_then(|a| a.normalized_value(quick_xml::XmlVersion::Implicit1_0).ok().map(|v| v.trim().to_string()));
                 let times = get("start").and_then(|s| guide_time(&s)).zip(get("stop").and_then(|s| guide_time(&s)));
-                let times = times.filter(|(start, stop)| stop > start && *stop > since).and_then(|(a, b)| u32::try_from(a).ok().zip(u32::try_from(b).ok()));
-                current = get("channel").zip(times).map(|(id, (start, stop))| (id.to_lowercase(), start, stop));
+                let id = get("channel").map(|id| id.to_lowercase()).unwrap_or_default();
+                let times = times.filter(|(start, stop)| !id.is_empty() && stop > start && *stop > since(&id)).and_then(|(a, b)| u32::try_from(a).ok().zip(u32::try_from(b).ok()));
+                current = times.map(|(start, stop)| (id, start, stop));
                 fields.iter_mut().for_each(String::clear);
                 field = None;
             }

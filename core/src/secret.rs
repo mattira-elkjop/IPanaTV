@@ -3,10 +3,10 @@
 //! Android by its Keystore, through `protect_with`.
 use crate::store;
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use system::{aes, protect, random, unprotect};
 
-pub use system::sha256;
+pub use system::{sha256, stretch};
 #[cfg(not(windows))]
 pub use system::{Keeper, protect_with};
 
@@ -85,6 +85,70 @@ pub fn open(folder: &Path, data: &[u8]) -> Option<Vec<u8>> {
     aes(key(folder)?, &nonce, &mut tag, &data[HEAD..], false)
 }
 
+const SHARED: &[u8] = b"IPanaTV backup 1\n";
+/// How often a password is worked through before it is a key, which makes guessing slow.
+const ROUNDS: u32 = 600_000;
+
+/// Encrypts with a password instead of this device's key, for a file that other devices open too.
+pub fn seal_with(password: &str, data: &[u8]) -> Option<Vec<u8>> {
+    // The same salt for as long as the app runs, so that the slow part is done once.
+    static SALT: OnceLock<[u8; 16]> = OnceLock::new();
+    let salt = SALT.get_or_init(random::<16>);
+    let (nonce, mut tag) = (random::<12>(), [0; 16]);
+    let body = aes(&slow_key(password, salt, ROUNDS)?, &nonce, &mut tag, data, true)?;
+    Some([SHARED, salt, &ROUNDS.to_le_bytes(), &nonce, &tag, &body].concat())
+}
+
+/// Whether this is a file of `seal_with` at all.
+pub fn is_shared(data: &[u8]) -> bool {
+    data.len() >= SHARED.len() + 48 && data.starts_with(SHARED)
+}
+
+/// None if the password is another one, or the data is damaged.
+pub fn open_with(password: &str, data: &[u8]) -> Option<Vec<u8>> {
+    if !is_shared(data) {
+        return None;
+    }
+    let (salt, rest) = data[SHARED.len()..].split_at(16);
+    let (rounds, rest) = rest.split_at(4);
+    let (nonce, rest) = rest.split_at(12);
+    let (tag, body) = rest.split_at(16);
+    // A file made to keep the app busy for hours is refused.
+    let rounds = Some(u32::from_le_bytes(rounds.try_into().ok()?)).filter(|r| (1..=10_000_000).contains(r))?;
+    aes(&slow_key(password, salt.try_into().ok()?, rounds)?, nonce.try_into().ok()?, &mut tag.try_into().ok()?, body, false)
+}
+
+/// The key of a password. The last few are remembered while the app runs.
+fn slow_key(password: &str, salt: &[u8; 16], rounds: u32) -> Option<[u8; 32]> {
+    type Known = ((String, [u8; 16], u32), [u8; 32]);
+    static KNOWN: Mutex<Vec<Known>> = Mutex::new(Vec::new());
+    let id = (password.to_string(), *salt, rounds);
+    if let Some(k) = KNOWN.lock().ok()?.iter().find(|k| k.0 == id) {
+        return Some(k.1);
+    }
+    let key = stretch(password.as_bytes(), salt, rounds)?;
+    let mut known = KNOWN.lock().ok()?;
+    known.truncate(7);
+    known.insert(0, (id, key));
+    Some(key)
+}
+
+/// A code such as a PIN, as it is saved. It can be compared, but not read back.
+pub fn hide_code(code: &str) -> Option<String> {
+    let salt = random::<16>();
+    Some(format!("{}{}", hex(&salt), hex(&stretch(code.as_bytes(), &salt, 50_000)?)))
+}
+
+pub fn is_code(code: &str, hidden: &str) -> bool {
+    let salt: Option<Vec<u8>> = (0..16).map(|n| u8::from_str_radix(hidden.get(n * 2..n * 2 + 2)?, 16).ok()).collect();
+    let Some(salt) = salt.and_then(|s| <[u8; 16]>::try_from(s).ok()) else { return false };
+    stretch(code.as_bytes(), &salt, 50_000).is_some_and(|k| hidden[32..] == hex(&k))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 #[cfg(windows)]
 mod system {
     use super::Closed;
@@ -123,6 +187,15 @@ mod system {
             LocalFree(out.pbData as _);
             Some(bytes)
         }
+    }
+
+    /// PBKDF2 with HMAC-SHA-256.
+    pub fn stretch(password: &[u8], salt: &[u8], rounds: u32) -> Option<[u8; 32]> {
+        let mut out = [0u8; 32];
+        let status = unsafe {
+            BCryptDeriveKeyPBKDF2(BCRYPT_HMAC_SHA256_ALG_HANDLE, password.as_ptr(), password.len() as u32, salt.as_ptr(), salt.len() as u32, rounds as u64, out.as_mut_ptr(), 32, 0)
+        };
+        (status == 0).then_some(out)
     }
 
     pub fn aes(key: &[u8], nonce: &[u8; 12], tag: &mut [u8; 16], data: &[u8], encrypt: bool) -> Option<Vec<u8>> {
@@ -189,6 +262,29 @@ mod system {
         let mut out = [0; N];
         getrandom::fill(&mut out).expect("the system could not provide random numbers");
         out
+    }
+
+    /// PBKDF2 with HMAC-SHA-256.
+    pub fn stretch(password: &[u8], salt: &[u8], rounds: u32) -> Option<[u8; 32]> {
+        let mut block = [0u8; 64];
+        if password.len() > 64 {
+            block[..32].copy_from_slice(&Sha256::digest(password));
+        } else {
+            block[..password.len()].copy_from_slice(password);
+        }
+        // Both halves begin the same way every time, so that part is done once.
+        let [inner, outer] = [0x36, 0x5c].map(|pad| Sha256::new().chain_update(block.map(|b| b ^ pad)));
+        let sign = |parts: &[&[u8]]| -> [u8; 32] {
+            let first = parts.iter().fold(inner.clone(), |h, p| h.chain_update(p)).finalize();
+            outer.clone().chain_update(first).finalize().into()
+        };
+        let mut last = sign(&[salt, &1u32.to_be_bytes()]);
+        let mut out = last;
+        for _ in 1..rounds {
+            last = sign(&[&last]);
+            out.iter_mut().zip(last).for_each(|(o, l)| *o ^= l);
+        }
+        Some(out)
     }
 
     pub fn aes(key: &[u8], nonce: &[u8; 12], tag: &mut [u8; 16], data: &[u8], encrypt: bool) -> Option<Vec<u8>> {

@@ -2,7 +2,7 @@
 use crate::themes::THEMES;
 use crate::{accounts::Account, data::Section, order::Sort, secret};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -181,13 +181,37 @@ pub struct Settings {
     /// Look for a new version of the app, and install it without asking when the app closes.
     pub update_check: bool,
     pub update_auto: bool,
+    /// Channel names without beginnings such as "SE:" and endings such as "| FHD".
+    pub tidy_names: bool,
+    /// Categories that the provider adds later start out hidden.
+    pub hide_new: bool,
+    /// Minutes that the TV guide is moved by, where a channel or category has no own.
+    pub guide_shift: i32,
+    /// A PIN as `secret::hide_code` keeps it, or nothing.
+    pub pin: String,
+    /// The app asks for the PIN when it opens. Otherwise only locked categories do.
+    pub lock_app: bool,
+    /// As in `Picks`.
+    pub shared: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { accounts: vec![], active: String::new(), volume: 100, background: THEMES[0].1, accent: THEMES[0].2, size: 80, compact: false, film_list: false, guide_view: false, subtitle: None, images: true, section: Section::Live, side: 0.42, live_buffer: 2.0, film_buffer: 10.0, refresh_hours: 12, next_episode: false, skip_intro: true, audio: None, sort: Sort::Playlist, descending: false, find_covers: false, descriptions: true, tmdb_key: String::new(), update_check: true, update_auto: false }
+        Self { accounts: vec![], active: String::new(), volume: 100, background: THEMES[0].1, accent: THEMES[0].2, size: 80, compact: false, film_list: false, guide_view: false, subtitle: None, images: true, section: Section::Live, side: 0.42, live_buffer: 2.0, film_buffer: 10.0, refresh_hours: 12, next_episode: false, skip_intro: true, audio: None, sort: Sort::Playlist, descending: false, find_covers: false, descriptions: true, tmdb_key: String::new(), update_check: true, update_auto: false, tidy_names: false, hide_new: false, guide_shift: 0, pin: String::new(), lock_app: false, shared: false }
     }
 }
+
+/// "+1:30", for minutes.
+pub fn shift_name(minutes: i32) -> String {
+    match minutes {
+        0 => "As in the guide".into(),
+        m => format!("{}{}:{:02} h", if m < 0 { "−" } else { "+" }, m.abs() / 60, m.abs() % 60),
+    }
+}
+
+/// How far a TV guide can be moved, in minutes.
+pub const SHIFT_STEP: i32 = 30;
+pub const SHIFT_MOST: i32 = 14 * 60;
 
 /// Only when the user asks.
 pub const BY_HAND: u32 = u32::MAX;
@@ -236,7 +260,7 @@ impl Settings {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Default)]
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
 #[serde(default)]
 pub struct Watched {
     pub key: String,
@@ -272,6 +296,37 @@ impl Watched {
     pub fn resume(&self) -> Option<i64> {
         (!self.live && !self.finished() && self.position >= 30_000).then(|| self.position - 5_000)
     }
+}
+
+/// When what was deleted from the history, by key. Other devices are told, and then it is forgotten.
+/// What is missing without being here was lost and not deleted, and comes back.
+#[derive(Serialize, Deserialize, Default)]
+#[serde(transparent)]
+pub struct Gone(pub BTreeMap<String, i64>);
+
+impl Gone {
+    pub fn load() -> Self {
+        load("gone")
+    }
+    pub fn save(&self) {
+        if save("gone", self) {
+            drop_copies("gone");
+        }
+    }
+}
+
+/// What `sync` keeps.
+pub fn load_sync<T: DeserializeOwned + Default>() -> T {
+    load("sync")
+}
+#[must_use]
+pub fn save_sync<T: Serialize>(value: &T) -> bool {
+    // It is only a copy of what the other files hold, so older ones are of no use.
+    let saved = save("sync", value);
+    if saved {
+        drop_copies("sync");
+    }
+    saved
 }
 
 /// Below this a title counts as opened by mistake: it does not replace an earlier position.
@@ -340,7 +395,7 @@ impl History {
     }
 }
 
-#[derive(Serialize, Deserialize, Default, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Favourite {
     pub key: String,
@@ -360,11 +415,46 @@ pub struct Picks {
     pub sorted: crate::order::Order,
     pub hidden: BTreeSet<String>,
     /// By the key of a series that has been started: what is known of its episodes.
-    pub series: std::collections::BTreeMap<String, Known>,
+    pub series: BTreeMap<String, Known>,
     /// The `shows::RULES` that `series` was made with.
     pub rules: u32,
     /// Series that the user has named or joined.
     pub own: Vec<crate::names::Own>,
+    /// The user's own categories.
+    pub folders: Vec<Folder>,
+    /// By key of a channel how loud it is, in percent.
+    pub volumes: BTreeMap<String, i32>,
+    /// By key of a channel its name in the TV guide, if the playlist's is not right.
+    pub guides: BTreeMap<String, String>,
+    /// Minutes that the TV guide is moved by: by key of a channel, and by name of a category.
+    pub shifts: BTreeMap<String, i32>,
+    pub group_shifts: BTreeMap<String, i32>,
+    /// Categories that need the PIN.
+    pub locked: BTreeSet<String>,
+    /// Every category that was ever in the playlist, to tell when the provider adds one.
+    pub known_groups: BTreeSet<String>,
+    /// `sync` knows what is here. Without it, what is missing was lost with the file, and comes back.
+    pub shared: bool,
+    pub reminders: Vec<Reminder>,
+}
+
+/// A category that the user has made.
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct Folder {
+    pub name: String,
+    pub titles: Vec<Favourite>,
+}
+
+/// A programme that the user wants to be told about.
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct Reminder {
+    /// Key of the channel, and its name.
+    pub key: String,
+    pub channel: String,
+    pub title: String,
+    pub start: i64,
 }
 
 /// The episodes of a series, to tell when it goes on.

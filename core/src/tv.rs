@@ -4,11 +4,13 @@ use crate::accounts::Account;
 use crate::data::{self, Playlist, Section};
 use crate::guide::{self, Guide};
 use crate::info::{self, Info, Infos};
-use crate::library::{self, Library, Line, Row, View, count};
+use crate::drive::{self, Step};
+use crate::library::{self, Library, Line, Replay, Row, View, count};
 use crate::names::{Names, Wanted};
 use crate::order::{self, Only, Order, Sort};
-use crate::skip::{Chapter, Skip};
-use crate::store::{self, LIVE_BUFFERS, REFRESH_HOURS, Watched, refresh_name};
+use crate::skip::{Chapter, Part, Skip};
+use crate::store::{self, LIVE_BUFFERS, REFRESH_HOURS, Reminder, SHIFT_MOST, SHIFT_STEP, Watched, refresh_name, shift_name};
+use crate::sync::{self, Change, Sync};
 use crate::themes::{Colours, THEMES};
 use crate::{now, shows, subscription, when};
 use std::collections::{HashMap, HashSet};
@@ -60,6 +62,40 @@ pub struct Play {
     pub earlier: bool,
     /// It is an episode, so its intro may be known by its sound.
     pub listen: bool,
+    /// How loud this channel is, in percent.
+    pub volume: i32,
+    /// For a programme of the past: how far into it the address begins, in milliseconds. To jump,
+    /// another address is needed: `Tv::replay_at`.
+    pub from: Option<i64>,
+}
+
+/// Something that the user has to type.
+#[derive(Clone, PartialEq, Debug)]
+enum Asked {
+    /// The PIN, before this is done.
+    Unlock(Box<Deed>),
+    NewPin(Box<Deed>),
+    /// A new category, for the title with this key and name if there is one.
+    Folder(Option<(String, String)>),
+    Rename(String),
+    /// A channel's name in the TV guide.
+    Channel(usize),
+    Programme,
+    Sync,
+    /// A new password, because the old one is forgotten.
+    Anew,
+    Backup,
+    Restore,
+}
+
+/// How to ask for it.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Question {
+    pub title: &'static str,
+    pub text: &'static str,
+    /// Only digits are allowed.
+    pub digits: bool,
+    pub secret: bool,
 }
 
 /// What a title is about, or what a channel shows.
@@ -98,14 +134,23 @@ enum What {
     Refresh,
     Descriptions,
     Updates,
+    Tidy,
+    HideNew,
+    Shift,
+    Private,
+    Pin,
+    LockApp,
+    Sync,
 }
 
 /// The settings in their order.
-const SETTINGS: [What; 15] = [
-    What::Heading("How it looks"), What::Colours, What::Size, What::Covers, What::Images, What::Details,
+const SETTINGS: [What; 24] = [
+    What::Heading("How it looks"), What::Colours, What::Size, What::Covers, What::Images, What::Details, What::Tidy,
     What::Heading("Playing"), What::Next, What::Intro, What::Buffer,
     What::Heading("The app"), What::Updates,
-    What::Heading("Playlist"), What::Refresh, What::Descriptions,
+    What::Heading("Playlist"), What::Refresh, What::Descriptions, What::HideNew, What::Shift,
+    What::Heading("Privacy"), What::Private, What::Pin, What::LockApp,
+    What::Heading("Your other devices"), What::Sync,
 ];
 
 /// An entry of the menu that opens when OK is held.
@@ -140,7 +185,35 @@ pub enum Deed {
     /// Removes the playlist in use.
     Remove,
     Nothing,
+    /// A channel's own volume, by its key.
+    Volume(String, i32),
+    /// A channel's name in the TV guide, or the playlist's.
+    GuideName(String, Option<String>),
+    /// Moves the guide's times for a channel by its key, or for a category by its name.
+    Shift(Option<String>, String, Option<i32>),
+    /// Copies a title into an own category or takes it out: the category, the key and the name.
+    Folder(String, String, String),
+    RemoveFolder(String),
+    Lock(String),
+    /// Ends that locked categories are open.
+    LockNow,
+    RemovePin,
+    /// A programme of the past: the channel, its title, start and stop.
+    Replay(usize, String, i64, i64),
+    Remind(usize, String, i64),
+    /// Plays a channel by its number in the playlist.
+    Channel(usize),
+    SyncNow,
+    SyncLogins(bool),
+    SignIn,
+    SyncOff,
+    /// Asks for something to be typed.
+    Ask(Box<Typed>),
 }
+
+/// What is done with what the user types. Only `Tv` knows what is in it.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Typed(Asked);
 
 /// What the screen has to do after a deed.
 #[derive(Clone, PartialEq, Debug)]
@@ -157,6 +230,15 @@ pub enum Then {
     Begin,
     /// The arrows move this entry beside the list, until OK is pressed.
     Carry(usize),
+    /// Ask `Tv::question`, and give what was typed to `Tv::answer`.
+    Ask,
+    /// Plays what `Tv::ready` holds.
+    Ready,
+    /// Show the code of `Tv::signing` until it is done.
+    SignIn,
+    /// Write a backup, or read one: the password is known.
+    Backup,
+    Restore,
 }
 
 const NOT_SAVED: &str = "Your watch history or favourites could not be saved. Is the storage full? The earlier copy is kept.";
@@ -190,12 +272,58 @@ pub struct Tv {
     playing: Option<String>,
     /// The channel that is playing, or played last, and the one before it.
     channels: [String; 2],
+    asked: Option<Asked>,
+    ready: Option<Play>,
+    /// The episode that plays has one after it.
+    goes_on: bool,
+    pub sync: Sync,
+    /// Typed for the sync or a backup, until that is done.
+    password: String,
 }
+
+/// Menus of a channel or title that make sense while it plays, too.
+const PAST: &str = "What was on before";
+const VOLUME: &str = "Volume of this channel";
+const GUIDE: &str = "TV guide of this channel";
+const TIMES: &str = "Move its times in the TV guide";
+const FOLDERS: &str = "Put into my categories";
+const KEPT: [&str; 5] = [PAST, VOLUME, GUIDE, TIMES, FOLDERS];
+
+/// All that the guide can be moved by, in minutes.
+fn shifts() -> Vec<i32> {
+    // The likely ones first: from nothing to both sides.
+    (0..=SHIFT_MOST / SHIFT_STEP).flat_map(|n| if n == 0 { vec![0] } else { vec![n * SHIFT_STEP, -n * SHIFT_STEP] }).collect()
+}
+
+fn ask(name: &str, what: Asked) -> Offer {
+    Offer { name: name.into(), what: Deed::Ask(Box::new(Typed(what))) }
+}
+
+fn question(asked: &Asked) -> Question {
+    let (title, text, digits, secret) = match asked {
+        Asked::Unlock(_) => ("Enter your PIN", "", true, true),
+        Asked::NewPin(_) => ("Choose a PIN", "4 to 8 digits. It keeps others on this device out of what you lock. If you forget it, only deleting the app's data helps, so write it down.", true, false),
+        Asked::Folder(_) => ("Name of the category", "", false, false),
+        Asked::Rename(_) => ("New name of the category", "", false, false),
+        Asked::Channel(_) => ("Find the channel in the TV guide", "", false, false),
+        Asked::Programme => ("Search the TV guide", "Looks in all channels that you can see.", false, false),
+        Asked::Sync => ("A password for syncing", "At least 8 characters, and the same on all your devices. Everything is encrypted with it before it leaves this device, so Google can't read it. Nobody can bring it back if you forget it. The playlists' logins go along, encrypted too. You can turn that off afterwards.", false, false),
+        Asked::Anew => ("A new password for syncing", "What is in the Drive is replaced with what this device knows. Enter the new password on your other devices too: they then add what only they know.", false, false),
+        Asked::Backup => ("A password for the backup", "At least 8 characters. The file has your playlists with their logins, favourites, categories and watch history, encrypted with this password. Nobody can bring it back if you forget it.", false, false),
+        Asked::Restore => ("The password of the backup", "", false, true),
+    };
+    Question { title, text, digits, secret }
+}
+
+const LOUD: [i32; 11] = [40, 50, 60, 70, 80, 90, 100, 110, 125, 150, 175];
+/// So many entries a menu may have before a search is better.
+const MANY: usize = 60;
 
 impl Tv {
     /// With everything that is saved, apart from the playlist. Returns the playlist's account.
     pub fn open(&mut self) -> Option<Account> {
-        *self = Tv { lib: Library::open(), ..Default::default() };
+        *self = Tv { lib: Library::open(), sync: Sync::load(), ..Default::default() };
+        self.lib.sharing = self.sync.on();
         let s = &mut self.lib.settings;
         // The search looks in everything, but nobody wants to begin with that.
         if s.section == Section::All {
@@ -366,7 +494,7 @@ impl Tv {
     pub fn go(&mut self, place: Place) {
         let channels = |p| matches!(p, Place::Live | Place::Guide);
         // The TV guide shows the category that was open in the list, and the other way round.
-        let keep = channels(self.place()) && channels(place) && matches!(self.lib.view, View::All | View::Group(_));
+        let keep = channels(self.place()) && channels(place) && matches!(self.lib.view, View::All | View::Group(_) | View::Own(_));
         self.back = None;
         self.lib.search.clear();
         (self.searching, self.timeline) = (place == Place::Search, place == Place::Guide);
@@ -399,7 +527,7 @@ impl Tv {
     /// Which channels the TV guide shows, in words.
     pub fn guide_name(&self) -> String {
         match &self.lib.view {
-            View::Group(name) => name.clone(),
+            View::Group(name) | View::Own(name) => name.clone(),
             View::Favourites => "Favourite channels".into(),
             _ => "All channels".into(),
         }
@@ -408,7 +536,7 @@ impl Tv {
     /// Whether the list shows covers.
     pub fn covers(&self) -> bool {
         let films = match self.lib.view {
-            View::All | View::Group(_) => matches!(self.lib.section(), Section::Movies | Section::Series),
+            View::All | View::Group(_) | View::Own(_) => matches!(self.lib.section(), Section::Movies | Section::Series),
             View::Favourites => matches!(self.lib.part, Section::Movies | Section::Series),
             _ => false,
         };
@@ -419,6 +547,23 @@ impl Tv {
     fn groups(&self) -> Vec<usize> {
         let section = self.lib.section();
         self.lib.groups.iter().copied().filter(|g| !self.lib.hidden[*g] && self.lib.playlist.groups[*g].count(section) > 0).collect()
+    }
+
+    /// The user's own categories that have something in this section, or nothing at all yet.
+    fn folders(&self) -> Vec<&str> {
+        let section = self.lib.section();
+        let fits = |key: &str| match key.split('/').nth(1).unwrap_or("") {
+            "live" => section.has(Section::Live),
+            "movie" => section.has(Section::Movies),
+            "series" | "show" => section.has(Section::Series),
+            _ => true,
+        };
+        self.lib.folders().iter().filter(|f| f.titles.is_empty() || f.titles.iter().any(|t| fits(&t.key))).map(|f| f.name.as_str()).collect()
+    }
+
+    /// The category at this place beside the list, by its place in `groups`.
+    fn group_at(&self, side: usize) -> Option<usize> {
+        side.checked_sub(1 + self.folders().len())
     }
 
     /// The parts of a playlist that can be searched.
@@ -439,12 +584,13 @@ impl Tv {
                 let news = lib.news().into_iter().map(|(n, p)| Side { name: lib.playlist.shows[n].name.clone(), note: format!("{} new", p.new), news: true });
                 [entry("Continue watching", 0), entry("Watch history", 0)].into_iter().chain(news).collect()
             }
-            View::All | View::Group(_) if self.searching => Self::SEARCHED.map(|p| entry(p.1, 0)).into(),
-            View::All | View::Group(_) => {
+            View::All | View::Group(_) | View::Own(_) if self.searching => Self::SEARCHED.map(|p| entry(p.1, 0)).into(),
+            View::All | View::Group(_) | View::Own(_) => {
                 let section = lib.section();
                 let all = ["All channels", "All movies", "All series", "Everything"][section as usize];
-                let groups = self.groups().into_iter().map(|g| &lib.playlist.groups[g]).map(|g| entry(&g.name, g.count(section)));
-                std::iter::once(entry(all, lib.titles(section))).chain(groups).collect()
+                let groups = self.groups().into_iter().map(|g| if lib.shut[g] { Side { note: "PIN".into(), ..entry(&lib.playlist.groups[g].name, 0) } } else { entry(&lib.playlist.groups[g].name, lib.playlist.groups[g].count(section)) });
+                let own = self.folders().into_iter().map(|name| Side { name: name.into(), note: "Yours".into(), news: false });
+                std::iter::once(entry(all, lib.titles(section))).chain(own).chain(groups).collect()
             }
         }
     }
@@ -460,7 +606,8 @@ impl Tv {
             View::Favourites => Self::PARTS.iter().position(|p| p.0 == self.lib.part).unwrap_or(0),
             View::History => 1,
             _ if self.searching => Self::SEARCHED.iter().position(|p| p.0 == self.lib.settings.section).unwrap_or(0),
-            View::Group(name) => self.groups().iter().position(|g| self.lib.playlist.groups[*g].name == *name).map_or(0, |n| n + 1),
+            View::Group(name) => self.groups().iter().position(|g| self.lib.playlist.groups[*g].name == *name).map_or(0, |n| n + 1 + self.folders().len()),
+            View::Own(name) => self.folders().iter().position(|f| f == name).map_or(0, |n| n + 1),
             _ => 0,
         }
     }
@@ -482,10 +629,11 @@ impl Tv {
                     }
                 }
             },
-            View::All | View::Group(_) if self.searching => self.lib.settings.section = Self::SEARCHED.get(n).map_or(Section::All, |p| p.0),
-            View::All | View::Group(_) => {
-                let group = n.checked_sub(1).and_then(|n| self.groups().get(n).copied());
-                self.lib.view = group.map_or(View::All, |g| View::Group(self.lib.playlist.groups[g].name.clone()));
+            View::All | View::Group(_) | View::Own(_) if self.searching => self.lib.settings.section = Self::SEARCHED.get(n).map_or(Section::All, |p| p.0),
+            View::All | View::Group(_) | View::Own(_) => {
+                let own = n.checked_sub(1).and_then(|n| self.folders().get(n).map(|f| View::Own(f.to_string())));
+                let group = self.group_at(n).and_then(|n| self.groups().get(n).copied());
+                self.lib.view = own.or(group.map(|g| View::Group(self.lib.playlist.groups[g].name.clone()))).unwrap_or(View::All);
             }
         }
         self.update();
@@ -528,7 +676,7 @@ impl Tv {
         let Row::Item(n) = what else { return Some(line) };
         if self.lib.playlist.item(n).is_live() {
             let time = now();
-            if let Some(p) = self.guide.on_now(self.lib.playlist.item(n).guide_id, time) {
+            if let Some(p) = self.lib.tune(&self.guide, n).on_now(time) {
                 (line.text, line.end, line.part) = (Some(p.title.into()), format!("until {}", when(p.stop, "%H:%M")), Some(p.part(time)));
             }
         } else if matches!(self.lib.view, View::Show(_)) {
@@ -583,8 +731,8 @@ impl Tv {
     /// What a channel shows at this time, or now. `start` is that of a programme in the guide.
     fn about_channel(&mut self, n: usize, start: Option<i64>, whole: bool) -> About {
         let (time, i) = (now(), self.lib.playlist.item(n));
-        let (id, name) = (i.guide_id, i.title.to_string());
-        let shown = start.and_then(|s| self.guide.starting(id, s)).or_else(|| self.guide.on_now(id, time));
+        let (name, tuned) = (self.lib.name_of(n), self.lib.tune(&self.guide, n));
+        let shown = start.and_then(|s| tuned.starting(s)).or_else(|| tuned.on_now(time));
         let Some(p) = shown else {
             let text = if self.guide.is_empty() { "" } else { "The TV guide lists nothing for this channel." };
             return About { title: name, facts: self.lib.playlist.groups[i.group].name.clone(), text: text.into(), ..Default::default() };
@@ -594,9 +742,17 @@ impl Tv {
         let state = if on { library::left((p.stop - time) * 1000) } else { library::length((p.stop - p.start) as u32) };
         let mut facts = vec![name, format!("{day}{} – {}", when(p.start, "%H:%M"), when(p.stop, "%H:%M")), state];
         let (title, stop, text, part) = (p.title.to_string(), p.stop, p.text, on.then(|| p.part(time)));
-        let next: Vec<String> = self.guide.upcoming(id, stop).filter(|p| p.start >= stop).take(if whole { 12 } else { 1 }).map(|p| format!("{}  {}", when(p.start, "%H:%M"), p.title)).collect();
+        let next: Vec<String> = tuned.upcoming(stop).filter(|p| p.start >= stop).take(if whole { 12 } else { 1 }).map(|p| format!("{}  {}", when(p.start, "%H:%M"), p.title)).collect();
         if !whole && start.is_none() {
             facts.extend(next.first().map(|n| format!("then {n}")));
+        }
+        if let Some(start) = start {
+            let key = self.lib.key_of(Row::Item(n));
+            if stop <= time && self.lib.can_replay(n, start, time) {
+                facts.push("Can still be watched".into());
+            } else if self.lib.reminds(&key, start) {
+                facts.push("You will be reminded".into());
+            }
         }
         let read = self.text_of(text);
         let waiting = read.is_none();
@@ -615,6 +771,7 @@ impl Tv {
         match row {
             Row::Item(n) if self.lib.playlist.item(n).is_live() => self.about_channel(n, None, whole),
             Row::Item(_) | Row::Show(_) => self.about_title(row, whole),
+            Row::Past(n) if crate::past::read_key(&self.lib.history.entries[n].key).is_some() => About { title: self.lib.title_of(row).into(), facts: "A programme that has been on".into(), ..Default::default() },
             Row::Past(_) => About { title: self.lib.title_of(row).into(), facts: "No longer in your playlist".into(), ..Default::default() },
             _ => About::default(),
         }
@@ -668,14 +825,10 @@ impl Tv {
 
     // --- the TV guide ---
 
-    fn guide_id(&self, row: usize) -> Option<&str> {
-        self.lib.item_at(row).map(|n| self.lib.playlist.item(n).guide_id)
-    }
-
     /// The programmes of a channel in the TV guide between two times: title, start and stop.
     pub fn programmes(&self, row: usize, from: i64, to: i64) -> Vec<(String, i64, i64)> {
-        let Some(id) = self.guide_id(row) else { return vec![] };
-        self.guide.upcoming(id, from).take_while(|p| p.start < to).map(|p| (p.title.to_string(), p.start, p.stop)).collect()
+        let Some(n) = self.lib.item_at(row) else { return vec![] };
+        self.lib.tune(&self.guide, n).upcoming(from).take_while(|p| p.start < to).map(|p| (p.title.to_string(), p.start, p.stop)).collect()
     }
 
     /// What the programme is about that starts at this time.
@@ -686,7 +839,7 @@ impl Tv {
     /// What a channel shows now, by its key: while it plays.
     pub fn on_now(&mut self, key: &str) -> About {
         let Some(n) = self.lib.find(key) else { return About::default() };
-        if self.guide.on_now(self.lib.playlist.item(n).guide_id, now()).is_none() {
+        if self.lib.tune(&self.guide, n).on_now(now()).is_none() {
             return About::default();
         }
         self.about_channel(n, None, false)
@@ -725,6 +878,12 @@ impl Tv {
 
     pub fn play(&mut self, row: usize, begin: bool) -> Option<Play> {
         let Some(n) = self.lib.item_at(row) else {
+            // A programme of the past is in the history without being a title of the playlist.
+            if let Some(e) = self.lib.entry_at(row).cloned()
+                && let Some(r) = self.lib.replay_key(&e.key, &e.title, if begin { 0 } else { e.resume().unwrap_or(0) })
+            {
+                return Some(self.play_replay(r, row, if begin { 0 } else { e.resume().unwrap_or(0) }));
+            }
             self.note = "That title is no longer in your playlist.".into();
             return None;
         };
@@ -740,7 +899,7 @@ impl Tv {
         let start = past.and_then(Watched::resume).filter(|_| !begin).unwrap_or(0);
         let next = self.lib.beside(n, true).map_or(String::new(), |n| self.lib.playlist.item(n).title.into());
         let show = self.lib.playlist.show_of(n).filter(|_| self.lib.settings.skip_intro);
-        let p = Play { row, title: i.title.into(), live, start, length: past.map_or(0, |e| e.length), url: i.url.into(), next, earlier: self.lib.beside(n, false).is_some(), listen: show.is_some(), key };
+        let p = Play { row, title: self.lib.name_of(n), live, start, length: past.map_or(0, |e| e.length), url: i.url.into(), volume: if live { self.lib.volume_of(&key) } else { 100 }, from: None, next, earlier: self.lib.beside(n, false).is_some(), listen: show.is_some(), key };
         if live && self.channels[0] != p.key {
             self.channels = [p.key.clone(), std::mem::take(&mut self.channels[0])];
         }
@@ -748,8 +907,42 @@ impl Tv {
             let series = self.lib.key_of(Row::Show(show));
             self.skip.listen(&self.lib.account, &p.key, series, || ());
         }
-        self.playing = Some(p.key.clone());
+        (self.playing, self.goes_on) = (Some(p.key.clone()), !p.next.is_empty());
         p
+    }
+
+    fn play_replay(&mut self, r: Replay, row: usize, start: i64) -> Play {
+        self.stopped();
+        (self.playing, self.goes_on) = (Some(r.key.clone()), false);
+        let volume = self.lib.volume_of(&self.lib.key_of(Row::Item(r.item)));
+        Play { row, key: r.key, title: r.title, live: false, start, length: r.length, url: r.url, next: String::new(), earlier: false, listen: false, volume, from: Some(r.from) }
+    }
+
+    /// The address for a programme of the past from another place in it, and where that begins.
+    pub fn replay_at(&self, key: &str, at: i64, to: i64) -> Option<(String, i64)> {
+        self.lib.replay_jump(key, at, to).map(|r| (r.url, r.from))
+    }
+
+    /// What a deed has made ready to be played.
+    pub fn ready(&mut self) -> Option<Play> {
+        self.ready.take()
+    }
+
+    /// The channel with this key, such as the one of a reminder.
+    pub fn play_channel(&mut self, key: &str) -> Option<Play> {
+        self.play_key(self.lib.find(key))
+    }
+
+    /// The place in the list of the channel with this number, and its name.
+    pub fn number(&self, number: usize) -> Option<(usize, String)> {
+        let row = number.checked_sub(1)?;
+        let n = self.lib.item_at(row).filter(|n| self.lib.playlist.item(*n).is_live())?;
+        Some((row, self.lib.name_of(n)))
+    }
+
+    /// A programme to be reminded of now, if there is one.
+    pub fn reminder(&mut self) -> Option<Reminder> {
+        self.lib.take_reminder(now())
     }
 
     fn play_key(&mut self, n: Option<usize>) -> Option<Play> {
@@ -777,13 +970,18 @@ impl Tv {
     }
 
     /// Follows an episode or film while it plays, as `Skip::look`. Returns where a skip leads now,
-    /// and whether the button is new enough to be over the picture by itself.
-    pub fn heard(&mut self, position: i64, busy: bool, levels: Vec<(i64, f32)>, chapters: &[Chapter]) -> Option<(i64, bool)> {
+    /// whether the button is new enough to be over the picture by itself, and what it says. After
+    /// the credits comes the next episode, if there is one: that is no place, but -1.
+    pub fn heard(&mut self, position: i64, busy: bool, levels: Vec<(i64, f32)>, chapters: &[Chapter]) -> Option<(i64, bool, &'static str)> {
         if !self.lib.settings.skip_intro {
             return None;
         }
         self.skip.look(position, busy, levels, chapters);
-        self.skip.to().map(|to| (to, self.skip.is_new()))
+        let (to, part) = (self.skip.to()?, self.skip.part()?);
+        if part == Part::Credits && self.goes_on {
+            return Some((-1, self.skip.is_new(), "Next episode"));
+        }
+        Some((to, self.skip.is_new(), part.name()))
     }
 
     /// Remembers the language of the sound or the subtitles that was chosen. Empty means none.
@@ -811,7 +1009,236 @@ impl Tv {
     pub fn played(&mut self, key: &str, row: usize) -> usize {
         self.stopped();
         self.update();
+        self.sync.soon();
         self.row_of(key).unwrap_or(row.min(self.lib.rows.len().saturating_sub(1)))
+    }
+
+    // --- other devices ---
+
+    /// Shares what is new, if it is time for that. Never waits. `wake` is called when `synced` has
+    /// something to do.
+    pub fn share(&mut self, wake: impl Fn() + Send + 'static) {
+        if self.sync.due() {
+            self.sync.start(&mut self.lib, wake);
+        }
+    }
+
+    /// Takes in what other devices have done. `key` is the title that is chosen now.
+    pub fn synced(&mut self, key: &str) -> Option<(Change, usize)> {
+        let change = self.sync.take(&mut self.lib);
+        change.any().then(|| (change, self.changed(key)))
+    }
+
+    /// The saved things were changed from outside. Returns the row of the chosen title.
+    fn changed(&mut self, key: &str) -> usize {
+        // They name what may be gone.
+        self.offers.clear();
+        if let Some(a) = self.lib.settings.accounts.iter().find(|a| a.id == self.lib.account.id) {
+            self.lib.account = a.clone();
+        }
+        if self.lib.playlist.len() > 0 {
+            self.lib.take(None);
+        }
+        if matches!(&self.lib.view, View::Own(name) if !self.lib.folders().iter().any(|f| f.name == *name)) {
+            self.lib.view = View::All;
+        }
+        self.update();
+        self.row_of(key).unwrap_or(0)
+    }
+
+    /// How the sign-in goes on. When it is done, the sync is turned on.
+    pub fn signing(&mut self) -> Option<Step> {
+        let step = self.sync.signing()?;
+        if let Step::Done(_) = step {
+            let password = if self.password.is_empty() { None } else { Some(std::mem::take(&mut self.password)) };
+            if let Some(password) = password
+                && let Err(e) = self.sync.turn_on(&mut self.lib, sync::Place::Drive, &password, true)
+            {
+                return Some(Step::Failed(e));
+            }
+        }
+        Some(step)
+    }
+
+    pub fn stop_signing(&mut self) {
+        self.sync.stop_signing();
+        self.password.clear();
+    }
+
+    /// Everything as a file, after the password was asked for.
+    pub fn backup(&mut self) -> Result<Vec<u8>, String> {
+        sync::backup(&self.lib, &std::mem::take(&mut self.password), true)
+    }
+
+    /// Brings a backup in. Returns whether a playlist came with it.
+    pub fn restore(&mut self, bytes: &[u8], key: &str) -> Result<bool, String> {
+        let (change, missing) = sync::restore(&mut self.lib, &std::mem::take(&mut self.password), bytes)?;
+        self.changed(key);
+        self.note = match missing.first() {
+            Some(name) => format!("The backup has more for the playlist {name}. Add it, and restore again"),
+            None if change.any() => "The backup is restored".into(),
+            None => "Everything in the backup is here already".into(),
+        };
+        self.sync.soon();
+        Ok(change.accounts)
+    }
+
+    // --- questions ---
+
+    pub fn ask_backup(&mut self) {
+        self.asked = Some(Asked::Backup);
+    }
+    pub fn ask_restore(&mut self) {
+        self.asked = Some(Asked::Restore);
+    }
+    pub fn ask_sync(&mut self) {
+        self.asked = Some(Asked::Sync);
+    }
+    /// Asks for the PIN, before this place can be used.
+    pub fn ask_pin(&mut self) {
+        self.asked = Some(Asked::Unlock(Box::new(Deed::Nothing)));
+    }
+
+    /// Whether the open category waits for the PIN.
+    pub fn is_shut(&self) -> bool {
+        matches!(&self.lib.view, View::Group(name) if self.lib.is_shut(name))
+    }
+
+    pub fn question(&self) -> Question {
+        self.asked.as_ref().map_or(Question::default(), question)
+    }
+
+    /// Takes what was typed. An error says what is wrong with it, and the question stays.
+    pub fn answer(&mut self, text: &str, row: usize) -> Result<Then, String> {
+        let Some(asked) = self.asked.clone() else { return Ok(Then::Lists(row)) };
+        let then = match asked {
+            Asked::Unlock(deed) => {
+                if !self.lib.unlock(text) {
+                    return Err("That is not the PIN".into());
+                }
+                self.after_pin(*deed, row)
+            }
+            Asked::NewPin(deed) => {
+                if !self.lib.set_pin(text) {
+                    return Err("The PIN needs 4 to 8 digits".into());
+                }
+                self.after_pin(*deed, row)
+            }
+            Asked::Folder(title) => {
+                if !self.lib.add_folder(text) {
+                    return Err("There is a category of that name already, or no name".into());
+                }
+                let name = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                if let Some((key, title)) = title {
+                    self.lib.toggle_in_folder(&name, &key, &title);
+                }
+                self.note = format!("{name} is among the categories now");
+                self.update();
+                Then::Lists(row)
+            }
+            Asked::Rename(name) => {
+                if !self.lib.rename_folder(&name, text) {
+                    return Err("There is a category of that name already, or no name".into());
+                }
+                self.update();
+                Then::Lists(row)
+            }
+            Asked::Channel(item) => {
+                self.offers = self.guide_offers(item, text);
+                if self.offers.is_empty() {
+                    return Err("The TV guide has no channel of that name".into());
+                }
+                Then::Menu
+            }
+            Asked::Programme => {
+                self.offers = self.found(text);
+                if self.offers.is_empty() {
+                    return Err("The TV guide has no programme of that name".into());
+                }
+                Then::Menu
+            }
+            Asked::Anew => {
+                self.sync.begin_anew(text)?;
+                Then::Settings
+            }
+            Asked::Sync if self.sync.signed_in() => {
+                let logins = self.sync.logins() || !self.sync.on();
+                self.sync.turn_on(&mut self.lib, sync::Place::Drive, text, logins)?;
+                Then::Settings
+            }
+            Asked::Sync | Asked::Backup | Asked::Restore => {
+                if text.chars().count() < sync::SHORTEST && asked != Asked::Restore {
+                    return Err(format!("The password needs at least {} characters", sync::SHORTEST));
+                }
+                self.password = text.into();
+                match asked {
+                    Asked::Sync => {
+                        self.sync.sign_in(|| ());
+                        Then::SignIn
+                    }
+                    Asked::Backup => Then::Backup,
+                    _ => Then::Restore,
+                }
+            }
+        };
+        self.asked = None;
+        Ok(then)
+    }
+
+    fn after_pin(&mut self, deed: Deed, row: usize) -> Then {
+        let settings = matches!(deed, Deed::Set(..) | Deed::RemovePin);
+        self.update();
+        if deed == Deed::Nothing {
+            return Then::Lists(row);
+        }
+        let then = self.does(deed, row);
+        if settings && matches!(then, Then::Lists(_)) { Then::Settings } else { then }
+    }
+
+    /// Programmes with these words, each with what can be done about it.
+    fn found(&self, text: &str) -> Vec<Offer> {
+        let time = now();
+        self.lib.search_guide(&self.guide, text, time, MANY).into_iter().map(|f| {
+            let day = if when(f.start, "%F") == when(time, "%F") { when(f.start, "%H:%M") } else { when(f.start, "%a %d %b %H:%M") };
+            let name = format!("{day}  {}  ·  {}", f.title, self.lib.name_of(f.item));
+            Offer { name, what: Deed::More(self.programme_offers(f.item, &f.title, f.start, f.stop)) }
+        }).collect()
+    }
+
+    fn programme_offers(&self, item: usize, title: &str, start: i64, stop: i64) -> Vec<Offer> {
+        let (time, mut all) = (now(), vec![]);
+        let mut offer = |name: &str, what: Deed| all.push(Offer { name: name.into(), what });
+        if start > time {
+            let on = self.lib.reminds(&self.lib.key_of(Row::Item(item)), start);
+            offer(if on { "Do not remind me" } else { "Remind me when it begins" }, Deed::Remind(item, title.into(), start));
+        } else if self.lib.can_replay(item, start, time) {
+            offer(if stop > time { "Watch it from its beginning" } else { "Watch this programme" }, Deed::Replay(item, title.into(), start, stop));
+        }
+        offer("Watch the channel", Deed::Channel(item));
+        all
+    }
+
+    /// What can be done with a programme in the TV guide, and with its channel.
+    pub fn menu_of_programme(&mut self, row: usize, start: i64) -> &[Offer] {
+        let mut all = vec![];
+        if let Some(n) = self.lib.item_at(row)
+            && let Some((title, start, stop)) = self.lib.tune(&self.guide, n).starting(start).map(|p| (p.title.to_string(), p.start, p.stop))
+        {
+            all = self.programme_offers(n, &title, start, stop);
+            all.truncate(all.len() - 1);
+        }
+        all.extend(self.offers_of_row(row));
+        self.offers = all;
+        &self.offers
+    }
+
+    /// What pressing OK on a programme does: one of the past is played, if it can be.
+    pub fn press_programme(&mut self, row: usize, start: i64) -> Then {
+        let programme = self.lib.item_at(row).and_then(|n| Some((n, self.lib.tune(&self.guide, n).starting(start)?)));
+        match programme.map(|(n, p)| (n, p.title.to_string(), p.start, p.stop)) {
+            Some((n, title, start, stop)) if stop <= now() && self.lib.can_replay(n, start, now()) => self.does(Deed::Replay(n, title, start, stop), row),
+            _ => Then::Play(row, false),
+        }
     }
 
     // --- the menu ---
@@ -826,7 +1253,7 @@ impl Tv {
     /// because the player goes on writing down where it is.
     pub fn menu_while_playing(&mut self, r: usize) -> &[Offer] {
         let mut offers = self.offers_of_row(r);
-        offers.retain(|o| matches!(o.what, Deed::Open(_) | Deed::Favourite(_)));
+        offers.retain(|o| matches!(o.what, Deed::Open(_) | Deed::Favourite(_)) || KEPT.contains(&o.name.as_str()));
         if self.lib.item_at(r).is_some_and(|n| !self.lib.playlist.item(n).is_live()) {
             offers.insert(0, Offer { name: "Play from the beginning".into(), what: Deed::Play { row: r, begin: true } });
         }
@@ -838,6 +1265,52 @@ impl Tv {
     pub fn menu_of_side(&mut self, n: usize) -> &[Offer] {
         self.offers = self.offers_of_side(n);
         &self.offers
+    }
+
+    /// The guide's names for a channel.
+    fn guide_offers(&self, item: usize, search: &str) -> Vec<Offer> {
+        let key = self.lib.key_of(Row::Item(item));
+        let now = self.lib.guide_choice(&key).map(str::to_string);
+        let tick = |on: bool, name: &str| if on { format!("✓  {name}") } else { name.to_string() };
+        self.lib.guide_names(&self.guide, item, search).into_iter().take(MANY).map(|id| Offer { name: tick(now.as_ref() == Some(&id), &id), what: Deed::GuideName(key.clone(), Some(id)) }).collect()
+    }
+
+    /// The times that the guide can be moved by. `rest` says what counts without an own rule.
+    fn shift_offers(&self, channel: Option<String>, group: &str, rest: &str) -> Vec<Offer> {
+        let now = self.lib.shift_of(channel.as_deref(), group);
+        let tick = |on: bool, name: String| if on { format!("✓  {name}") } else { name };
+        let offer = |m: Option<i32>| Offer { name: tick(m == now, m.map_or(rest.into(), shift_name)), what: Deed::Shift(channel.clone(), group.into(), m) };
+        std::iter::once(None).chain(shifts().into_iter().map(Some)).map(offer).collect()
+    }
+
+    fn folder_offers(&self, key: &str, title: &str) -> Vec<Offer> {
+        let tick = |f: &str| if self.lib.in_folder(f, key) { format!("✓  {f}") } else { f.to_string() };
+        let mut all: Vec<Offer> = self.lib.folders().iter().map(|f| Offer { name: tick(&f.name), what: Deed::Folder(f.name.clone(), key.into(), title.into()) }).collect();
+        all.push(ask("A new category…", Asked::Folder(Some((key.into(), title.into())))));
+        all
+    }
+
+    /// What belongs to a channel for good, each in a menu of its own.
+    fn channel_offers(&self, n: usize) -> Vec<Offer> {
+        let (key, mut all) = (self.lib.key_of(Row::Item(n)), vec![]);
+        let time = now();
+        let more = |name: &str, list: Vec<Offer>| Offer { name: name.into(), what: Deed::More(list) };
+        if self.lib.can_replay(n, time, time) {
+            let mut past: Vec<_> = self.lib.tune(&self.guide, n).upcoming(0).take_while(|p| p.start <= time).filter(|p| self.lib.can_replay(n, p.start, time)).map(|p| (p.title.to_string(), p.start, p.stop)).collect();
+            past.reverse();
+            let list: Vec<Offer> = past.into_iter().take(MANY * 2).map(|(title, start, stop)| Offer { name: format!("{}  {title}", when(start, "%a %H:%M")), what: Deed::Replay(n, title, start, stop) }).collect();
+            if !list.is_empty() {
+                all.push(more(PAST, list));
+            }
+        }
+        let loud = self.lib.volume_of(&key);
+        all.push(more(VOLUME, LOUD.iter().map(|v| Offer { name: format!("{}{v} %", if *v == loud { "✓  " } else { "" }), what: Deed::Volume(key.clone(), *v) }).collect()));
+        let mut names = vec![Offer { name: "As in the playlist".into(), what: Deed::GuideName(key.clone(), None) }, ask("Search by name…", Asked::Channel(n))];
+        names.extend(self.guide_offers(n, "").into_iter().take(20));
+        all.push(more(GUIDE, names));
+        let group = &self.lib.playlist.groups[self.lib.playlist.item(n).group].name;
+        all.push(more(TIMES, self.shift_offers(Some(key), group, "As its category")));
+        all
     }
 
     pub fn menu(&self) -> &[Offer] {
@@ -874,6 +1347,9 @@ impl Tv {
         if let Some(pick) = lib.pick_at(r) {
             offer(if lib.is_favourite(pick) { "Remove from favourites" } else { "Add to favourites" }, Deed::Favourite(pick));
         }
+        if let Some(pick) = lib.pick_at(r) {
+            offer(FOLDERS, Deed::More(self.folder_offers(&lib.key_of(pick), lib.title_of(pick))));
+        }
         if lib.can_move_favourites() {
             let last = lib.rows.len() - 1;
             let places = [(r > 1, "Move to the top", 0), (r > 0, "Move up", r.saturating_sub(1)), (r < last, "Move down", r + 1)];
@@ -904,9 +1380,15 @@ impl Tv {
         if let Some(e) = entry.filter(|e| !e.marked()) {
             offer("Remove from history", Deed::Forget(e.key.clone()));
         }
+        if let Some(n) = item.filter(|n| lib.playlist.item(*n).is_live()) {
+            all.extend(self.channel_offers(n));
+        }
+        let mut offer = |name: &str, what: Deed| all.push(Offer { name: name.into(), what });
         if self.timeline {
+            offer("Search the TV guide…", Deed::Ask(Box::new(Typed(Asked::Programme))));
             let on = |v: &View| if *v == lib.view { "✓  " } else { "" };
             let mut more = vec![(View::All, "All channels".to_string()), (View::Favourites, "Favourite channels".into())];
+            more.extend(self.folders().into_iter().map(|n| (View::Own(n.into()), n.into())));
             more.extend(self.groups().into_iter().map(|g| lib.playlist.groups[g].name.clone()).map(|n| (View::Group(n.clone()), n)));
             offer("Choose a category", Deed::More(more.into_iter().map(|(v, name)| Offer { name: format!("{}{name}", on(&v)), what: Deed::Guide(v) }).collect()));
             offer("Sort the categories", Deed::More(self.orders()));
@@ -933,7 +1415,7 @@ impl Tv {
 
     fn offers_of_side(&self, n: usize) -> Vec<Offer> {
         let lib = &self.lib;
-        if !matches!(lib.view, View::All | View::Group(_)) {
+        if !matches!(lib.view, View::All | View::Group(_) | View::Own(_)) {
             return vec![];
         }
         if self.searching {
@@ -942,7 +1424,11 @@ impl Tv {
         let mut all = vec![];
         let shown = self.groups();
         let place = |g: usize| lib.groups.iter().position(|o| *o == g).unwrap_or(0);
-        if let Some(at) = n.checked_sub(1).filter(|n| *n < shown.len()) {
+        if let Some(name) = n.checked_sub(1).and_then(|n| self.folders().get(n).map(|f| f.to_string())) {
+            all.push(ask("Rename this category…", Asked::Rename(name.clone())));
+            all.push(Offer { name: "Delete this category".into(), what: Deed::More(vec![Offer { name: "Keep it".into(), what: Deed::Guide(lib.view.clone()) }, Offer { name: "Delete it. Its titles stay".into(), what: Deed::RemoveFolder(name) }]) });
+        }
+        if let Some(at) = self.group_at(n).filter(|n| *n < shown.len()) {
             let from = place(shown[at]);
             if at > 0 {
                 all.push(Offer { name: "Move to the top".into(), what: Deed::MoveCategory { from, to: place(shown[0]) } });
@@ -955,7 +1441,16 @@ impl Tv {
                 all.push(Offer { name: "Move with the arrows".into(), what: Deed::Carry(lib.playlist.groups[shown[at]].name.clone()) });
             }
             all.push(Offer { name: "Hide this category".into(), what: Deed::Hide(lib.playlist.groups[shown[at]].name.clone(), true) });
+            let name = &lib.playlist.groups[shown[at]].name;
+            all.push(Offer { name: if lib.is_locked(name) { "Open it without the PIN" } else { "Lock with a PIN" }.into(), what: Deed::Lock(name.clone()) });
+            if lib.playlist.groups[shown[at]].count(Section::Live) > 0 {
+                all.push(Offer { name: TIMES.into(), what: Deed::More(self.shift_offers(None, name, "As in the settings")) });
+            }
         }
+        if lib.has_pin() && lib.unlocked {
+            all.push(Offer { name: "Lock again now".into(), what: Deed::LockNow });
+        }
+        all.push(ask("A new category of your own…", Asked::Folder(None)));
         let hidden = lib.groups.iter().filter(|g| lib.hidden[**g] && lib.playlist.groups[**g].count(lib.section()) > 0);
         let back: Vec<Offer> = hidden.map(|g| lib.playlist.groups[*g].name.clone()).map(|name| Offer { name: name.clone(), what: Deed::Hide(name, false) }).collect();
         if !back.is_empty() {
@@ -979,7 +1474,7 @@ impl Tv {
     pub fn carry(&mut self, n: usize, down: bool) -> usize {
         let shown = self.groups();
         let beside = if down { n + 1 } else { n.saturating_sub(1) };
-        let (Some(a), Some(b)) = (n.checked_sub(1).and_then(|n| shown.get(n)), beside.checked_sub(1).and_then(|n| shown.get(n))) else { return n };
+        let (Some(a), Some(b)) = (self.group_at(n).and_then(|n| shown.get(n)), self.group_at(beside).and_then(|n| shown.get(n))) else { return n };
         let place = |g: &usize| self.lib.groups.iter().position(|o| o == g).unwrap_or(0);
         self.move_category(place(a), place(b));
         beside
@@ -995,9 +1490,13 @@ impl Tv {
     /// Does what the menu offers at this place. `row` is the one that is chosen in the list.
     pub fn choose(&mut self, offer: usize, row: usize) -> Then {
         let Some(offer) = self.offers.get(offer).cloned() else { return Then::Lists(row) };
+        self.does(offer.what, row)
+    }
+
+    fn does(&mut self, deed: Deed, row: usize) -> Then {
         let key = self.key_at(row);
         let mut to = None;
-        match offer.what {
+        match deed {
             Deed::More(more) => {
                 self.offers = more;
                 return Then::Menu;
@@ -1047,7 +1546,7 @@ impl Tv {
                     self.go(Place::Live);
                 }
                 let at = self.groups().iter().position(|g| self.lib.playlist.groups[*g].name == name);
-                return at.map_or(Then::Lists(row), |n| Then::Carry(n + 1));
+                return at.map_or(Then::Lists(row), |n| Then::Carry(n + 1 + self.folders().len()));
             }
             Deed::Order(order) => self.lib.order_categories(order),
             Deed::Sort(sort) => {
@@ -1074,6 +1573,72 @@ impl Tv {
                 return Then::Begin;
             }
             Deed::Nothing => return Then::Settings,
+            Deed::Volume(key, percent) => self.lib.set_volume_of(&key, percent),
+            Deed::GuideName(key, id) => {
+                self.lib.choose_guide(&key, id.as_deref());
+                self.news += 1;
+            }
+            Deed::Shift(channel, group, minutes) => {
+                self.lib.set_shift(channel.as_deref(), &group, minutes);
+                self.news += 1;
+            }
+            Deed::Folder(name, key, title) => self.lib.toggle_in_folder(&name, &key, &title),
+            Deed::RemoveFolder(name) => self.lib.remove_folder(&name),
+            Deed::Lock(name) => {
+                let again = Box::new(Deed::Lock(name.clone()));
+                if !self.lib.has_pin() {
+                    self.asked = Some(Asked::NewPin(again));
+                    return Then::Ask;
+                }
+                if !self.lib.unlocked {
+                    self.asked = Some(Asked::Unlock(again));
+                    return Then::Ask;
+                }
+                self.lib.toggle_lock(&name);
+                self.note = if self.lib.is_locked(&name) { format!("{name} asks for the PIN after the app was closed, or after Lock again now") } else { String::new() };
+            }
+            Deed::LockNow => self.lib.lock(),
+            Deed::RemovePin => {
+                self.lib.set_pin("");
+                self.update();
+                return Then::Settings;
+            }
+            Deed::Replay(item, title, start, stop) => {
+                let title = format!("{}: {title}", self.lib.name_of(item));
+                let known = crate::past::key(&self.lib.key_of(Row::Item(item)), start, stop).and_then(|k| self.lib.history.get(&k)).and_then(Watched::resume).unwrap_or(0);
+                match self.lib.replay(item, &title, start, stop, known) {
+                    Some(r) => {
+                        self.ready = Some(self.play_replay(r, row, known));
+                        return Then::Ready;
+                    }
+                    None => self.note = "Your provider does not say how to watch this again".into(),
+                }
+            }
+            Deed::Remind(item, title, start) => self.lib.toggle_reminder(item, &title, start),
+            Deed::Channel(item) => {
+                self.ready = self.play_key(Some(item));
+                return Then::Ready;
+            }
+            Deed::SyncNow => {
+                self.sync.start(&mut self.lib, || ());
+                return Then::Settings;
+            }
+            Deed::SyncLogins(on) => {
+                self.sync.set_logins(on);
+                return Then::Settings;
+            }
+            Deed::SignIn => {
+                self.sync.sign_in(|| ());
+                return Then::SignIn;
+            }
+            Deed::SyncOff => {
+                self.sync.turn_off(&mut self.lib);
+                return Then::Settings;
+            }
+            Deed::Ask(typed) => {
+                self.asked = Some(typed.0);
+                return Then::Ask;
+            }
         }
         self.update();
         let last = self.lib.rows.len().saturating_sub(1);
@@ -1092,12 +1657,22 @@ impl Tv {
                 What::Images => "Covers and logos",
                 What::Details => "What a title is about, above the list",
                 What::Next => "Play the next episode by itself",
-                What::Intro => "Offer to skip intros",
+                What::Intro => "Offer to skip intros and credits",
                 What::Buffer => "Fetched ahead for channels",
                 What::Refresh => "Refresh playlist and TV guide",
                 What::Descriptions => "Ask your provider for descriptions",
                 What::Updates => "Look for new versions of the app",
+                What::Tidy => "Short channel names",
+                What::HideNew => "Hide new categories",
+                What::Shift => "Move the times of the TV guide",
+                What::Private => "Private mode",
+                What::Pin => "PIN for locked categories",
+                What::LockApp => "Ask for the PIN when the app opens",
+                What::Sync => "Sync with Google Drive",
             };
+            if w == What::Sync {
+                return Setting { name, value: Some(if drive::possible() || self.sync.on() { self.sync.status() } else { "Not in this version".into() }) };
+            }
             let (values, now) = self.values(w);
             Setting { name, value: Some(now.and_then(|n| values.get(n).cloned()).unwrap_or("Your own".into())) }
         };
@@ -1122,6 +1697,13 @@ impl Tv {
             What::Refresh => (REFRESH_HOURS.iter().map(|h| refresh_name(*h)).collect(), REFRESH_HOURS.iter().position(|h| *h == s.refresh_hours)),
             What::Descriptions => on(s.descriptions),
             What::Updates => on(s.update_check),
+            What::Tidy => on(s.tidy_names),
+            What::HideNew => on(s.hide_new),
+            What::Shift => (shifts().into_iter().map(shift_name).collect(), shifts().iter().position(|m| *m == s.guide_shift)),
+            What::Private => either(["Off", "On, nothing is written down"], self.lib.private),
+            What::Pin => on(self.lib.has_pin()),
+            What::LockApp => on(s.lock_app && self.lib.has_pin()),
+            What::Sync => (vec![], None),
         }
     }
 
@@ -1140,6 +1722,11 @@ impl Tv {
             Some(What::Refresh) if n < REFRESH_HOURS.len() => s.refresh_hours = REFRESH_HOURS[n],
             Some(What::Descriptions) => s.descriptions = on,
             Some(What::Updates) => s.update_check = on,
+            Some(What::Tidy) => (s.tidy_names, self.news) = (on, self.news + 1),
+            Some(What::HideNew) => s.hide_new = on,
+            Some(What::Shift) if n < shifts().len() => (s.guide_shift, self.news) = (shifts()[n], self.news + 1),
+            Some(What::LockApp) => s.lock_app = on,
+            Some(What::Private) => return self.lib.private = on,
             _ => return,
         }
         s.save();
@@ -1149,6 +1736,44 @@ impl Tv {
     pub fn change(&mut self, line: usize) -> Then {
         let Some(w) = SETTINGS.get(line) else { return Then::Settings };
         let (values, now) = self.values(*w);
+        // Whoever does not know the PIN must not get past it here.
+        let again = Box::new(Deed::Set(line, 1 - now.unwrap_or(0).min(1)));
+        match w {
+            What::Pin | What::LockApp if self.lib.has_pin() && !self.lib.unlocked => {
+                self.asked = Some(Asked::Unlock(Box::new(Deed::Nothing)));
+                return Then::Ask;
+            }
+            What::Pin if self.lib.has_pin() => {
+                self.offers = vec![ask("Another PIN…", Asked::NewPin(Box::new(Deed::Set(usize::MAX, 0)))), Offer { name: "No PIN any more".into(), what: Deed::RemovePin }];
+                return Then::Menu;
+            }
+            What::Pin => {
+                self.asked = Some(Asked::NewPin(Box::new(Deed::Set(usize::MAX, 0))));
+                return Then::Ask;
+            }
+            What::LockApp if !self.lib.has_pin() => {
+                self.asked = Some(Asked::NewPin(again));
+                return Then::Ask;
+            }
+            What::Sync if self.sync.on() => {
+                self.offers = vec![Offer { name: "Sync now".into(), what: Deed::SyncNow }];
+                if self.sync.problem() == drive::SIGN_IN {
+                    self.offers.push(Offer { name: "Sign in again".into(), what: Deed::SignIn });
+                }
+                let logins = self.sync.logins();
+                self.offers.push(Offer { name: format!("{}Include the playlists' logins", if logins { "✓  " } else { "" }), what: Deed::SyncLogins(!logins) });
+                self.offers.push(ask("Enter the password again…", Asked::Sync));
+                self.offers.push(ask("Password forgotten: begin anew…", Asked::Anew));
+                self.offers.push(Offer { name: "Turn it off on this device".into(), what: Deed::SyncOff });
+                return Then::Menu;
+            }
+            What::Sync if drive::possible() => {
+                self.asked = Some(Asked::Sync);
+                return Then::Ask;
+            }
+            What::Sync => return Then::Settings,
+            _ => {}
+        }
         if values.len() <= 2 {
             self.set(line, 1 - now.unwrap_or(0));
             return Then::Settings;
@@ -1189,16 +1814,17 @@ impl Tv {
         let n = self.lib.count();
         let one = match (&self.lib.view, self.lib.section()) {
             (View::Show(_), _) => "episode",
-            (View::All | View::Group(_), Section::Live) => "channel",
-            (View::All | View::Group(_), Section::Movies) => "movie",
-            (View::All | View::Group(_), Section::Series) => "series",
+            (View::All | View::Group(_) | View::Own(_), Section::Live) => "channel",
+            (View::All | View::Group(_) | View::Own(_), Section::Movies) => "movie",
+            (View::All | View::Group(_) | View::Own(_), Section::Series) => "series",
             _ => "title",
         };
         let s = if n == 1 || one == "series" { "" } else { "s" };
         let updated = std::fs::metadata(self.lib.account.playlist_file()).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|t| t.as_secs() as i64);
         let updated = updated.map(|t| format!("Playlist updated {}", when(t, if now() - t < 86_400 { "%H:%M" } else { "%d %b %H:%M" })));
         let end = self.lib.account.expires.map(|e| subscription(e, now()).0);
-        let state = [updated, end].into_iter().flatten().collect::<Vec<_>>().join("   ");
+        let private = self.lib.private.then(|| "Private mode".to_string());
+        let state = [private, updated, end].into_iter().flatten().collect::<Vec<_>>().join("   ");
         [format!("{} {one}{s}", count(n)), self.note.clone(), state]
     }
 

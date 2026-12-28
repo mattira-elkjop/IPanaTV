@@ -56,6 +56,10 @@ impl Account {
     pub fn intros_file(&self) -> PathBuf {
         crate::store::file(&format!("intros-{}.dat", self.id))
     }
+    /// Which channels the provider keeps, and for how long.
+    pub fn kept_file(&self) -> PathBuf {
+        crate::store::file(&format!("kept-{}.dat", self.id))
+    }
     /// As versions before 1.5.0 kept it.
     pub fn old_guide_file(&self, n: usize) -> PathBuf {
         crate::store::file(&format!("guide-{}-{n}.xml.gz", self.id))
@@ -129,16 +133,23 @@ impl Account {
     }
     /// The same subscription, or the same link, even if the password or the form of the link differ.
     pub fn same_as(&self, other: &Account) -> bool {
-        let user = |a: &Account| {
-            let link = a.status_link()?;
-            let name = link.split_once("username=")?.1.split('&').next()?.to_string();
-            Some((data::host(&link).to_lowercase(), name))
-        };
-        match (user(self), user(other)) {
+        match (self.subscriber(), other.subscriber()) {
             (Some(a), Some(b)) => a == b,
             (None, None) => self.link == other.link,
             _ => false,
         }
+    }
+
+    /// The server and the username.
+    fn subscriber(&self) -> Option<(String, String)> {
+        let link = self.status_link()?;
+        let name = link.split_once("username=")?.1.split('&').next()?.to_string();
+        Some((data::host(&link).to_lowercase(), name))
+    }
+    /// Recognises the same subscription on another device without telling what it is.
+    pub fn who(&self) -> String {
+        let text = self.subscriber().map_or_else(|| self.link.clone(), |(host, user)| format!("{host}\n{user}"));
+        crate::secret::sha256(text.as_bytes()).unwrap_or_default()
     }
 
     pub fn stream_link(&self, section: &str, id: &str, ext: &str) -> String {
@@ -171,6 +182,7 @@ impl Account {
         let _ = std::fs::remove_file(self.playlist_file());
         let _ = std::fs::remove_file(self.names_file());
         let _ = std::fs::remove_file(self.intros_file());
+        let _ = std::fs::remove_file(self.kept_file());
         for n in 0.. {
             let gone = [self.guide_file(n), self.old_guide_file(n)].map(|f| std::fs::remove_file(f).is_ok());
             if gone == [false; 2] {
