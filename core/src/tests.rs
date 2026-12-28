@@ -264,6 +264,7 @@ fn storage_is_encrypted() {
     a_library_goes_on_after_a_refresh();
     a_library_names_and_joins_series();
     a_tv_walks_through_the_lists();
+    a_tv_searches_guides_and_goes_on();
     // Tampering is noticed.
     let file = m3u("").playlist_file();
     let mut b = std::fs::read(&file).unwrap();
@@ -320,6 +321,13 @@ fn favourites_and_categories() {
     assert_eq!(shown(&p, &all), ["A", "C", "B", "D"]);
     p.move_category(&shown(&p, &all), 3, 2);
     assert_eq!(shown(&p, &all), ["A", "C", "D", "B"]);
+    // Moved from an automatic order, everything stays as it was on screen but that one.
+    let mut q = Picks { sorted: order::Order::Reversed, ..Default::default() };
+    q.move_category(&["D", "C", "B", "A"], 3, 0);
+    assert_eq!((q.sorted, shown(&q, &all)), (order::Order::Own, vec!["A", "D", "C", "B"]));
+    let mut names = ["★ news 10", "news 2", "4k", "sports", "action"];
+    names.sort_by_cached_key(|n| order::Order::key(n));
+    assert_eq!(names, ["4k", "action", "news 2", "★ news 10", "sports"]);
     // A new category keeps its place among those that were never moved.
     assert_eq!(shown(&p, &["N", "A", "B", "C", "D"]), ["A", "C", "D", "N", "B"]);
 }
@@ -1303,6 +1311,7 @@ fn every_colour_can_be_read() {
             }
         }
         assert!(themes::contrast(look.ink, look.accent) >= 4.5, "{accent:?}");
+        assert!(themes::contrast(look.on_picture(), [0x11, 0x11, 0x13]) >= 4.5, "{accent:?}");
     }
 }
 
@@ -1410,4 +1419,189 @@ fn a_tv_walks_through_the_lists() {
     assert_eq!(tv.lib.history.entries.iter().filter(|e| e.seen()).count(), 2);
     assert_eq!(tv.lib.rows.len(), 1);
     assert!(tv.may_load("http://pics.test/a.png") && !tv.may_load("file:///a.png"));
+}
+
+fn a_tv_searches_guides_and_goes_on() {
+    use crate::library::View;
+    use crate::tv::{Place, Then, Tv};
+    for f in ["history", "picks", "settings"] {
+        for copy in ["dat", "last", "opened", "new"] {
+            let _ = std::fs::remove_file(store::file(&format!("{f}.{copy}")));
+        }
+    }
+    let channels: String = (10..14).map(|n| format!("#EXTINF:-1 tvg-id=\"c{n}\" group-title=\"News {}\",Channel {n}\nhttp://h.test/live/u/p/{n}.ts\n", n % 2)).collect();
+    let text = series(&[(1, "Alex S01E01"), (2, "Alex S01E02"), (3, "Alex S02E01 The End"), (4, "Alex S02E01 The End 4K")]) + &channels;
+    // Without a login in the link nobody is asked about anything.
+    let account = Account { link: "http://h.test/a.m3u".into(), ..Account::new(Kind::M3u) };
+    let mut tv = Tv::default();
+    assert!(tv.open().is_none());
+    tv.use_account(account.clone(), data::parse_playlist(text.clone()));
+    let titles = |tv: &mut Tv| (0..tv.lib.rows.len()).map(|r| tv.line(r).unwrap().title).collect::<Vec<_>>();
+
+    // Search: nothing for nothing, then in everything, and in a part of it.
+    tv.go(Place::Search);
+    assert_eq!((tv.place(), tv.lib.rows.len(), tv.side().len()), (Place::Search, 0, 4));
+    tv.search("a");
+    assert_eq!(titles(&mut tv).len(), 6);
+    tv.choose_side(2);
+    assert_eq!((titles(&mut tv), tv.side_at(0)), (vec!["A Film (2020)".to_string()], 2));
+    tv.choose_side(0);
+    tv.search("alex the end");
+    // The whole series opens, not only the episodes with these words, and back again.
+    assert_eq!(tv.press(0), Some(Then::Opened(1)));
+    assert_eq!((tv.lib.rows.len(), tv.place()), (6, Place::Search));
+    assert_eq!((tv.leave_show(), titles(&mut tv)), (Some(0), vec!["Alex".to_string()]));
+    assert!(tv.menu_of_side(1).iter().all(|o| o.name == "Sort the list"));
+    // It is not where the app opens the next time.
+    tv.lib.settings.save();
+    let mut next = Tv::default();
+    next.open();
+    assert_eq!(next.lib.settings.section, Section::Live);
+
+    // The TV guide, with the category that was open in the list.
+    let t = crate::now() / 60 * 60;
+    let time = |s: i64| chrono::DateTime::from_timestamp(s, 0).unwrap().format("%Y%m%d%H%M%S +0000").to_string();
+    let show = |c: u32, from: i64, to: i64, name: &str| format!("<programme start=\"{}\" stop=\"{}\" channel=\"c{c}\"><title>{name}</title><desc>About {name}</desc></programme>", time(t + from), time(t + to));
+    let xml = format!("<tv>{}{}{}</tv>", show(11, -1800, 1800, "One"), show(11, 1800, 3600, "Two"), show(12, -60, 60, "Other"));
+    let file = store::file("guide-tv-test.dat");
+    tv.take_guide(guide::build(std::io::Cursor::new(xml), &file, 0).unwrap());
+    tv.go(Place::Live);
+    tv.choose_side(2);
+    tv.go(Place::Guide);
+    assert_eq!((tv.place(), tv.guide_name(), titles(&mut tv)), (Place::Guide, "News 1".into(), vec!["Channel 11".to_string(), "Channel 13".into()]));
+    let line = tv.line(0).unwrap();
+    assert_eq!((line.text.as_deref(), line.part.is_some(), line.end.starts_with("until ")), (Some("One"), true, true));
+    assert_eq!(tv.programmes(0, t, t + 7200), [("One".to_string(), t - 1800, t + 1800), ("Two".into(), t + 1800, t + 3600)]);
+    assert_eq!((tv.programmes(1, t, t + 7200).len(), tv.programmes(99, t, t + 7200).len()), (0, 0));
+    let about = |tv: &mut Tv, start: i64| {
+        for _ in 0..200 {
+            let a = tv.programme(0, start);
+            if !a.waiting {
+                return a;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("no answer")
+    };
+    let a = about(&mut tv, t + 1800);
+    assert_eq!((a.title.as_str(), a.text.as_str(), a.part), ("Two", "About Two", None));
+    let a = tv.about(0, false);
+    assert!(a.title == "One" && a.facts.contains("Channel 11") && a.facts.contains("Two") && a.part.is_some(), "{a:?}");
+    // Another category, from the menu.
+    let at = tv.menu_of_row(0).iter().position(|o| o.name == "Choose a category").unwrap();
+    assert_eq!(tv.choose(at, 0), Then::Menu);
+    assert_eq!(tv.menu().iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), ["All channels", "Favourite channels", "News 0", "✓  News 1"]);
+    assert_eq!((tv.choose(2, 0), tv.guide_name(), tv.lib.rows.len()), (Then::Lists(0), "News 0".into(), 2));
+    tv.go(Place::Live);
+    assert_eq!(tv.lib.view, View::Group("News 0".into()));
+    tv.go(Place::Series);
+    assert_eq!(tv.lib.view, View::All);
+
+    // Channels: back to the one before.
+    tv.go(Place::Live);
+    assert!(tv.last_channel().is_none());
+    let (a, b) = (tv.play(0, false).unwrap(), tv.play(1, false).unwrap());
+    assert_eq!((tv.last_channel().unwrap().key, tv.last_channel().unwrap().key), (a.key.clone(), b.key));
+    assert_eq!((a.next.as_str(), a.earlier, a.listen), ("", false, false));
+
+    // Episodes, whatever the list shows. A copy of an episode is not the next one.
+    let first = tv.lib.find(&data::key(&account.id, "http://h.test/series/u/p/1.mkv")).unwrap();
+    let key = tv.lib.key_of(crate::library::Row::Item(first));
+    let two = tv.beside(&key, true).unwrap();
+    assert_eq!((two.title.as_str(), two.next.as_str(), two.earlier, two.listen, two.row), ("Alex S01E02", "Alex S02E01 The End", true, true, tv.lib.rows.len()));
+    let end = tv.beside(&two.key, true).unwrap();
+    assert_eq!((end.next.as_str(), tv.beside(&end.key, true).is_none()), ("", true));
+    assert_eq!(tv.beside(&end.key, false).unwrap().key, two.key);
+    assert!(tv.beside(&key, false).is_none());
+
+    // An intro that two episodes share is offered in the third.
+    let song = loudness(1, 40.0);
+    let hear = |tv: &mut Tv, r: &[&[f32]], until: f64| {
+        let all = r.iter().flat_map(|p| p.iter()).enumerate().map(|(n, v)| (n as f64 * BIT, *v)).take_while(|l| l.0 < until);
+        let all: Vec<(i64, f32)> = all.map(|(t, v)| (t as i64, v)).collect();
+        tv.heard(all.last().unwrap().0, false, all, &[])
+    };
+    tv.go(Place::Series);
+    tv.press(0);
+    let p = tv.play(1, true).unwrap();
+    assert_eq!(hear(&mut tv, &[&loudness(2, 30.0), &song, &loudness(3, 200.0)], 1e9), None);
+    tv.played(&p.key, 1);
+    let p = tv.play(2, true).unwrap();
+    assert_eq!(hear(&mut tv, &[&loudness(4, 95.0), &song, &loudness(5, 150.0)], 1e9), None);
+    tv.played(&p.key, 2);
+    let p = tv.play(4, true).unwrap();
+    let found = (0..300).find_map(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        hear(&mut tv, &[&loudness(7, 60.0), &song, &loudness(8, 60.0)], 75_000.0)
+    });
+    assert!(found.is_some_and(|(to, new)| new && (to - 100_000).abs() < 600), "{found:?}");
+    // Chapters say it at once. A jump away takes the offer back.
+    assert_eq!(tv.heard(300_000, false, vec![], &[]), None);
+    let chapters = [("Intro".to_string(), 10_000, 40_000)];
+    assert_eq!((tv.heard(12_000, false, vec![], &chapters), tv.heard(39_000, false, vec![], &chapters)), (Some((40_000, true)), None));
+    tv.played(&p.key, 4);
+
+    // Settings: two values turn over, more open a menu.
+    let line = |tv: &Tv, name: &str| tv.settings().iter().position(|s| s.name == name).unwrap();
+    let value = |tv: &Tv, n: usize| tv.settings()[n].value.clone().unwrap();
+    let next = line(&tv, "Play the next episode by itself");
+    assert_eq!((value(&tv, next).as_str(), tv.change(next), value(&tv, next).as_str()), ("Off", Then::Settings, "On"));
+    let ahead = line(&tv, "Fetched ahead for channels");
+    assert_eq!((tv.change(ahead), tv.menu()[2].name.as_str()), (Then::Menu, "✓  2 s"));
+    assert_eq!((tv.choose(3, 0), value(&tv, ahead).as_str()), (Then::Settings, "5 s"));
+    // The order of the categories: automatic ones, and the user's own that lasts.
+    tv.go(Place::Live);
+    let names = |tv: &Tv| tv.side().into_iter().skip(1).map(|s| s.name).collect::<Vec<_>>();
+    let order = |tv: &mut Tv, name: &str| {
+        tv.menu_of_side(1);
+        let n = tv.menu().iter().position(|o| o.name == "Sort the categories").unwrap();
+        assert_eq!(tv.choose(n, 0), Then::Menu);
+        let n = tv.menu().iter().position(|o| o.name.ends_with(name)).unwrap();
+        tv.choose(n, 0);
+    };
+    let first = names(&tv);
+    assert!(first.len() > 1, "{first:?}");
+    order(&mut tv, "Z to A");
+    let down = names(&tv);
+    order(&mut tv, "A to Z");
+    assert_eq!(names(&tv), down.iter().rev().cloned().collect::<Vec<_>>());
+    assert_eq!((tv.carry(1, true), tv.carry(0, true), tv.carry(first.len(), true)), (2, 0, first.len()));
+    let own = names(&tv);
+    assert_ne!(own, down.iter().rev().cloned().collect::<Vec<_>>());
+    order(&mut tv, "Playlist order");
+    assert_eq!(names(&tv), first);
+    order(&mut tv, "My own order");
+    let mut again = Tv::default();
+    again.open();
+    again.take(data::parse_playlist(text.clone()), "");
+    again.go(Place::Live);
+    assert_eq!((names(&tv), names(&again)), (own.clone(), own));
+
+    let size = line(&tv, "Size of everything");
+    assert_eq!((tv.size(), tv.change(size), tv.menu()[2].name.as_str()), (0.8, Then::Menu, "✓  Usual, 80 %"));
+    assert_eq!((tv.choose(0, 0), tv.size()), (Then::Settings, 0.6));
+    tv.prefer(true, "");
+    tv.prefer(false, "Finnish");
+    let mut again = Tv::default();
+    again.open();
+    let s = &again.lib.settings;
+    assert_eq!((s.next_episode, s.live_buffer, s.subtitle.as_deref(), s.audio.as_deref()), (true, 5.0, Some(""), Some("Finnish")));
+
+    // Two playlists. Removing one takes what was watched in it along, and leaves the other's.
+    tv.record(&p.key, &p.title, false, 60_000, 100_000);
+    let other = Account { id: "second".into(), link: "http://o.test/b.m3u".into(), ..Account::new(Kind::M3u) };
+    tv.use_account(other.clone(), data::parse_playlist(text.clone()));
+    assert!(tv.programmes(0, t, t + 7200).is_empty());
+    tv.go(Place::Series);
+    tv.press(0);
+    let q = tv.play(1, true).unwrap();
+    tv.record(&q.key, &q.title, false, 60_000, 100_000);
+    tv.removal();
+    assert_eq!((tv.choose(0, 0), tv.lib.settings.accounts.len()), (Then::Settings, 2));
+    tv.removal();
+    assert_eq!((tv.choose(1, 0), tv.lib.settings.accounts.len()), (Then::Begin, 1));
+    let left = tv.open().unwrap();
+    assert_eq!((left.id == account.id, tv.lib.history.entries.iter().any(|e| e.key == p.key), tv.lib.history.entries.iter().any(|e| e.key == q.key)), (true, true, false));
+    assert!(!other.intros_file().exists());
+    let _ = std::fs::remove_file(file);
 }

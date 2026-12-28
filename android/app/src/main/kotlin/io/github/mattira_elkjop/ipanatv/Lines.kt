@@ -17,7 +17,7 @@ import kotlin.math.roundToInt
  */
 @SuppressLint("ViewConstructor")
 class Lines(context: Context, private val height: Float, private val gap: Float = 0f, private val draw: (Canvas, RectF, Int, Boolean) -> Unit) : View(context) {
-    private val dp = resources.displayMetrics.density
+    private val dp = resources.displayMetrics.density * size
     var count = 0
         private set
     var columns = 1
@@ -31,6 +31,10 @@ class Lines(context: Context, private val height: Float, private val gap: Float 
     var moved: (Int) -> Unit = {}
     /** Called at an edge, with -1 to the left and 1 to the right. */
     var edge: (Int) -> Unit = {}
+    /** Called when it goes up from the first line. */
+    var above: () -> Unit = {}
+    /** While this is set, up and down go to it, and every other key ends it. */
+    var carry: ((Int) -> Unit)? = null
     /** What a screen reader says about an entry. */
     var say: (Int) -> String = { "" }
 
@@ -147,6 +151,14 @@ class Lines(context: Context, private val height: Float, private val gap: Float 
 
     override fun onKeyDown(code: Int, event: KeyEvent): Boolean {
         dragged = false
+        carry?.let {
+            when (code) {
+                KeyEvent.KEYCODE_DPAD_UP -> it(-1)
+                KeyEvent.KEYCODE_DPAD_DOWN -> it(1)
+                else -> if (event.repeatCount == 0) it(0)
+            }
+            return true
+        }
         // The longer a key is held in a long list, the faster it goes.
         val fast = if (count < 200 * columns) 1 else when (event.repeatCount) {
             in 0..15 -> 1
@@ -155,7 +167,7 @@ class Lines(context: Context, private val height: Float, private val gap: Float 
             else -> 40
         }
         when (code) {
-            KeyEvent.KEYCODE_DPAD_UP -> go(-columns * fast)
+            KeyEvent.KEYCODE_DPAD_UP -> if (at >= columns) go(-columns * fast) else if (event.repeatCount == 0) above()
             KeyEvent.KEYCODE_DPAD_DOWN -> go(columns * fast)
             KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP -> go(-columns * page())
             KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> go(columns * page())

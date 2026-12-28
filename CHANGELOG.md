@@ -1,5 +1,11 @@
 # Changes
 
+## Next version
+
+- **Sort the categories**: A to Z, Z to A, most titles first, as in the playlist, or your own order. Press **Edit** above the categories. When you move a category yourself, the order becomes your own, and it stays when the playlist is refreshed
+- When the category you are in is gone after a refresh, all titles are shown instead of an empty list
+- The rounded length "1 h 0 min" is written "1 h"
+
 ## 1.8.0
 
 - **All seasons of a series in one view.** The episodes stand below each other with a heading for each season, so it is always clear which season an episode belongs to

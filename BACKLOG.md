@@ -15,7 +15,7 @@ Everything must keep to the rules in `CLAUDE.md`: private, light, and with nothi
 - **Search the TV guide** across all channels, with an optional reminder
 - **Catch-up**: play programmes that have already aired. First check that the provider keeps recordings (`tv_archive` / `catchup`)
 - **Mini player**: a small video window that stays on top
-- **Record live TV**, also planned from the guide with some minutes before and after: may use a second connection if something else is watched meanwhile
+- **Recording**, at once or on a schedule: planned for a coming version, see [the plan](#plan-for-recording)
 - **Start with the last channel**, as a choice
 - **Pause and rewind live TV** from a buffer on disk, as a choice. Normally a channel goes on at the live moment after a pause
 - **Several channels at once**: needs as many connections as channels, which many providers do not allow
@@ -29,7 +29,7 @@ Everything must keep to the rules in `CLAUDE.md`: private, light, and with nothi
 - **Numbers for channels**, to type one and go there
 - **Hide new categories** that the provider adds
 - **Stream details**: resolution, frames per second and speed
-- **The size of the text**
+- **The size of the text on Windows**: the TV app has a setting for the size of everything
 
 ## Only if asked for
 These would send something to an outside service, or fit a TV better than a computer:
@@ -43,6 +43,37 @@ These would send something to an outside service, or fit a TV better than a comp
 - **PIN lock** for chosen categories or the whole app
 - **Private mode**: watch without adding to the history
 - **Licences of the Rust libraries** in the package, as one file
+
+## Plan for recording
+Asked for by the owner: a recording that has been started or scheduled must happen, whatever the device's own settings for sleep, automatic switching off and saving power are.
+
+What it does:
+- Records what is playing now, or a programme chosen in the TV guide, with some minutes before and after. Also by channel and time, where there is no guide. Later perhaps every episode of a series
+- A list of what is planned, recording and done, with the result of each. A recording is watched like a film, and resumes like one
+- The stream is written as it comes, without making it anew: no loss, and hardly any work for the device
+- Many providers allow one connection. If something else would need it, the app asks first, and a recording is never stopped without a question. When only the same channel is watched, both use the one stream
+
+Keeping the device awake:
+- While recording, and for anything due within 12 to 24 hours: the device is kept from sleeping. The screen may go dark
+- Further away, or on a battery: the device may sleep, and is woken shortly before the start. On a battery the app asks before a long recording, and warns if the charge will not last
+- Android: a foreground service with a notice, a wake lock and a Wi-Fi lock, an exact alarm of the kind that wakes a sleeping device, an exemption from battery saving that the user is asked for once, and all alarms set again after a restart. Find out which kind of foreground service may run for hours on the newest Android, since some are limited
+- Windows: a request to stay awake while recording, and a timer or planned task that wakes the computer. The app must be able to record without its window
+- **What no app can prevent**: a plug that is pulled, a TV that cuts the power to a stick in its USB port, a forced shutdown by the maker, or an app that the user stops by force. So the app looks for the known risks when something is scheduled, says so plainly, offers a trial that shows whether the device wakes up, and tells afterwards if something was missed, and why
+- A stream that breaks off is tried again until the programme's end, and goes on in the same recording
+
+Where it is written, chosen by the user and possible to change for each recording:
+- A folder on the device, or a USB drive or memory card
+- A network share (SMB)
+- A cloud drive such as Google Drive, in pieces that can go on after a break. This shares its sign-in with the backup described above
+- Addresses and logins of these are kept encrypted on the device only, like the playlist's, and never in the repository
+
+Room, which a stick or a Chromecast has very little of:
+- **Written straight to the chosen place**. The device holds only a small buffer, with a fixed limit, for short breaks in the network. Keeping all of it on the device first is only for when there is clearly room
+- The size is estimated beforehand from the speed of the stream and the length: two hours at 5 Mbit/s are about 4.5 GB. If that does not fit, the app says so when it is scheduled, checks again before the start, and suggests another place
+- Some room is always left free on the device. If the place fills up or is lost anyway, what was recorded stays whole and can be watched, and the app goes on in another place if the user has named one
+- Written in parts, so that a power cut costs seconds at most, and so that drives with a limit of 4 GB for a file (FAT32) work
+
+In this order: 1. recording at once to a folder or USB drive, 2. the schedule with waking and warnings, tried for real on a Chromecast, a stick, a PC and a phone, 3. network shares, 4. cloud drives. The schedule and the sums of room belong in the core, with tests that interrupt a recording in every way.
 
 ## Other devices
 Possible ports, not decided. Android has a plan. Tizen has been looked into, and comes after Android if at all:
@@ -62,9 +93,9 @@ In this order:
 1. **Shared core**: done, in `core/`. What the lists show and what is written down moved there with `library.rs`, and what a remote control does is in `tv.rs`. The right-click menu on Windows still decides by itself what it offers, and could use the offers of `tv.rs`
 2. **Trial on real devices**, above all the slowest, such as a Chromecast with Google TV: a small APK that opens a playlist and plays a channel, to settle speed, memory and the engine before any screens are made
 3. **TV screens** for a remote control, then the phone layout. In steps, with a version to try after each:
-   - Built: lists and covers, series with all seasons, the menu when OK is held, favourites, watch history, resuming, a simple player, refreshing
-   - Next, the player: audio language, subtitles, next episode, skip intro. Then decide whether VLC is worth its size
-   - After that: TV guide, search, sorting and filters, updates inside the app, an own icon and banner, building in GitHub Actions with the key as a secret. Also names for series that the provider's playlist leaves nameless, and descriptions
+   - Built: lists and covers, series with all seasons, the menu when OK is held, favourites, watch history, resuming, search, TV guide, descriptions, sorting and filters, names for series without one, settings with the size of everything, categories sorted by the app or by hand, and updates inside the app. The player has the choice of sound and subtitles, skip intro, next episode, sleep timer and the list of channels over the picture
+   - Next: decide after longer use whether VLC is worth its size, name and join series by hand, and the phone layout
+   - The key as a secret in GitHub Actions, so that releases hold the APK: needs the owner, who alone can add secrets
 4. **Moving history and favourites** between devices with the backup file above
 
 Keeping the two apps in step:
@@ -84,6 +115,7 @@ To remember:
   - Measured on a Chromecast with Google TV (Android 14, 32-bit), live channels, first picture and memory with the lists: HD in H.264 1.0 s and 151 MB with Media3, 1.7 s and 179 MB with libVLC; a small one in H.265 0.6 s and 142 MB against 0.7 s and 161 MB. No pictures lost with either. 288,000 titles were fetched in 8.6 s, and 25,000 listed in 76 ms
   - Films and episodes with Media3 on the same device: 720p in H.264, 4K in H.265 and 4K in Dolby Vision, each with its first picture after 1.1 s and none lost in the first seconds, with 158, 247 and 192 MB
   - So Media3 goes first and libVLC takes over by itself for what it can't play. Whether libVLC is worth its size depends on subtitles, the choice of audio track, Dolby and DTS sound and longer viewing, still to be tried
+  - VLC reads all the device's fonts before its first picture and keeps the list. On a slow device that took over 30 seconds after installing, so it gets only the fonts that subtitles need (`fonts` in `Engine.kt`). Chinese, Japanese and Korean subtitles in VLC need the device to be set to one of these languages
   - Nothing of an engine may wait on the thread of the screen, and a stream starts only when the earlier one has closed its connection
 - **Signing key**: updates install only over an app signed with the same key. If it is lost, the app has to be uninstalled, which deletes the watch history. One permanent key from the very first APK, also for trials. Never commit it: GitHub Actions gets it as a secret, and the owner keeps a copy offline. Those who download the APK need no key
 - **Updates without a store**: like on Windows, from the latest release on GitHub: check in the background, download the APK for this device, compare its checksum, and hand it to Android, which asks before it installs. The user allows the app once to install apps
@@ -108,8 +140,8 @@ What AVPlay can and cannot do:
 - Speed goes only in whole steps: 1x, 2x, 4x and so on
 
 **Subtitles inside the provider's films and episodes must work**, or there is no point in a Tizen version: the owner has seen many players there fail at it, and some succeed. So this is tried first, before any screens:
-- A web page's own video element may not see such subtitles at all. On a TV of 2019 it found none in an MKV where AVPlay found six ([report](https://github.com/4gray/iptvnator/pull/2824))
-- AVPlay hands each line over as text (`onsubtitlechange`), and the app draws it. It works for SRT in MKV, by reports. In an MP4 a TV gave the first line only, and that app now reads the subtitles from the file by itself ([report](https://github.com/shayanline/OpenIPTV/pull/106))
+- A web page's own video element may not see such subtitles at all. On a TV of 2019 it found none in an MKV where AVPlay found six
+- AVPlay hands each line over as text (`onsubtitlechange`), and the app draws it. It works for SRT in MKV, by reports. In an MP4 a TV gave the first line only, and that app now reads the subtitles from the file by itself
 - `setSilentSubtitle` differs between TVs, and in Samsung's own text: it can stop the lines from coming. AVPlay may also choose a track by itself, so "off" has to be the app's own decision
 - Not known: ASS, picture subtitles (PGS, VobSub), and DVB subtitles and teletext of live channels. Samsung allows for pictures in the same call, but no report shows them working
 - Ways out, if AVPlay is not enough: read the subtitles from the file beside it, which may need a second connection that many providers do not allow. Or Samsung's WASM Player, where the app takes the stream apart itself: one connection and every kind of subtitle, but far more work

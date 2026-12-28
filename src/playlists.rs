@@ -73,16 +73,8 @@ impl App {
             if self.plays_from(&id) {
                 self.close_player();
             }
-            if let Some(n) = self.settings.accounts.iter().position(|a| a.id == id) {
-                self.settings.accounts.remove(n).delete_files();
-                self.history.entries.retain(|e| e.key.split('/').next() != Some(&id));
-                self.save_history_after_delete();
-                self.picks.0.remove(&id);
-                self.save_picks();
-                self.settings.save_after_delete();
-                if id == self.account.id {
-                    self.activate("", false);
-                }
+            if self.lib.remove_account(&id) && id == self.account.id {
+                self.activate("", false);
             }
         }
         ui.add_space(6.0);

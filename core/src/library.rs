@@ -2,7 +2,9 @@
 //! series and their new episodes. Every app shows this and passes on what was chosen.
 use crate::accounts::Account;
 use crate::data::{self, Playlist, Section};
-use crate::names::{self, Names, Own};
+use crate::finder::About;
+use crate::info::{self, Ask, What};
+use crate::names::{self, Names, Own, Wanted};
 use crate::order::{self, Only, Sort};
 use crate::shows::{self, Progress};
 use crate::store::{AllPicks, Downloads, Favourite, History, Known, Picks, Settings, Watched};
@@ -634,6 +636,78 @@ impl Library {
         }
     }
 
+    /// The episode after or before a title, whatever the list shows.
+    pub fn beside(&self, item: usize, forward: bool) -> Option<usize> {
+        let show = &self.playlist.shows[self.playlist.show_of(item)?];
+        if forward {
+            return show.after(item);
+        }
+        let at = show.episodes.iter().position(|e| e.item as usize == item)?;
+        let place = |n: usize| (show.episodes[n].season, show.episodes[n].number);
+        // The first copy of the episode before it.
+        let before = (0..at).rev().find(|n| place(*n) != place(at))?;
+        show.episodes.iter().position(|e| (e.season, e.number) == place(before)).map(|n| show.episodes[n].item as usize)
+    }
+
+    /// What to ask about a title. An episode is asked about as its series.
+    pub fn ask_of(&self, row: Row) -> Option<Ask> {
+        let list = &self.playlist;
+        let own = self.account.status_link().is_some();
+        let (what, about) = match row {
+            Row::Item(n) if list.item(n).is_live() => return None,
+            Row::Item(n) => (What::Film(info::number(&self.key_of(row)).unwrap_or(0)), About::of(list, n)),
+            Row::Show(n) => {
+                let last = list.shows[n].episodes.last().and_then(|e| info::number(&self.key_of(Row::Item(e.item as usize))));
+                (What::Series(list.shows[n].name.clone(), last.unwrap_or(0)), About::show(&list.shows[n].name))
+            }
+            Row::Past(_) | Row::File(_) | Row::Season(_) => return None,
+        };
+        let known = !matches!(what, What::Film(0) | What::Series(_, 0));
+        let about = about.filter(|_| self.settings.find_covers);
+        ((own && known) || about.is_some()).then(|| Ask { key: self.info_key(row), what, about })
+    }
+
+    /// Under this key the answer is kept. A series that got another name is asked about again, by that.
+    pub fn info_key(&self, row: Row) -> String {
+        let key = self.key_of(row);
+        match row {
+            Row::Show(n) if self.playlist.shows[n].name != self.playlist.shows[n].base => format!("{key}/{}", self.playlist.shows[n].name),
+            _ => key,
+        }
+    }
+
+    /// Series without a name that the provider's lists may tell, and the names known in each category.
+    /// None if there is nothing to look for.
+    pub fn nameless(&self) -> Option<(Vec<Wanted>, HashMap<String, HashSet<String>>)> {
+        self.account.status_link()?;
+        let list = &self.playlist;
+        let group = |s: &shows::Show| list.groups[s.group].name.clone();
+        let ids = |s: &shows::Show| s.episodes.iter().filter_map(|e| info::number(&data::key(&self.account.id, list.item(e.item as usize).url))).collect::<Vec<_>>();
+        let unknown = list.shows.iter().filter(|s| s.nameless() && s.name == s.base).map(|s| (group(s), ids(s)));
+        let wanted: Vec<Wanted> = unknown.filter(|(_, ids)| ids.iter().any(|i| !self.names.missing.contains(i))).collect();
+        if wanted.is_empty() {
+            return None;
+        }
+        let mut known: HashMap<String, HashSet<String>> = HashMap::new();
+        for s in &list.shows {
+            known.entry(group(s)).or_default().extend(s.also.iter().chain([&s.base, &s.name]).map(|n| shows::same(n)));
+        }
+        Some((wanted, known))
+    }
+
+    /// Removes a playlist with everything that is saved about it. Another one has to be opened if it
+    /// was in use. False if there is none with this id.
+    pub fn remove_account(&mut self, id: &str) -> bool {
+        let Some(n) = self.settings.accounts.iter().position(|a| a.id == id) else { return false };
+        self.settings.accounts.remove(n).delete_files();
+        self.history.entries.retain(|e| e.key.split('/').next() != Some(id));
+        self.save_history_after_delete();
+        self.picks.0.remove(id);
+        self.save_picks();
+        self.settings.save_after_delete();
+        true
+    }
+
     /// The series with this key, or the one that it was joined with.
     pub fn find_show(&self, key: &str) -> Option<usize> {
         let shows = &self.playlist.shows;
@@ -795,11 +869,32 @@ impl Library {
         }
     }
 
+    /// The order that the categories are in.
+    pub fn order(&self) -> order::Order {
+        self.picks.0.get(&self.account.id).map(|p| p.sorted).unwrap_or_default()
+    }
+
+    pub fn order_categories(&mut self, order: order::Order) {
+        self.own_picks().sorted = order;
+        self.save_picks();
+        self.arrange();
+    }
+
     /// Brings favourites and categories in line with the playlist. Call it when either has changed.
     pub fn arrange(&mut self) {
         let none = Picks::default();
         let picks = self.picks.0.get(&self.account.id).unwrap_or(&none);
-        self.groups = picks.arrange(self.playlist.groups.iter().map(|g| g.name.as_str()));
+        let all = &self.playlist.groups;
+        self.groups = match picks.sorted {
+            order::Order::Own => picks.arrange(all.iter().map(|g| g.name.as_str())),
+            _ => (0..all.len()).collect(),
+        };
+        match picks.sorted {
+            order::Order::Own | order::Order::Playlist => {}
+            order::Order::Name => self.groups.sort_by_cached_key(|g| order::Order::key(&all[*g].search)),
+            order::Order::Reversed => self.groups.sort_by_cached_key(|g| std::cmp::Reverse(order::Order::key(&all[*g].search))),
+            order::Order::Most => self.groups.sort_by_key(|g| std::cmp::Reverse(all[*g].count(Section::All))),
+        }
         self.hidden = self.playlist.groups.iter().map(|g| picks.hidden.contains(&g.name)).collect();
         let mut left: HashMap<&str, usize> = picks.favourites.iter().enumerate().map(|(n, f)| (f.key.as_str(), n)).collect();
         let mut found = vec![];
@@ -838,6 +933,14 @@ pub fn watched_text(e: &Watched) -> String {
 pub fn left(ms: i64) -> String {
     let minutes = (ms + 59_999) / 60_000;
     if minutes >= 60 { format!("{} h {} min left", minutes / 60, minutes % 60) } else { format!("{minutes} min left") }
+}
+
+/// "1 h 45 min"
+pub fn length(seconds: u32) -> String {
+    let minutes = (seconds + 30) / 60;
+    if minutes >= 60 && minutes.is_multiple_of(60) {
+        format!("{} h", minutes / 60)
+    } else if minutes >= 60 { format!("{} h {} min", minutes / 60, minutes % 60) } else { format!("{} min", minutes.max(1)) }
 }
 
 /// "18,402"

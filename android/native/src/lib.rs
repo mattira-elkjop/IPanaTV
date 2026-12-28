@@ -1,15 +1,19 @@
 //! The core for the Android app: what `Core.kt` calls, and Android's safe for the key.
 #![cfg(target_os = "android")]
-use ipanatv_core::{accounts::{Account, Kind}, data::{self, Playlist}, net, secret::{self, Closed, Keeper}, store, tv::{Deed, Offer, Place, Play, Then, Tv}};
-use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue};
+use ipanatv_core::{accounts::{Account, Kind}, data::{self, Playlist}, names::{self, Names}, net, secret::{self, Closed, Keeper}, store, tv::{About, Deed, Offer, Place, Play, Then, Tv}};
+use jni::objects::{GlobalRef, JByteArray, JClass, JFloatArray, JLongArray, JObject, JObjectArray, JString, JValue};
 use jni::sys::{jboolean, jbyteArray, jint, jintArray, jlong, jobjectArray, jstring};
 use jni::{JNIEnv, JavaVM};
-use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::sync::{Mutex, MutexGuard, TryLockError, atomic::{AtomicBool, Ordering}};
 use std::time::Duration;
 
 static TV: Mutex<Option<Tv>> = Mutex::new(None);
 /// A newer playlist that waits to be shown.
 static NEWER: Mutex<Option<(String, Playlist)>> = Mutex::new(None);
+/// Names of series that were found, and wait for the same.
+static NAMES: Mutex<Option<(String, Names)>> = Mutex::new(None);
+/// Something plays, so the search for names has to end.
+static STOP: AtomicBool = AtomicBool::new(false);
 
 fn locked<T>(m: &'static Mutex<Option<T>>) -> MutexGuard<'static, Option<T>> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -145,10 +149,10 @@ export! {
 
 export! {
     /// Adds a playlist and shows it, if it can be fetched. Returns what is wrong, or nothing.
-    fn Java_io_github_mattira_1elkjop_ipanatv_Core_add(env, link: JString, user: JString, password: JString) -> jstring, or NOTHING, {
-        let [link, user, password] = [link, user, password].map(|s| text(&mut env, &s));
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_add(env, link: JString, user: JString, password: JString, guide: JString) -> jstring, or NOTHING, {
+        let [link, user, password, guide] = [link, user, password, guide].map(|s| text(&mut env, &s));
         let mut new = Account::new(if user.trim().is_empty() { Kind::M3u } else { Kind::Xtream });
-        (new.link, new.user, new.password) = (link, user, password);
+        (new.link, new.user, new.password, new.guide) = (link, user, password, guide);
         let done = new.check().map_err(str::to_string).and_then(|_| {
             let new = with(|tv| tv.known_as(new));
             let list = net::fetch_playlist(&new)?;
@@ -224,6 +228,54 @@ export! {
 }
 
 export! {
+    /// Whether the TV guide should be fetched again now.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_guideDue(_env, starting: jboolean) -> jboolean, or 0, {
+        with(|tv| tv.guide_due(starting != 0)) as jboolean
+    }
+}
+
+export! {
+    /// Takes the saved TV guide into use, or with `fetch` a new one. This is slow, beside whatever
+    /// else goes on. Returns what is wrong, or nothing.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_guide(env, fetch: jboolean) -> jstring, or NOTHING, {
+        let (account, links) = with(|tv| (tv.lib.account.clone(), tv.lib.account.guide_links(&tv.lib.playlist.guide_link)));
+        let got = if fetch != 0 { net::fetch_guides(&account, &links) } else { net::read_guides(&account) };
+        let problem = match got {
+            Ok(guide) => {
+                with(|tv| if tv.lib.account.id == account.id { tv.take_guide(guide) });
+                String::new()
+            }
+            Err(e) => e,
+        };
+        give(&env, &problem)
+    }
+}
+
+export! {
+    /// Looks for the names of series that have none, in the provider's lists. Slow. Whether there
+    /// may be some for `named`.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_findNames(_env) -> jboolean, or 0, {
+        STOP.store(false, Ordering::Relaxed);
+        let Some((account, had, (wanted, known))) = with(|tv| tv.nameless().map(|w| (tv.lib.account.clone(), tv.lib.names.clone(), w))) else { return 0 };
+        let found = names::search(&account, had.clone(), wanted, &known, &STOP);
+        let new = found != had;
+        if new {
+            *locked(&NAMES) = Some((account.id, found));
+        }
+        new as jboolean
+    }
+}
+
+export! {
+    /// Shows those names. `key` is the title that is chosen now: returns its row, or -1 if nothing has changed.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_named(env, key: JString) -> jint, or -1, {
+        let key = text(&mut env, &key);
+        let Some((id, names)) = locked(&NAMES).take() else { return -1 };
+        with(|tv| if tv.lib.account.id == id { tv.take_names(names, &key).map_or(-1, |r| r as jint) } else { -1 })
+    }
+}
+
+export! {
     /// Lets go of what was fetched, to have the memory for a film. It is saved: `load` shows it later.
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_drop(_env) -> (), or (), {
         *locked(&NEWER) = None;
@@ -231,11 +283,12 @@ export! {
 }
 
 export! {
-    /// The colours: background, panel, raised, line, text, muted, accent, accent as a line, on the accent, alert.
+    /// The colours: background, panel, raised, line, text, muted, accent, accent as a line, on the accent, alert, accent over the picture. Then the size of everything in percent.
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_colours(env) -> jintArray, or NOTHING, {
-        let c = with(|tv| tv.colours());
-        let all = [c.bg, c.panel, c.raised, c.line, c.text, c.muted, c.accent, c.accent_line, c.ink, c.alert];
-        numbers(&env, &all.map(|[r, g, b]| i32::from_be_bytes([255, r, g, b])))
+        let (c, size) = with(|tv| (tv.colours(), tv.size()));
+        let all = [c.bg, c.panel, c.raised, c.line, c.text, c.muted, c.accent, c.accent_line, c.ink, c.alert, c.on_picture()];
+        let all = all.map(|[r, g, b]| i32::from_be_bytes([255, r, g, b]));
+        numbers(&env, &all.into_iter().chain([(size * 100.0).round() as i32]).collect::<Vec<_>>())
     }
 }
 
@@ -256,6 +309,14 @@ export! {
 }
 
 export! {
+    /// Looks for titles with these words.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_search(env, words: JString) -> (), or (), {
+        let words = text(&mut env, &words);
+        with(|tv| tv.search(&words));
+    }
+}
+
+export! {
     /// What stands beside the list: name, note, and whether it has news.
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_side(env) -> jobjectArray, or NOTHING, {
         let all: Vec<String> = with(|tv| tv.side()).iter().map(|s| fields([&s.name, &s.note, yes(s.news)])).collect();
@@ -267,6 +328,13 @@ export! {
     /// Shows what an entry beside the list stands for, and returns the row to choose.
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_chooseSide(_env, n: jint) -> jint, or 0, {
         with(|tv| tv.choose_side(row_from(n)) as jint)
+    }
+}
+
+export! {
+    /// Moves an entry beside the list up or down. Returns where it is then.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_carry(_env, n: jint, down: jboolean) -> jint, or n, {
+        with(|tv| tv.carry(row_from(n), down != 0) as jint)
     }
 }
 
@@ -304,6 +372,56 @@ export! {
     }
 }
 
+fn about(env: &JNIEnv, a: About) -> jstring {
+    let part = a.part.map_or(String::new(), |p| ((p * 1000.0) as i32).to_string());
+    give(env, &fields([&a.title, &a.facts, &a.text, yes(a.waiting), &part]))
+}
+
+export! {
+    /// What a title is about: title, facts, text, whether more is on its way, and how far a programme
+    /// has come in thousandths. The provider may be asked, so only when the user stays on the title.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_about(env, row: jint, key: JString, whole: jboolean) -> jstring, or NOTHING, {
+        let key = text(&mut env, &key);
+        about(&env, with(|tv| { let row = tv.meant(row_from(row), &key); tv.about(row, whole != 0) }))
+    }
+}
+
+export! {
+    /// Changes when rows may say something new.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_news(_env) -> jint, or 0, {
+        with(|tv| tv.news()) as jint
+    }
+}
+
+export! {
+    /// The programmes of a channel in the TV guide: title, start and stop in seconds. Null while the
+    /// core is busy.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_programmes(env, row: jint, from: jlong, to: jlong) -> jobjectArray, or NOTHING, {
+        match quickly(|tv| tv.programmes(row_from(row), from, to)) {
+            Some(all) => {
+                let all: Vec<String> = all.iter().map(|(title, start, stop)| fields([title, &start.to_string(), &stop.to_string()])).collect();
+                strings(&mut env, &all)
+            }
+            None => NOTHING,
+        }
+    }
+}
+
+export! {
+    /// The same as `about` for a programme in the TV guide.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_programme(env, row: jint, start: jlong) -> jstring, or NOTHING, {
+        about(&env, with(|tv| tv.programme(row_from(row), start)))
+    }
+}
+
+export! {
+    /// The same for what is on now on the channel that plays. Without a title if that is not known.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_onNow(env, key: JString) -> jstring, or NOTHING, {
+        let key = text(&mut env, &key);
+        about(&env, with(|tv| tv.on_now(&key)))
+    }
+}
+
 export! {
     /// The name of the open series, or nothing.
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_series(env) -> jstring, or NOTHING, {
@@ -333,6 +451,9 @@ fn then(what: Option<Then>) -> [i32; 2] {
         Some(Then::Menu) => [2, 0],
         Some(Then::Play(row, begin)) => [if begin { 4 } else { 3 }, row as i32],
         Some(Then::Opened(row)) => [5, row as i32],
+        Some(Then::Settings) => [6, 0],
+        Some(Then::Begin) => [7, 0],
+        Some(Then::Carry(n)) => [8, n as i32],
     }
 }
 
@@ -379,21 +500,32 @@ export! {
 
 export! {
     /// Does what the menu offers. Returns what is to be done then, and the row that goes with it:
-    /// 0 nothing, 1 draw the lists, 2 show the next menu, 3 play, 4 play from the beginning, 5 a series was opened.
+    /// 0 nothing, 1 draw the lists, 2 show the next menu, 3 play, 4 play from the beginning, 5 a series was
+    /// opened, 6 show the settings, 7 begin anew because the playlist is gone.
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_choose(env, offer: jint, row: jint) -> jintArray, or NOTHING, {
         numbers(&env, &then(Some(with(|tv| tv.choose(row_from(offer), row_from(row))))))
     }
 }
 
-fn play(env: &JNIEnv, p: Option<Play>) -> jstring {
-    let p = p.map(|p| fields([&p.row.to_string(), &p.key, &p.title, yes(p.live), &p.start.to_string(), &p.length.to_string(), &p.url]));
+/// Plays what `find` finds.
+fn play(env: &JNIEnv, find: impl FnOnce(&mut Tv) -> Option<Play>) -> jstring {
+    STOP.store(true, Ordering::Relaxed);
+    let p = with(|tv| {
+        let p = find(tv)?;
+        let s = &tv.lib.settings;
+        let [audio, subtitle] = [&s.audio, &s.subtitle].map(|w| w.as_ref().map_or(String::new(), |w| format!("={w}")));
+        Some(fields([&p.row.to_string(), &p.key, &p.title, yes(p.live), &p.start.to_string(), &p.length.to_string(), &p.url, &p.next, yes(p.earlier), yes(p.listen), yes(s.next_episode), &audio, &subtitle]))
+    });
     give(env, &p.unwrap_or_default())
 }
 
 export! {
-    /// What to play for a row: row, key, title, live, start and length in milliseconds, and the address.
+    /// What to play for a row: row, key, title, live, start and length in milliseconds, the address,
+    /// the next episode, whether there is an earlier one, whether to tell `heard` how loud it is,
+    /// whether the next one follows by itself, and the languages of sound and subtitles that were
+    /// chosen last, with "=" before them.
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_play(env, row: jint, begin: jboolean) -> jstring, or NOTHING, {
-        play(&env, with(|tv| tv.play(row_from(row), begin != 0)))
+        play(&env, |tv| tv.play(row_from(row), begin != 0))
     }
 }
 
@@ -401,7 +533,53 @@ export! {
     /// The next or the earlier channel.
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_step(env, key: JString, forward: jboolean) -> jstring, or NOTHING, {
         let key = text(&mut env, &key);
-        play(&env, with(|tv| tv.step(&key, forward != 0)))
+        play(&env, |tv| tv.step(&key, forward != 0))
+    }
+}
+
+export! {
+    /// The next or the earlier episode, also if the list shows something else.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_beside(env, key: JString, forward: jboolean) -> jstring, or NOTHING, {
+        let key = text(&mut env, &key);
+        play(&env, |tv| tv.beside(&key, forward != 0))
+    }
+}
+
+export! {
+    /// The channel that played before this one.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_lastChannel(env) -> jstring, or NOTHING, {
+        play(&env, Tv::last_channel)
+    }
+}
+
+export! {
+    /// Remembers a language that was chosen for the sound or the subtitles, or nothing for none.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_prefer(env, subtitles: jboolean, name: JString) -> (), or (), {
+        let name = text(&mut env, &name);
+        with(|tv| tv.prefer(subtitles != 0, &name));
+    }
+}
+
+export! {
+    /// Follows a film or episode while it plays: the place, whether a jump goes on, how loud it has
+    /// been since the last call by time, and its chapters as name, start and end. Returns where a
+    /// skip of the intro leads now, or -1, and 1 if that is new enough to show by itself.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_heard(env, position: jlong, busy: jboolean, times: JLongArray, peaks: JFloatArray, chapters: JObjectArray) -> jintArray, or NOTHING, {
+        let count = env.get_array_length(&times).unwrap_or(0).min(env.get_array_length(&peaks).unwrap_or(0)) as usize;
+        let (mut t, mut p) = (vec![0i64; count], vec![0f32; count]);
+        let read = env.get_long_array_region(&times, 0, &mut t).is_ok() && env.get_float_array_region(&peaks, 0, &mut p).is_ok();
+        let levels = if read { t.into_iter().zip(p).collect() } else { vec![] };
+        let mut marks = vec![];
+        for n in 0..env.get_array_length(&chapters).unwrap_or(0) {
+            let Ok(s) = env.get_object_array_element(&chapters, n) else { break };
+            let s = text(&mut env, &JString::from(s));
+            let f: Vec<&str> = s.split(APART).collect();
+            if let [name, start, end] = f[..] {
+                marks.push((name.to_string(), start.parse().unwrap_or(0), end.parse().unwrap_or(0)));
+            }
+        }
+        let offer = with(|tv| tv.heard(position, busy != 0, levels, &marks));
+        numbers(&env, &offer.map_or([-1, 0], |(to, new)| [to as i32, new as i32]))
     }
 }
 
@@ -422,27 +600,37 @@ export! {
 }
 
 export! {
-    /// Name and value of every setting.
+    /// Name and value of every setting. Without a value it is a heading.
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_settings(env) -> jobjectArray, or NOTHING, {
-        let all: Vec<String> = with(|tv| tv.settings()).iter().map(|(name, value)| fields([name, value])).collect();
+        let all: Vec<String> = with(|tv| tv.settings()).iter().map(|s| s.value.as_ref().map_or(s.name.to_string(), |v| fields([s.name, v]))).collect();
         strings(&mut env, &all)
     }
 }
 
 export! {
-    /// Changes a setting to its next value.
-    fn Java_io_github_mattira_1elkjop_ipanatv_Core_change(_env, n: jint) -> (), or (), {
-        with(|tv| tv.change(row_from(n)))
+    /// Pressing a setting. What to do then, as `choose`.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_change(env, n: jint) -> jintArray, or NOTHING, {
+        numbers(&env, &then(Some(with(|tv| tv.change(row_from(n))))))
+    }
+}
+
+export! {
+    /// The menu that asks whether the playlist in use shall go.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_removal(env) -> jobjectArray, or NOTHING, {
+        let offers = with(|tv| tv.removal().to_vec());
+        menu(&mut env, &offers)
     }
 }
 
 export! {
     /// How many titles, what there is to tell, the state of the playlist, whether there are several
-    /// playlists, and how many milliseconds a channel is fetched ahead.
+    /// playlists, how many milliseconds a channel is fetched ahead, whether to tell about the chosen
+    /// title, which channels the TV guide shows, and whether to look for new versions.
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_status(env) -> jobjectArray, or NOTHING, {
         let all = with(|tv| {
             let [count, note, state] = tv.status();
-            [count, note, state, yes(tv.next_account().is_some()).into(), ((tv.lib.settings.live_buffer * 1000.0) as i32).to_string()]
+            let s = &tv.lib.settings;
+            [count, note, state, yes(tv.next_account().is_some()).into(), ((s.live_buffer * 1000.0) as i32).to_string(), yes(!s.compact).into(), tv.guide_name(), yes(s.update_check).into()]
         });
         strings(&mut env, &all)
     }

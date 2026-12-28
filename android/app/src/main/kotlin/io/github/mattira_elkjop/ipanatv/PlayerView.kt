@@ -30,9 +30,24 @@ interface Around {
     fun record(play: Play, position: Long, length: Long)
     fun step(play: Play, forward: Boolean)
     fun menu(play: Play)
+    /** The next or the earlier episode. */
+    fun beside(play: Play, forward: Boolean)
+    /** The channel before this one. */
+    fun lastChannel()
+    /** The list over the picture. */
+    fun channels()
+    fun choose(name: String, all: List<Entry>)
+    /** Remembers a language for the sound or the subtitles. */
+    fun prefer(subtitles: Boolean, language: String)
+    fun onNow(play: Play, then: (About) -> Unit)
+    /** Where a skip of the intro leads now, or -1, and whether to show that by itself. */
+    fun heard(position: Long, busy: Boolean, levels: Levels, chapters: Array<String>, then: (Long, Boolean) -> Unit)
     /** The player is to be closed. `over` tells that it came to its end. */
     fun close(over: Boolean)
 }
+
+/** An entry of a menu: a heading or a line if it does nothing. */
+class Entry(val name: String, val icon: Icon? = null, val more: Boolean = false, val on: Boolean = false, val press: (() -> Unit)?)
 
 /**
  * The whole screen as a player. It keeps the place in the watch history, connects again when a
@@ -41,7 +56,7 @@ interface Around {
 @SuppressLint("ViewConstructor")
 class PlayerView(private val activity: MainActivity, private val look: Look, private val around: Around, before: PlayerView?) : FrameLayout(activity) {
     private val main = Handler(Looper.getMainLooper())
-    private val dp = resources.displayMetrics.density
+    private val dp = resources.displayMetrics.density * size
     private val bar = Bar()
 
     var play: Play? = null
@@ -79,11 +94,30 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
     private var memory = ""
     private var measured = 0L
 
+    private var wish = Wish(null, null)
+    private val words = Words(activity)
+    /** The buttons below the title, and which one is chosen: -1 while the keys move in the film. */
+    private var buttons = listOf<Pair<String, () -> Unit>>()
+    private var button = -1
+    /** Where a skip of the intro leads, or -1, and whether that is new. */
+    private var skip = -1L
+    private var skipNew = false
+    private var listened = 0L
+    /** When the next episode starts or the player closes, after the end of this one. */
+    private var after = 0L
+    /** Episodes that have started by themselves, one after the other. */
+    private var alone = 0
+    private var now: About? = null
+    private var asked = 0L
+    private var sleep = 0L
+    private var sleepAtEnd = false
+
     init {
         setBackgroundColor(Color.BLACK)
         isFocusable = true
         isFocusableInTouchMode = true
         defaultFocusHighlightEnabled = false
+        addView(words, LayoutParams(MATCH_PARENT, MATCH_PARENT, Gravity.CENTER))
         addView(bar, LayoutParams(MATCH_PARENT, MATCH_PARENT))
         addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob -> if (r - l != or - ol || b - t != ob - ot) post { fit() } }
         setOnClickListener { press() }
@@ -98,7 +132,14 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
     fun open(p: Play, ahead: Int) {
         remember()
         play = p
-        this.ahead = ahead
+        // A film may take what it needs. It is a channel that has to start at once.
+        this.ahead = if (p.live) ahead else 2000
+        wish = Wish(p.audio, p.subtitle)
+        button = -1
+        skip = -1
+        after = 0
+        now = null
+        asked = 0
         position = p.start
         length = p.length
         good = 0
@@ -126,7 +167,8 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             addView(view, 0, LayoutParams(MATCH_PARENT, MATCH_PARENT, Gravity.CENTER))
             surface = view
             val from = if (p.live) 0 else position
-            val e = if (vlc) Vlc(context, view, p.link, from, ahead) else Media3(context, view, p.link, from, ahead)
+            words.show(listOf())
+            val e = if (vlc) Vlc(context, view, p.link, from, ahead, wish) else Media3(context, view, words, p.link, from, ahead, wish)
             engine = e
             e.reshaped = { fit() }
             fit()
@@ -155,7 +197,10 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             s > width / height.toFloat() -> width to (width / s).toInt()
             else -> (height * s).toInt() to height
         }
-        if (view.layoutParams.width != w || view.layoutParams.height != h) view.layoutParams = LayoutParams(w, h, Gravity.CENTER)
+        if (view.layoutParams.width != w || view.layoutParams.height != h) {
+            view.layoutParams = LayoutParams(w, h, Gravity.CENTER)
+            words.layoutParams = LayoutParams(w, h, Gravity.CENTER)
+        }
     }
 
     /** Ends what plays. Its picture goes when its connection has. */
@@ -209,7 +254,17 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
     private fun follow() {
         val p = play ?: return
         val time = now()
+        if (sleep in 1..time) return around.close(false)
+        if (after > 0) {
+            if (time < after) return
+            after = 0
+            return if (p.follow && alone < ALONE) { alone++; around.beside(p, true) } else around.close(true)
+        }
         if (again in 1..time) return begin()
+        if (p.live && time - asked > 30_000) {
+            asked = time
+            around.onNow(p) { if (play === p) { now = it.takeIf { it.title.isNotEmpty() }; bar.invalidate() } }
+        }
         val e = engine ?: return
         if (time - measured > 5000) {
             measured = time
@@ -235,6 +290,18 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         if (target < 0 && !p.live && e.position > 0) position = e.position
         stuck = if (e.waiting && !paused) (if (stuck == 0L) time else stuck) else 0
         if (time - saved > 10_000 && !paused) remember()
+        if (!p.live && time - listened >= 500) {
+            listened = time
+            val levels = if (p.listen) e.levels() else Levels(LongArray(0), FloatArray(0))
+            val marks = e.chapters
+            if (p.listen || marks.isNotEmpty()) around.heard(position, target >= 0, levels, marks) { to, new ->
+                if (play === p) {
+                    if ((to >= 0) != (skip >= 0) || new != skipNew) bar.invalidate()
+                    skip = to
+                    skipNew = new && to >= 0
+                }
+            }
+        }
     }
 
     /** The stream ended: at the end of a film, or because the connection was lost. */
@@ -242,7 +309,12 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         if (again > 0 || message.isNotEmpty() && tries >= 6) return
         if (!p.live && e.ended && length > 0 && position >= length / 100 * 95) {
             position = length
-            return around.close(true)
+            remember()
+            skip = -1
+            if (sleepAtEnd || p.next.isEmpty()) return around.close(true)
+            // A night's sleep must not mark a whole season as watched.
+            after = now() + if (p.follow && alone < ALONE) 8000 else if (p.follow) 600_000 else 20_000
+            return
         }
         tries++
         if (tries < 6) {
@@ -260,6 +332,21 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val down = event.action == KeyEvent.ACTION_DOWN
         val p = play ?: return super.dispatchKeyEvent(event)
+        if (down) alone = 0
+        // Among the buttons
+        if (button >= 0 && after == 0L) when (event.keyCode) {
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                if (down) button = (button + if (event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT) -1 else 1).coerceIn(0, buttons.size - 1)
+                show()
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> {
+                if (!down) button = -1
+                show()
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_DOWN -> return true
+        }
         when (event.keyCode) {
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> when {
                 down && event.repeatCount == 0 -> held = false
@@ -271,28 +358,128 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
                 !down && !held && event.eventTime - event.downTime < 2000 && isFocused -> press()
             }
             KeyEvent.KEYCODE_MENU -> if (!down) around.menu(p)
-            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> if (down) jump(-1, event.repeatCount)
-            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> if (down) jump(1, event.repeatCount)
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> if (down) if (p.live) { if (event.repeatCount == 0) around.channels() } else jump(-1, event.repeatCount)
+            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> if (down) if (p.live) { if (event.repeatCount == 0) around.lastChannel() } else jump(1, event.repeatCount)
+            KeyEvent.KEYCODE_DPAD_DOWN -> if (down && event.repeatCount == 0) if (p.live) step(p, true) else toButtons()
+            KeyEvent.KEYCODE_LAST_CHANNEL -> if (down && p.live && event.repeatCount == 0) around.lastChannel()
+            KeyEvent.KEYCODE_GUIDE -> if (!down && p.live) around.channels()
             KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_MEDIA_PREVIOUS -> if (down && event.repeatCount == 0) step(p, false)
-            KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_MEDIA_NEXT -> if (down && event.repeatCount == 0) step(p, true)
+            KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_MEDIA_NEXT -> if (down && event.repeatCount == 0) step(p, true)
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> if (down && event.repeatCount == 0) press()
             KeyEvent.KEYCODE_MEDIA_PLAY -> if (down && paused) press()
             KeyEvent.KEYCODE_MEDIA_PAUSE -> if (down && !paused) press()
-            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_MEDIA_STOP -> if (!down && !event.isCanceled) around.close(false)
+            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_MEDIA_STOP -> if (!down && !event.isCanceled) around.close(after > 0)
             else -> return super.dispatchKeyEvent(event)
         }
         return true
     }
 
     private fun show() {
-        until = now() + 5000
+        until = now() + if (button >= 0) 10_000 else 5000
         bar.invalidate()
     }
 
-    private fun step(p: Play, forward: Boolean) = if (p.live) around.step(p, forward) else show()
+    private fun step(p: Play, forward: Boolean) = when {
+        p.live -> around.step(p, forward)
+        // The key for the title before or after this one. Up only shows the place.
+        forward && p.next.isNotEmpty() -> around.beside(p, true)
+        else -> show()
+    }
+
+    // What can be chosen
+
+    private fun toButtons() {
+        val p = play ?: return
+        val e = engine
+        buttons = listOfNotNull(
+            if (skip >= 0) "Skip intro" to { skipIntro() } else null,
+            if (p.next.isNotEmpty()) "Next episode" to { around.beside(p, true) } else null,
+            if (p.earlier) "Earlier episode" to { around.beside(p, false) } else null,
+            if (e != null && e.texts.isNotEmpty()) "Subtitles" to { chooseText() } else null,
+            if (e != null && e.sounds.size > 1) "Sound" to { chooseSound() } else null,
+            if (good > 0 && length > 0) "From the beginning" to { button = -1; to(0) } else null,
+            "More" to { around.menu(p) },
+        )
+        button = 0
+        show()
+    }
+
+    private fun skipIntro() {
+        if (skip < 0) return
+        button = -1
+        to(skip)
+        skip = -1
+        skipNew = false
+    }
+
+    /** To this place at once. */
+    private fun to(place: Long) {
+        target = place
+        jumped = 0
+        main.removeCallbacks(go)
+        go.run()
+        show()
+    }
+
+    private fun chooseSound() {
+        val e = engine ?: return
+        around.choose("Sound", e.sounds.map { t ->
+            Entry(t.name, on = t.on) {
+                e.sound(t.id)
+                wish = Wish(t.language, wish.subtitle)
+                around.prefer(false, t.language)
+            }
+        })
+    }
+
+    private fun chooseText() {
+        val e = engine ?: return
+        val all = e.texts
+        fun set(t: Track?) {
+            e.text(t?.id)
+            if (t == null) words.show(listOf())
+            wish = Wish(wish.audio, t?.language ?: "")
+            around.prefer(true, t?.language ?: "")
+        }
+        around.choose("Subtitles", listOf(Entry("Off", on = all.none { it.on }) { set(null) }) + all.map { t -> Entry(t.name, on = t.on) { set(t) } })
+    }
+
+    private fun chooseSleep() {
+        fun set(ms: Long, end: Boolean) {
+            sleep = if (ms > 0) now() + ms else 0
+            sleepAtEnd = end
+        }
+        val live = play?.live ?: true
+        around.choose("Sleep timer", listOf(Entry("Off", on = sleep == 0L && !sleepAtEnd) { set(0, false) }) +
+            (if (live) listOf() else listOf(Entry("When this ends", on = sleepAtEnd) { set(0, true) })) +
+            listOf(15L, 30L, 60L, 90L).map { Entry("After $it minutes") { set(it * 60_000, false) } })
+    }
+
+    /** What the menu offers while this plays. */
+    fun entries(): List<Entry> {
+        val p = play ?: return listOf()
+        val e = engine
+        return listOfNotNull(
+            if (e != null && e.sounds.size > 1) Entry("Sound: ${e.sounds.firstOrNull { it.on }?.name ?: "none"}", more = true) { chooseSound() } else null,
+            if (e != null && e.texts.isNotEmpty()) Entry("Subtitles: ${e.texts.firstOrNull { it.on }?.name ?: "off"}", more = true) { chooseText() } else null,
+            Entry("Sleep timer: " + if (sleepAtEnd) "when this ends" else if (sleep > 0) "in ${(sleep - now()) / 60_000 + 1} min" else "off", more = true) { chooseSleep() },
+            // Each plays some things that the other can't, or misses a sound or subtitles.
+            if (e != null) Entry("Play it with ${if (vlc) "Media3" else "VLC"} instead") { tries = 0; vlc = !vlc; begin() } else null,
+            if (p.live) Entry("Back to the last channel") { around.lastChannel() } else null,
+        )
+    }
 
     private fun press() {
         val p = play ?: return
+        if (after > 0) {
+            after = 0
+            return around.beside(p, true)
+        }
+        if (button >= 0) {
+            buttons.getOrNull(button)?.second?.invoke()
+            return
+        }
+        if (skipNew) return skipIntro()
         val shown = until > now()
         show()
         if (message.isNotEmpty() && again == 0L) {
@@ -313,6 +500,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
      *  place is found, because each jump costs the provider a new connection. */
     private fun jump(way: Int, repeat: Int) {
         val p = play ?: return
+        if (after > 0) return
         show()
         if (p.live || good == 0L || length <= 0) return
         // A held key repeats some 20 times a second, which is too fast to follow.
@@ -354,25 +542,77 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
                 stuck > 0 && time - stuck > 1500 -> "Waiting for the provider… ${(time - stuck) / 1000} s"
                 else -> ""
             }
-            if (say.isEmpty() && !paused && target < 0 && time > until) return
+            if (until <= time) button = -1
+            val shown = say.isNotEmpty() || paused || target >= 0 || time <= until
+            val dozing = if (sleep > 0 && sleep - time < 60_000) "The sleep timer stops this in ${(sleep - time) / 1000 + 1} s" else ""
+            val on = now
+            val choosing = button >= 0
+            val high = (if (choosing) 158 else if (p.live && on != null) 142 else 112) * dp
+            words.covered = if (shown && after == 0L) high else 0f
+            if (after > 0) return end(c, p, time)
+            if (skipNew && button < 0) {
+                val bottom = height - if (shown) 130 * dp else 40 * dp
+                box.set(width - 250 * dp, bottom - 46 * dp, width - 40 * dp, bottom)
+                look.fill(c, box, look.accent)
+                look.textMiddle(c, box.centerX(), box.centerY(), "Skip intro: press OK", 17f, look.ink, true)
+            }
+            if (!shown) {
+                if (dozing.isNotEmpty()) look.textEnd(c, width - 40 * dp, 40 * dp, dozing, 17f, look.glow, true)
+                return
+            }
             val side = 40 * dp
-            val high = 112 * dp
             box.set(0f, height - high, width.toFloat(), height.toFloat())
-            look.fill(c, box, 0xD9121214.toInt(), 0f)
-            val y = height - high
+            look.fill(c, box, 0xE6121214.toInt(), 0f)
+            var y = height - high + 30 * dp
             val end = if (p.live) "" else if (length > 0) "${clock(if (target >= 0) target else position)} / ${clock(length)}" else clock(position)
-            val taken = look.textEnd(c, width - side, y + 30 * dp, end, 18f, 0xFFF3F3F4.toInt())
+            val taken = look.textEnd(c, width - side, y, end, 18f, WHITE)
             var x = side
             if (paused || say.isEmpty() && !p.live) {
-                look.icon(c, if (paused) Icon.PAUSE else Icon.PLAY, x + 9 * dp, y + 30 * dp, 22f, look.accentLine)
+                look.icon(c, if (paused) Icon.PAUSE else Icon.PLAY, x + 9 * dp, y, 22f, look.glow)
                 x += 30 * dp
             }
-            look.text(c, x, y + 30 * dp, width - side - x - taken - 20 * dp, p.title, 21f, 0xFFF3F3F4.toInt(), true)
-            if (!p.live && length > 0) look.progress(c, side, y + 54 * dp, width - side, (if (target >= 0) target else position) / length.toFloat(), look.accentLine, 0xFF4A4A4E.toInt(), 4f)
+            look.text(c, x, y, width - side - x - taken - 20 * dp, if (p.live && on != null) on.title else p.title, 21f, WHITE, true)
+            if (p.live && on != null) {
+                y += 28 * dp
+                look.text(c, side, y, width - 2 * side, on.facts, 15f, 0xFFC8C9CB.toInt())
+                look.progress(c, side, y + 20 * dp, width - side, on.part, look.glow, 0xFF4A4A4E.toInt(), 4f)
+            } else if (!p.live && length > 0) {
+                look.progress(c, side, y + 24 * dp, width - side, (if (target >= 0) target else position) / length.toFloat(), look.glow, 0xFF4A4A4E.toInt(), 4f)
+            }
+            y += (if (p.live && on != null) 46 else 52) * dp
+            if (choosing) {
+                x = side
+                buttons.forEachIndexed { n, (name, _) ->
+                    val wide = look.width(name, 16f, true) + 32 * dp
+                    box.set(x, y - 8 * dp, x + wide, y + 32 * dp)
+                    look.fill(c, box, if (n == button) look.accent else 0xFF2C2D31.toInt())
+                    look.textMiddle(c, box.centerX(), box.centerY(), name, 16f, if (n == button) look.ink else WHITE, true)
+                    x += wide + 10 * dp
+                }
+                return
+            }
             val about = e?.about() ?: ""
             val state = listOf(e?.name ?: "", about, if (first > 0) "first picture after ${first / 100 / 10.0} s" else "", memory).filter { it.isNotEmpty() }.joinToString("  ·  ")
-            val said = if (say.isEmpty()) 0f else look.text(c, side, y + 82 * dp, width - 2 * side, say, 16f, look.accentLine) + 24 * dp
-            look.text(c, side + said, y + 82 * dp, width - 2 * side - said, state, 13.5f, 0xFFA0A1A3.toInt())
+            val tell = say.ifEmpty { dozing }
+            val said = if (tell.isEmpty()) 0f else look.text(c, side, y, width - 2 * side, tell, 16f, look.glow) + 24 * dp
+            look.text(c, side + said, y, width - 2 * side - said, state, 13f, 0xFF85868A.toInt())
         }
+
+        /** After the end of an episode: what comes next. */
+        private fun end(c: Canvas, p: Play, time: Long) {
+            box.set(width / 2 - 300 * dp, height / 2 - 78 * dp, width / 2 + 300 * dp, height / 2 + 78 * dp)
+            look.fill(c, box, look.panel, 12f)
+            val (x, room) = box.left + 28 * dp to box.width() - 56 * dp
+            val head = if (p.follow && alone >= ALONE) "Still watching?" else if (p.follow) "The next episode starts in ${(after - time) / 1000 + 1} s" else "Next episode"
+            look.text(c, x, box.top + 34 * dp, room, head, 17f, look.accentLine, true)
+            look.text(c, x, box.top + 72 * dp, room, p.next, 21f, look.text, true)
+            look.text(c, x, box.top + 116 * dp, room, "OK plays it now. Back goes to the lists.", 15f, look.muted)
+        }
+    }
+
+    private companion object {
+        const val WHITE = 0xFFF3F3F4.toInt()
+        /** So many episodes start by themselves until somebody touches the remote control. */
+        const val ALONE = 3
     }
 }

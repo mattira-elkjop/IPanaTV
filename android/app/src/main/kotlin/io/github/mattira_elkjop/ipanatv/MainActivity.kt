@@ -38,9 +38,13 @@ import java.util.concurrent.TimeUnit
 class App : Application()
 
 /** The places in the rail at the left. The core knows all but the last. */
-private val PLACES = listOf(Icon.LIVE to "Live", Icon.MOVIES to "Movies", Icon.SERIES to "Series", Icon.STAR to "Favourites", Icon.CLOCK to "Continue", Icon.SETTINGS to "Settings")
-private const val CONTINUE = 4
-private const val SETTINGS = 5
+private val PLACES = listOf(Icon.SEARCH to "Search", Icon.LIVE to "Live", Icon.GUIDE to "Guide", Icon.MOVIES to "Movies", Icon.SERIES to "Series", Icon.STAR to "Favourites", Icon.CLOCK to "Continue", Icon.SETTINGS to "Settings")
+private const val SEARCH = 0
+private const val LIVE = 1
+private const val GUIDE = 2
+private const val FAVOURITES = 5
+private const val CONTINUE = 6
+private const val SETTINGS = 7
 
 class MainActivity : Activity(), Around {
     private val main = Handler(Looper.getMainLooper())
@@ -48,23 +52,25 @@ class MainActivity : Activity(), Around {
     private val work = Executors.newSingleThreadExecutor()
     /** And fetches beside that, so that the lists and the watch history never wait for a provider. */
     private val net = Executors.newSingleThreadExecutor()
-    private val dp get() = resources.displayMetrics.density
+    private val dp get() = resources.displayMetrics.density * size
     private lateinit var look: Look
     private lateinit var images: Images
     private lateinit var root: FrameLayout
+    private lateinit var updates: Updates
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         root = FrameLayout(this)
         setContentView(root)
         images = Images(File(cacheDir, "images")) { if (built) list.invalidate() }
-        look = Look(intArrayOf(0x14161A, 0x1C1E22, 0x292B2F, 0x3A3B3F, 0xF3F3F4, 0x95969A, 0xFFC24A, 0xFFC24A, 0, 0xFF7A5C).map { it or (0xFF shl 24) }.toIntArray(), dp)
+        updates = Updates(this) { updated() }
+        look = Look(intArrayOf(0x14161A, 0x1C1E22, 0x292B2F, 0x3A3B3F, 0xF3F3F4, 0x95969A, 0xFFC24A, 0xFFC24A, 0, 0xFF7A5C, 0xFFC24A).map { it or (0xFF shl 24) }.toIntArray(), dp)
         start()
     }
 
     private fun start() {
         message("Opening…")
-        later({ Core.start(filesDir.path, Safe::class.java).also { look = Look(Core.colours(), dp) } }) { there ->
+        later({ Core.start(filesDir.path, Safe::class.java).also { look = coloured(Core.colours()) } }) { there ->
             when (there) {
                 0 -> login()
                 1 -> open("Opening the playlist…") { Core.load("") }
@@ -79,13 +85,19 @@ class MainActivity : Activity(), Around {
         main.post { if (!isDestroyed) then(result) }
     }
 
+    /** The colours and the size that the user has chosen. */
+    private fun coloured(all: IntArray): Look {
+        size = all[11] / 100f
+        return Look(all, dp)
+    }
+
     private fun px(n: Int) = (n * dp).toInt()
 
     // Pages of their own: what goes on, and the login
 
     private fun label(text: String, size: Float, color: Int = look.text) = TextView(this).apply {
         this.text = text
-        setTextSize(TypedValue.COMPLEX_UNIT_DIP, size)
+        setTextSize(TypedValue.COMPLEX_UNIT_PX, size * dp)
         setTextColor(color)
     }
 
@@ -124,10 +136,10 @@ class MainActivity : Activity(), Around {
     }
 
     /** `can` tells that there is a playlist to go back to. */
-    private fun login(problem: String = "", typed: List<String> = listOf("", "", ""), can: Boolean = false) {
+    private fun login(problem: String = "", typed: List<String> = listOf("", "", "", ""), can: Boolean = false) {
         val page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(px(150), px(28), px(150), 0)
+            setPadding(px(150), px(20), px(150), 0)
         }
         fun add(view: View, above: Int, width: Int = MATCH_PARENT) = page.addView(view, LinearLayout.LayoutParams(width, WRAP_CONTENT).apply { topMargin = px(above) })
         add(label("Your playlist", 26f), 0)
@@ -136,27 +148,30 @@ class MainActivity : Activity(), Around {
             this.hint = hint
             setText(typed[n])
             inputType = InputType.TYPE_CLASS_TEXT or type
+            // Fields for passwords have another one by themselves.
+            typeface = android.graphics.Typeface.DEFAULT
             setSingleLine()
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17f)
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, 17f * dp)
             setTextColor(look.text)
             setHintTextColor(look.muted)
-            setPadding(px(14), px(11), px(14), px(11))
+            setPadding(px(14), px(9), px(14), px(9))
             background = box(look.panel, look.line)
             setOnFocusChangeListener { _, on -> background = box(look.panel, if (on) look.accentLine else look.line) }
-            add(this, 10)
+            add(this, 8)
         }
         val link = field("Playlist link, or the server's address", InputType.TYPE_TEXT_VARIATION_URI, 0)
         val user = field("Username (not needed with a playlist link)", InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD, 1)
         val password = field("Password (not needed with a playlist link)", InputType.TYPE_TEXT_VARIATION_PASSWORD, 2)
+        val guide = field("TV guide link (only if your playlist names none)", InputType.TYPE_TEXT_VARIATION_URI, 3)
         add(label("Open", 17f, look.ink).apply {
             isFocusable = true
             setPadding(px(26), px(11), px(26), px(11))
             background = box(look.accent, look.accent)
             setOnFocusChangeListener { _, on -> background = box(look.accent, if (on) look.text else look.accent) }
             setOnClickListener {
-                val all = listOf(link, user, password).map { it.text.toString() }
+                val all = listOf(link, user, password, guide).map { it.text.toString() }
                 message("Fetching the playlist…")
-                val get = { Core.add(all[0], all[1], all[2]) }
+                val get = { Core.add(all[0], all[1], all[2], all[3]) }
                 net.execute {
                     val wrong = get()
                     main.post { if (!isDestroyed) if (wrong.isEmpty()) build() else login(wrong, all, can) }
@@ -199,24 +214,30 @@ class MainActivity : Activity(), Around {
     private lateinit var empty: TextView
     private lateinit var status: View
     private lateinit var sideColumn: View
+    private lateinit var details: View
+    private lateinit var search: EditText
+    private lateinit var guide: Timeline
     private var places = intArrayOf(0)
     private var sides = listOf<Side>()
     private var headings = setOf<Int>()
     private var covers = false
     private var series = ""
-    private var said = listOf("", "", "", "", "2000")
+    private var said = listOf("", "", "", "", "2000", "", "", "")
+    /** What the chosen title is about, above the list. */
+    private var about: About? = null
+    private var news = 0
     private val rows = LruCache<Int, Row>(300)
     /** The settings are shown in place of a list. */
-    private var settings: List<Pair<String, String>>? = null
+    private var settings: List<Line>? = null
 
     private fun build() {
-        look = Look(Core.colours(), dp)
+        look = coloured(Core.colours())
         images.again()
         page(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(px(6), px(12), px(20), px(4))
             val columns = LinearLayout(context)
-            rail = Lines(context, 58f, 4f, ::drawPlace)
+            rail = Lines(context, 53f, 4f, ::drawPlace)
             columns.addView(rail, LinearLayout.LayoutParams(px(84), MATCH_PARENT))
             heading = label("", 20f).apply { setPadding(px(12), 0, 0, 0); setSingleLine() }
             side = Lines(context, 40f, 2f, ::drawSide)
@@ -228,12 +249,20 @@ class MainActivity : Activity(), Around {
             columns.addView(sideColumn, LinearLayout.LayoutParams(px(226), MATCH_PARENT).apply { leftMargin = px(8) })
             title = label("", 22f).apply { setPadding(px(8), 0, 0, 0); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END }
             list = Lines(context, ROW, 2f, ::drawRow)
+            details = object : View(context) {
+                override fun onDraw(c: Canvas) = drawDetails(c, width.toFloat())
+            }.apply { visibility = View.GONE }
+            search = searchField()
+            guide = Timeline(context, look, ::drawChannel).apply { visibility = View.GONE }
             empty = label("", 17f, look.muted).apply { setPadding(px(8), px(10), 0, 0); visibility = View.GONE }
             columns.addView(LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 addView(title, LinearLayout.LayoutParams(MATCH_PARENT, px(38)))
+                addView(search, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = px(8) })
+                addView(details, LinearLayout.LayoutParams(MATCH_PARENT, px(DETAILS)))
                 addView(empty, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
                 addView(list, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+                addView(guide, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
             }, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f).apply { leftMargin = px(14) })
             addView(columns, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
             status = object : View(context) {
@@ -247,25 +276,34 @@ class MainActivity : Activity(), Around {
         rail.skip = { it < places.size - 1 && places[it + 1] == 0 }
         rail.say = { PLACES[it].second }
         rail.moved = { n -> if (n != SETTINGS) soon { go(n, false) } }
+        guide.press = { n -> later({ Core.press(n, "") }) { act(it) } }
+        guide.hold = { openMenu(row(it), -1) }
+        guide.edge = { rail.requestFocus() }
+        guide.moved = { tellAbout() }
         rail.press = { go(it, true) }
         rail.hold = { openMenu(null, -1) }
-        rail.edge = { if (it > 0) if (rail.at == SETTINGS && settings == null) go(SETTINGS, true) else now { if (settings != null) list.requestFocus() else side.requestFocus() } }
+        rail.edge = { if (it > 0) if (rail.at == SETTINGS && settings == null) go(SETTINGS, true) else now { when { settings != null -> list.requestFocus(); guiding -> guide.requestFocus(); places[0] == SEARCH && list.count == 0 -> search.requestFocus(); else -> side.requestFocus() } } }
         side.say = { sides.getOrNull(it)?.run { "$name $note" } ?: "" }
+        list.above = { if (search.visibility == View.VISIBLE) search.requestFocus() }
         side.moved = { n -> if (places[0] != CONTINUE || n < 2) soon(if (series.isEmpty()) 250 else 0) { chooseSide(n, false) } }
         side.press = { chooseSide(it, true) }
         side.hold = { openMenu(null, it) }
-        side.edge = { if (it < 0) rail.requestFocus() else now { if (list.count > 0) list.requestFocus() } }
+        side.edge = { if (it < 0) rail.requestFocus() else now { into() } }
         list.skip = { settings == null && it in headings }
-        list.say = { n -> settings?.getOrNull(n)?.run { "$first $second" } ?: row(n)?.run { "$number $title $beside $end" } ?: "" }
-        list.press = { n -> if (settings != null) change(n) else row(n)?.let { r -> later({ Core.press(n, r.key) }) { act(it) } } }
+        list.say = { n -> settings?.getOrNull(n)?.run { "$name $value" } ?: row(n)?.run { "$number $title $beside $end" } ?: "" }
+        list.press = { n -> if (settings != null) settings?.getOrNull(n)?.press?.invoke() else row(n)?.let { r -> later({ Core.press(n, r.key) }) { act(it) } } }
         list.hold = { n -> openMenu(if (settings == null) row(n) else null, -1) }
         list.edge = { if (it < 0) if (settings != null) rail.requestFocus() else side.requestFocus() }
         list.moved = ::moved
         empty.text = "Opening…"
         empty.visibility = View.VISIBLE
-        update { 0 }
+        about = null
+        update({ into() }) { 0 }
         list.requestFocus()
-        if (!refreshing) later({ Core.due(true) }) { if (it) refresh() }
+        background(true)
+        main.removeCallbacks(lookForUpdate)
+        // The app has long opened by then, and a channel has probably started.
+        main.postDelayed(lookForUpdate, 10_000)
         main.removeCallbacks(minute)
         main.postDelayed(minute, 60_000)
     }
@@ -275,10 +313,222 @@ class MainActivity : Activity(), Around {
         override fun run() {
             if (!built) return
             status.invalidate()
-            if (player == null && !refreshing) later({ Core.due(false) }) { if (it && player == null) refresh() }
+            // Programmes have ended meanwhile.
+            if (player == null && settings == null && places[0] in listOf(LIVE, GUIDE, FAVOURITES)) again()
+            background(false)
             main.postDelayed(this, 60_000)
         }
     }
+
+    private val lookForUpdate = object : Runnable {
+        override fun run() {
+            if (built && player == null && said[7].isNotEmpty() && updates.found == null) updates.check(false)
+            main.postDelayed(this, 12 * 3_600_000L)
+        }
+    }
+
+    /** What is due, one after the other: the playlist, the TV guide, and names of series. */
+    private fun background(starting: Boolean) {
+        if (player != null || refreshing) return
+        refreshing = true
+        net.execute {
+            // The saved guide comes first: it is there at once.
+            if (starting) Core.guide(false)
+            val playlist = Core.due(starting)
+            main.post {
+                refreshing = false
+                if (isDestroyed) return@post
+                if (starting) again()
+                if (playlist && player == null) refresh(true) else guideAndNames(starting)
+            }
+        }
+    }
+
+    private fun guideAndNames(starting: Boolean, asked: Boolean = false) {
+        if (player != null || refreshing) return
+        refreshing = true
+        net.execute {
+            val due = Core.guideDue(starting) || asked
+            if (due) {
+                main.post { fetching = "TV guide"; if (built) status.invalidate() }
+                val problem = Core.guide(true)
+                if (problem.isNotEmpty() && asked) Core.tell("Could not refresh the TV guide: $problem. Any earlier copy is kept.")
+            }
+            val names = Core.findNames()
+            main.post {
+                refreshing = false
+                fetching = ""
+                if (isDestroyed || !built) return@post
+                if (due) again()
+                if (due && asked && player == null) update { list.at }
+                if (names && player == null) {
+                    val (key, at) = (if (settings == null) row(list.at)?.key ?: "" else "") to list.at
+                    update { Core.named(key).let { if (it < 0) at else it } }
+                }
+                status.invalidate()
+            }
+        }
+    }
+
+    /** What is fetched from the provider now. */
+    private var fetching = ""
+
+    /** The rows may say something new, though they are the same. */
+    private fun again() {
+        if (!built) return
+        rows.evictAll()
+        list.invalidate()
+        if (guiding) guide.again()
+        tellAbout()
+    }
+
+    private val guiding get() = places[0] == GUIDE && settings == null
+
+    /** From the places or categories into the list, or whatever is shown there. */
+    private fun into() {
+        when {
+            settings != null -> list.requestFocus()
+            guiding -> guide.requestFocus()
+            list.count > 0 -> list.requestFocus()
+            places[0] == SEARCH -> search.requestFocus()
+        }
+    }
+
+    private fun searchField() = EditText(this).apply {
+        hint = "Search for channels, movies and series"
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH or android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI
+        setSingleLine()
+        setTextSize(TypedValue.COMPLEX_UNIT_PX, 18f * dp)
+        setTextColor(look.text)
+        setHintTextColor(look.muted)
+        setPadding(px(14), px(9), px(14), px(9))
+        background = box(look.panel, look.line)
+        visibility = View.GONE
+        setOnFocusChangeListener { _, on -> background = box(look.panel, if (on) look.accentLine else look.line) }
+        addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: android.text.Editable) {
+                if (places[0] == SEARCH) soon(400) { find() }
+            }
+        })
+        setOnEditorActionListener { _, _, _ ->
+            getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(windowToken, 0)
+            now { into() }
+            true
+        }
+        setOnKeyListener { _, code, event ->
+            val way = when (code) {
+                KeyEvent.KEYCODE_DPAD_DOWN -> { { if (list.count > 0) list.requestFocus() } }
+                KeyEvent.KEYCODE_DPAD_LEFT -> if (selectionStart > 0) null else ({ side.requestFocus(); Unit })
+                KeyEvent.KEYCODE_DPAD_UP -> ({ })
+                else -> null
+            }
+            if (way != null && event.action == KeyEvent.ACTION_DOWN) now { way() }
+            way != null
+        }
+    }
+
+    private fun find() {
+        val words = search.text.toString()
+        update { Core.search(words); 0 }
+    }
+
+    // What the chosen title is about
+
+    private val resting = Runnable { ask(0) }
+
+    /** The remote control went to another title: tells about it once it stays there. */
+    private fun tellAbout() {
+        main.removeCallbacks(resting)
+        if (details.visibility == View.VISIBLE || series.isNotEmpty()) main.postDelayed(resting, 300)
+    }
+
+    private fun ask(times: Int) {
+        if (!built || settings != null || player != null) return
+        val (at, key) = (if (guiding) guide.at else list.at) to (if (guiding) "" else row(list.at)?.key ?: "")
+        val start = if (guiding) guide.start else 0
+        later({ (if (guiding) Core.programme(at, start) else Core.about(at, key, false)) to Core.news() }) { (text, count) ->
+            if (!built || settings != null || at != (if (guiding) guide.at else list.at) || guiding && start != guide.start) return@later
+            about = About(text)
+            details.invalidate()
+            if (count != news) {
+                // The names of episodes, for example, have come.
+                news = count
+                rows.evictAll()
+                list.invalidate()
+            }
+            if (about!!.waiting && times < 60) {
+                main.removeCallbacks(resting)
+                main.postDelayed({ if (at == (if (guiding) guide.at else list.at)) ask(times + 1) }, if (times < 5) 80 else 300)
+            }
+        }
+    }
+
+    /** All there is to tell about a title, on a page of its own over the lists. */
+    private fun openAbout(at: Int, key: String, start: Long, times: Int = 0, page: TextView? = null) {
+        later({ About(if (start > 0) Core.programme(at, start) else Core.about(at, key, true)) }) { a ->
+            if (!built || page != null && !page.isAttachedToWindow) return@later
+            val said = page ?: label("", 18f).also { text ->
+                val before = earlier ?: currentFocus
+                closeMenu()
+                earlier = before
+                text.setLineSpacing(4 * dp, 1f)
+                val scroll = android.widget.ScrollView(this).apply {
+                    setBackgroundColor(look.bg)
+                    setPadding(px(110), px(36), px(110), px(24))
+                    isFocusable = true
+                    defaultFocusHighlightEnabled = false
+                    addView(text)
+                    setOnClickListener { closeMenu() }
+                }
+                menu = scroll
+                root.addView(scroll, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+                scroll.requestFocus()
+            }
+            said.text = android.text.SpannableStringBuilder().apply {
+                fun add(s: String, size: Float, color: Int, bold: Boolean) {
+                    val from = length
+                    append(s)
+                    setSpan(android.text.style.RelativeSizeSpan(size), from, length, 0)
+                    setSpan(android.text.style.ForegroundColorSpan(color), from, length, 0)
+                    if (bold) setSpan(android.text.style.StyleSpan(android.graphics.Typeface.BOLD), from, length, 0)
+                }
+                add(a.title + "\n", 1.5f, look.text, true)
+                add(a.facts + "\n\n", 0.9f, look.muted, false)
+                add(if (a.waiting && a.text.isEmpty()) "Asking your provider…" else a.text, 1f, look.text, false)
+            }
+            if (a.waiting && times < 60) main.postDelayed({ if (said.isAttachedToWindow) openAbout(at, key, start, times + 1, said) }, 200)
+        }
+    }
+
+    // New versions of the app
+
+    /** The small card that tells about a new version. It never takes the remote control. */
+    private var card: View? = null
+
+    private fun updated() {
+        if (!built) return
+        if (updates.note.isNotEmpty()) {
+            said = said.toMutableList().also { it[1] = updates.note }
+            main.removeCallbacks(quiet)
+            if (!updates.waiting) main.postDelayed(quiet, 20_000)
+        }
+        status.invalidate()
+        if (settings != null) openSettings(list.at, false)
+        val v = updates.found ?: return
+        if (told == v.code || player != null || updates.note.isNotEmpty()) return
+        told = v.code
+        card = label("IPanaTV ${v.name} is here.\nHold OK, or open Settings, to install it.", 16f, look.text).apply {
+            setPadding(px(18), px(12), px(18), px(12))
+            background = box(look.raised, look.accentLine)
+        }
+        root.addView(card, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, px(24), px(38)) })
+        main.postDelayed({ card?.let { root.removeView(it) }; card = null }, 15_000)
+    }
+
+    private var told = 0L
 
     // What waits for the remote control to rest, such as a category that is only passed over.
     private var waiting: (() -> Unit)? = null
@@ -323,19 +573,31 @@ class MainActivity : Activity(), Around {
         series = l.series
         if (settings != null) return status.invalidate()
         rail.fill(PLACES.size, places[0])
+        sideColumn.visibility = if (guiding) View.GONE else View.VISIBLE
+        val searching = places[0] == SEARCH && series.isEmpty()
+        search.visibility = if (searching) View.VISIBLE else View.GONE
+        if (places[0] != SEARCH && search.text.isNotEmpty()) search.setText("")
+        details.visibility = if (said[5].isNotEmpty() && !searching && l.list[0] > 0) View.VISIBLE else View.GONE
         heading.text = if (series.isEmpty()) PLACES[places[0]].second.let { if (it == "Live") "Live TV" else it } else "Seasons"
-        title.text = series
-        title.visibility = if (series.isEmpty()) View.GONE else View.VISIBLE
+        title.text = if (guiding) "TV guide  ·  ${said[6]}" else series
+        title.visibility = if (title.text.isEmpty()) View.GONE else View.VISIBLE
         side.fill(sides.size, l.list[2])
+        list.visibility = if (guiding) View.GONE else View.VISIBLE
+        guide.visibility = if (guiding) View.VISIBLE else View.GONE
+        if (guiding) guide.fill(l.list[0], l.row, guide.count == l.list[0]) else guide.fill(0, 0, false)
         fillList(l.list[0], l.row)
         empty.visibility = if (l.list[0] > 0) View.GONE else View.VISIBLE
         empty.text = when {
-            places[0] == 3 -> "Nothing here yet. Hold OK on a title and choose Add to favourites."
+            searching -> if (search.text.isBlank()) "Press OK to type. The keyboard has a microphone for speaking instead." else "Nothing found."
+            guiding -> "No channels here. Hold OK to choose another category."
+            places[0] == FAVOURITES -> "Nothing here yet. Hold OK on a title and choose Add to favourites."
             places[0] == CONTINUE && l.list[2] == 0 -> "Nothing to continue. Films and episodes that you leave before the end come here."
             places[0] == CONTINUE -> "Nothing here yet."
             else -> "Nothing here."
         }
         status.invalidate()
+        about = null
+        tellAbout()
         looked()
     }
 
@@ -367,6 +629,7 @@ class MainActivity : Activity(), Around {
     private fun moved(n: Int) {
         if (settings != null) return
         if (series.isNotEmpty()) Core.sideAt(n).let { if (it >= 0) side.choose(it) }
+        tellAbout()
         looked()
     }
 
@@ -387,8 +650,7 @@ class MainActivity : Activity(), Around {
         waiting = null
         if (place == SETTINGS) return openSettings()
         settings = null
-        sideColumn.visibility = View.VISIBLE
-        update({ if (into && list.count > 0) list.requestFocus() }) { Core.go(place); 0 }
+        update({ if (into) into() }) { Core.go(place); 0 }
     }
 
     private fun chooseSide(n: Int, into: Boolean) {
@@ -409,7 +671,47 @@ class MainActivity : Activity(), Around {
             LISTS -> update { row }
             PLAY, PLAY_FROM_START -> later({ Core.play(row, what == PLAY_FROM_START) }) { play(it) }
             OPENED -> update({ list.requestFocus() }) { row }
+            // Colours reach everything on screen.
+            SETTINGS_AGAIN -> {
+                val at = list.at
+                later({ Core.colours() }) { if (it[0] != look.bg || it[6] != look.accent || it[11] / 100f != size) build(); openSettings(at) }
+            }
+            BEGIN -> start()
+            CARRY -> carry(row)
         }
+    }
+
+    /** The arrows move a category until another key is pressed. */
+    private fun carry(from: Int) = update({
+        var at = from
+        side.requestFocus()
+        side.choose(at)
+        hint("Up and down move it. Press OK when it is in its place.", 60_000)
+        side.carry = { way ->
+            if (way == 0) {
+                side.carry = null
+                hint?.let { root.removeView(it) }
+                chooseSide(at, false)
+            } else later({ Core.carry(at, way > 0).also { at = it } to Core.side().map(::Side) }) { (n, all) ->
+                sides = all
+                side.fill(all.size, n)
+            }
+            side.invalidate()
+        }
+    }) { list.at }
+
+    private var hint: View? = null
+
+    /** A few words at the bottom that go away by themselves. */
+    private fun hint(text: String, time: Long) {
+        hint?.let { root.removeView(it) }
+        val view = label(text, 17f, look.text).apply {
+            setPadding(px(20), px(12), px(20), px(12))
+            background = box(look.raised, look.accentLine)
+        }
+        hint = view
+        root.addView(view, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = px(44) })
+        main.postDelayed({ if (view.isAttachedToWindow) root.removeView(view) }, time)
     }
 
     // Refreshing
@@ -418,14 +720,17 @@ class MainActivity : Activity(), Around {
     /** A newer playlist was fetched and let go of again, because something played. */
     private var stale = false
 
-    private fun refresh() {
+    /** `more` goes on with the TV guide, if that is due too. `asked` fetches it in any case. */
+    private fun refresh(more: Boolean = false, asked: Boolean = false) {
         if (refreshing) return
         refreshing = true
+        fetching = "playlist"
         status.invalidate()
         net.execute {
             val problem = Core.fetch()
             main.post {
                 refreshing = false
+                fetching = ""
                 if (isDestroyed) return@post
                 when {
                     problem.isNotEmpty() -> if (built) update { list.at }
@@ -435,6 +740,7 @@ class MainActivity : Activity(), Around {
                     }
                     else -> takeNewer { Core.take(it) }
                 }
+                if (more || asked) guideAndNames(false, asked)
             }
         }
     }
@@ -448,16 +754,15 @@ class MainActivity : Activity(), Around {
 
     // The menu that opens when OK is held
 
-    private class Entry(val name: String, val icon: Icon? = null, val more: Boolean = false, val on: Boolean = false, val press: (() -> Unit)?)
-
     private var menu: View? = null
     private var earlier: View? = null
 
     /** What can be done with a title or a category, and below that the way to every place. */
     private fun openMenu(row: Row?, sideRow: Int, playing: Play? = null) {
         if (menu != null) return
-        val at = list.at
+        val at = if (guiding && playing == null) guide.at else list.at
         val key = playing?.key ?: row?.key ?: ""
+        val start = if (guiding && playing == null) guide.start else 0
         val none = row == null && playing == null
         later({ if (none && sideRow < 0) arrayOf() else Core.menu(if (none) -1 else at, key, sideRow, playing != null) }) { offers ->
             if (!built) return@later
@@ -470,8 +775,12 @@ class MainActivity : Activity(), Around {
                     go(n, true)
                 }
             }
-            val stop = if (playing != null) listOf(Entry("Close the player") { closePlayer(false) }) else listOf()
-            showMenu(name, offerEntries(offers, at) + stop, places)
+            val more = listOfNotNull(
+                if (none) null else Entry(if (start > 0) "About this programme" else "About this title") { openAbout(at, key, start) },
+                if (playing != null) Entry("Close the player") { closePlayer(false) } else null,
+            )
+            val new = updates.found?.takeIf { playing == null }?.let { listOf(Entry("Install IPanaTV ${it.name}") { updates.install() }) } ?: listOf()
+            showMenu(name, new + (if (playing != null) player?.entries() ?: listOf() else listOf()) + offerEntries(offers, at) + more, places)
         }
     }
 
@@ -479,7 +788,7 @@ class MainActivity : Activity(), Around {
         val (name, more) = fields(s)
         Entry(name, more = more.isNotEmpty()) {
             later({ Core.choose(n, at) }) { then ->
-                if (then[0] == MENU) later({ Core.more() }) { showMenu(name, offerEntries(it, at), listOf()) }
+                if (then[0] == MENU) more(name, at)
                 else if (player != null && then[0] == LISTS) update({ player?.requestFocus() }) { then[1] }
                 else {
                     // Another title takes over the player, so that the earlier one ends first.
@@ -489,6 +798,9 @@ class MainActivity : Activity(), Around {
             }
         }
     }
+
+    /** The menu that the core has ready, with what is chosen now marked. */
+    private fun more(name: String, at: Int) = later({ Core.more() }) { offers -> showMenu(name, offerEntries(offers, at), listOf()) }
 
     private fun showMenu(name: String, offers: List<Entry>, places: List<Entry>) {
         if (!built) return
@@ -504,7 +816,7 @@ class MainActivity : Activity(), Around {
             all[n].press?.invoke()
         }
         lines.edge = { if (it > 0) closeMenu() }
-        lines.fill(all.size, if (offers.isEmpty()) all.indexOfFirst { it.on }.coerceAtLeast(1) else 1)
+        lines.fill(all.size, all.indexOfFirst { it.on || it.name.startsWith("✓") }.takeIf { it > 0 && (offers.isEmpty() || places.isEmpty()) } ?: 1)
         menu = FrameLayout(this).apply {
             setBackgroundColor(0x99000000.toInt())
             setOnClickListener { closeMenu() }
@@ -530,35 +842,38 @@ class MainActivity : Activity(), Around {
 
     // Settings
 
-    private fun openSettings(at: Int = 0) {
+    /** Headings have no value of their own, and what only tells something has no name. */
+    private class Line(val name: String, val value: String = "", val heading: Boolean = false, val press: (() -> Unit)? = null)
+
+    private fun openSettings(at: Int = 0, focus: Boolean = true) {
         later({ Core.settings().map { fields(it) } }) { all ->
             if (!built) return@later
-            settings = all.map { it[0] to it[1] } + listOf("Refresh the playlist now" to "", "Change or add a playlist" to "") +
-                (if (said[3].isEmpty()) listOf() else listOf("Use the next playlist" to "")) +
-                listOf("" to about()) + closed().map { "" to "Closed by Android $it" }
-            sideColumn.visibility = View.GONE
+            val new = updates.found
+            settings = listOfNotNull(new?.let { Line("Install IPanaTV ${it.name}", updates.note) { updates.install() } }) +
+                all.mapIndexed { n, f -> if (f.size < 2) Line(f[0], heading = true) else Line(f[0], f[1]) { change(n, f[0]) } } +
+                listOfNotNull(
+                    Line("Refresh playlist and TV guide now") { refresh(asked = true) },
+                    Line("Change or add a playlist") { login(can = true) },
+                    if (said[3].isEmpty()) null else Line("Use the next playlist") { open("Opening the playlist…") { Core.other() } },
+                    Line("Remove this playlist") { later({ Core.removal() }) { showMenu("Remove this playlist?", offerEntries(it, 0), listOf()) } },
+                    Line("About", heading = true),
+                    if (new == null) Line("Look for a new version now", updates.note) { updates.check(true) } else null,
+                    Line("", about()),
+                ) + closed().map { Line("", "Closed by Android $it") }
+            for (v in listOf(sideColumn, details, search, guide, empty)) v.visibility = View.GONE
+            list.visibility = View.VISIBLE
             title.text = "Settings"
             title.visibility = View.VISIBLE
             rail.choose(SETTINGS)
-            list.skip = { n -> settings?.let { it.getOrNull(n)?.first?.isEmpty() ?: true } ?: (n in headings) }
-            empty.visibility = View.GONE
-            list.fill(settings!!.size, at, 1, 48f)
+            list.skip = { n -> settings?.let { it.getOrNull(n)?.press == null } ?: (n in headings) }
+            list.fill(settings!!.size, at, 1, 44f)
             status.invalidate()
-            list.requestFocus()
+            if (focus && menu == null) list.requestFocus()
         }
     }
 
-    private fun change(n: Int) {
-        val all = settings ?: return
-        when (all[n].first) {
-            "Refresh the playlist now" -> refresh()
-            "Change or add a playlist" -> login(can = true)
-            "Use the next playlist" -> open("Opening the playlist…") { Core.other() }
-            else -> later({ Core.change(n); Core.colours() }) {
-                if (n == 0) build()
-                openSettings(n)
-            }
-        }
+    private fun change(n: Int, name: String) {
+        later({ Core.change(n) to Core.colours() }) { (then, _) -> if (then[0] == MENU) more(name, list.at) else openSettings(list.at) }
     }
 
     private fun about(): String {
@@ -599,7 +914,7 @@ class MainActivity : Activity(), Around {
             player = it
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
-        view.requestFocus()
+        if (menu == null) view.requestFocus()
         list.choose(p.row)
         view.open(p, said[4].toInt())
     }
@@ -609,7 +924,47 @@ class MainActivity : Activity(), Around {
 
     override fun step(play: Play, forward: Boolean) = later({ Core.step(play.key, forward) }) { if (it.isNotEmpty() && player != null) play(it) }
 
+    override fun beside(play: Play, forward: Boolean) = later({ Core.beside(play.key, forward) }) { if (it.isNotEmpty() && player != null) play(it) }
+
+    override fun lastChannel() = later({ Core.lastChannel() }) { if (it.isNotEmpty() && player != null) play(it) }
+
     override fun menu(play: Play) = openMenu(null, -1, play)
+
+    override fun choose(name: String, all: List<Entry>) = showMenu(name, all, listOf())
+
+    override fun prefer(subtitles: Boolean, language: String) = work.execute { Core.prefer(subtitles, language) }
+
+    override fun onNow(play: Play, then: (About) -> Unit) = later({ About(Core.onNow(play.key)) }, then)
+
+    override fun heard(position: Long, busy: Boolean, levels: Levels, chapters: Array<String>, then: (Long, Boolean) -> Unit) =
+        later({ Core.heard(position, busy, levels.times, levels.peaks, chapters) }) { then(it[0].toLong(), it[1] == 1) }
+
+    /** The channels of the list, over the picture. */
+    override fun channels() {
+        if (menu != null || list.count == 0 || covers || series.isNotEmpty()) return
+        rows.evictAll()
+        val lines = Lines(this, ROW, 2f) { c, r, n, on -> drawRow(c, r, n, on, true) }
+        lines.say = { n -> row(n)?.title ?: "" }
+        lines.press = { n ->
+            row(n)?.let { r ->
+                closeMenu()
+                later({ Core.press(n, r.key) }) { if (it[0] == OPENED) closePlayer(false); act(it) }
+            }
+        }
+        lines.edge = { if (it > 0) closeMenu() }
+        lines.fill(list.count, list.at)
+        menu = FrameLayout(this).apply {
+            setOnClickListener { closeMenu() }
+            addView(FrameLayout(context).apply {
+                setBackgroundColor((look.panel and 0xFFFFFF) or 0xFA000000.toInt())
+                setPadding(px(12), px(12), px(12), px(12))
+                addView(lines, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            }, FrameLayout.LayoutParams(px(460), MATCH_PARENT))
+        }
+        earlier = player
+        root.addView(menu, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        lines.requestFocus()
+    }
 
     override fun close(over: Boolean) = closePlayer(over)
 
@@ -621,13 +976,13 @@ class MainActivity : Activity(), Around {
         player = null
         leaving = view
         closeMenu()
-        list.requestFocus()
+        into()
         // The lists cover the picture until that has ended: VLC must not lose its view before.
         root.getChildAt(0).let { if (it !== view) it.bringToFront() }
         root.getChildAt(root.childCount - 1).setBackgroundColor(look.bg)
         view.close()
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        val at = list.at
+        val at = if (guiding) guide.at else list.at
         val load = stale
         stale = false
         update {
@@ -641,7 +996,7 @@ class MainActivity : Activity(), Around {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.keyCode == KeyEvent.KEYCODE_MENU && built && player == null && menu == null) {
-            if (event.action == KeyEvent.ACTION_UP) if (list.isFocused) list.hold(list.at) else if (side.isFocused) side.hold(side.at) else openMenu(null, -1)
+            if (event.action == KeyEvent.ACTION_UP) if (list.isFocused) list.hold(list.at) else if (guide.isFocused) guide.hold(guide.at) else if (side.isFocused) side.hold(side.at) else openMenu(null, -1)
             return true
         }
         return super.dispatchKeyEvent(event)
@@ -654,14 +1009,26 @@ class MainActivity : Activity(), Around {
             player != null -> closePlayer(false)
             !built -> back?.invoke() ?: leave()
             settings != null -> if (rail.isFocused) leave() else rail.requestFocus()
+            guiding -> if (rail.isFocused) leave() else if (!guide.toNow()) rail.requestFocus()
             series.isNotEmpty() -> update({ list.requestFocus() }) { Core.leave().coerceAtLeast(0) }
-            list.isFocused -> side.requestFocus()
+            list.isFocused -> if (places[0] == SEARCH) search.requestFocus() else side.requestFocus()
+            search.isFocused -> rail.requestFocus()
             side.isFocused -> rail.requestFocus()
             else -> leave()
         }
     }
 
+    private var asked = 0L
+
+    /** One Back too many must not close the app. */
     private fun leave() {
+        val time = SystemClock.elapsedRealtime()
+        if (built && time - asked > 4000) {
+            asked = time
+            return hint("Press Back once more to close IPanaTV", 4000)
+        }
+        asked = 0
+        hint?.let { root.removeView(it) }
         moveTaskToBack(true)
     }
 
@@ -682,14 +1049,15 @@ class MainActivity : Activity(), Around {
         if (on) look.fill(c, r, look.raised, 9f)
         if (on && focus) look.frame(c, r, look.accentLine, 2f, 9f)
         val color = if (rail.skip(n)) look.line else if (on) look.accentLine else look.muted
-        look.icon(c, icon, r.centerX(), r.top + 21 * dp, 24f, color)
-        look.textMiddle(c, r.centerX(), r.top + 45 * dp, name, 13f, color, on)
+        look.icon(c, icon, r.centerX(), r.top + 19 * dp, 23f, color)
+        look.textMiddle(c, r.centerX(), r.top + 41 * dp, name, 13f, color, on)
+        if (n == SETTINGS && updates.found != null) look.dot(c, r.right - 20 * dp, r.top + 9 * dp)
     }
 
     private fun drawSide(c: Canvas, r: RectF, n: Int, on: Boolean) {
         val s = sides.getOrNull(n) ?: return
         if (on) look.fill(c, r, look.raised, 7f)
-        if (on && side.isFocused) look.frame(c, r, look.accentLine, 2f, 7f)
+        if (on && side.isFocused) look.frame(c, r, look.accentLine, if (side.carry != null) 4f else 2f, 7f)
         val y = r.centerY()
         val taken = look.textEnd(c, r.right - 10 * dp, y, s.note, 13.5f, look.muted)
         look.text(c, r.left + 12 * dp, y, r.width() - 32 * dp - taken, s.name, 16f, look.text, on)
@@ -712,14 +1080,35 @@ class MainActivity : Activity(), Around {
             look.icon(c, it, x + 10 * dp, y, 21f, if (e.on) look.accentLine else look.muted)
             x += 34 * dp
         }
-        look.text(c, x, y, r.right - x - 34 * dp, e.name, 17f, look.text, on)
+        look.text(c, x, y, r.right - x - 34 * dp, if (e.on && e.icon == null) "✓  ${e.name}" else e.name, 17f, look.text, on)
         if (e.more) look.icon(c, Icon.RIGHT, r.right - 16 * dp, y, 20f, look.muted)
     }
 
-    private fun drawRow(c: Canvas, r: RectF, n: Int, on: Boolean) {
-        val s = settings
+    /** The channel at the left of the TV guide. */
+    private fun drawChannel(c: Canvas, r: RectF, n: Int, on: Boolean) {
+        val row = row(n) ?: return
+        if (on) look.fill(c, r, look.raised, 7f)
+        val y = r.centerY()
+        box.set(r.left + 6 * dp, y - 16 * dp, r.left + 54 * dp, y + 16 * dp)
+        picture(c, box, row)
+        look.text(c, r.left + 62 * dp, y, r.width() - 68 * dp, row.title, 14.5f, look.text, true)
+    }
+
+    private fun drawDetails(c: Canvas, w: Float) {
+        val a = about ?: return
+        val x = 8 * dp
+        look.text(c, x, 15 * dp, w - 2 * x, a.title, 20f, look.text, true)
+        look.text(c, x, 39 * dp, w - 2 * x, a.facts, 14.5f, look.muted)
+        if (a.part >= 0) look.progress(c, x, 52 * dp, w - x, a.part, look.accentLine)
+        look.lines(c, x, (if (a.part >= 0) 60 else 52) * dp, w - 2 * x, a.text, 14.5f, look.text, 2)
+    }
+
+    private fun drawRow(c: Canvas, r: RectF, n: Int, on: Boolean) = drawRow(c, r, n, on, false)
+
+    private fun drawRow(c: Canvas, r: RectF, n: Int, on: Boolean, over: Boolean) {
+        val s = settings.takeIf { !over }
         if (s != null) return drawSetting(c, r, s.getOrNull(n) ?: return, on)
-        val focus = on && list.isFocused
+        val focus = on && (over || list.isFocused)
         if (n in headings) {
             val row = row(n) ?: return
             val y = r.bottom - 17 * dp
@@ -797,16 +1186,20 @@ class MainActivity : Activity(), Around {
         look.text(c, r.left + 4 * dp, bottom + 36 * dp, r.width() - 8 * dp, note, 12.5f, if (row.new) look.alert else look.muted)
     }
 
-    private fun drawSetting(c: Canvas, r: RectF, s: Pair<String, String>, on: Boolean) {
+    private fun drawSetting(c: Canvas, r: RectF, s: Line, on: Boolean) {
         val y = r.centerY()
-        if (s.first.isEmpty()) {
-            look.text(c, r.left + 14 * dp, y, r.width() - 28 * dp, s.second, 14f, look.muted)
+        if (s.heading) {
+            look.text(c, r.left + 14 * dp, r.bottom - 14 * dp, r.width() - 28 * dp, s.name, 16f, look.accentLine, true)
+            return
+        }
+        if (s.name.isEmpty()) {
+            look.text(c, r.left + 14 * dp, y, r.width() - 28 * dp, s.value, 14f, look.muted)
             return
         }
         if (on) look.fill(c, r, look.raised, 9f)
         if (on && list.isFocused) look.frame(c, r, look.accentLine, 2f, 9f)
-        val taken = look.textEnd(c, r.right - 16 * dp, y, s.second, 16f, look.accentLine)
-        look.text(c, r.left + 14 * dp, y, r.width() - 44 * dp - taken, s.first, 17f, look.text, on)
+        val taken = look.textEnd(c, r.right - 16 * dp, y, s.value, 16f, look.accentLine)
+        look.text(c, r.left + 14 * dp, y, r.width() - 44 * dp - taken, s.name, 17f, look.text, on)
     }
 
     private fun drawStatus(c: Canvas, w: Float, y: Float) {
@@ -816,12 +1209,14 @@ class MainActivity : Activity(), Around {
         right -= look.textEnd(c, right, y, said[2], 13.5f, look.muted) + 20 * dp
         val left = 16 * dp
         val taken = if (settings != null) 0f else look.text(c, left, y, right - left, said[0], 13.5f, look.muted) + 20 * dp
-        look.text(c, left + taken, y, right - left - taken, if (refreshing) "Refreshing the playlist…" else said[1], 13.5f, look.text)
+        look.text(c, left + taken, y, right - left - taken, said[1].ifEmpty { if (fetching.isNotEmpty()) "Refreshing the $fetching…" else "" }, 13.5f, look.text)
     }
 
     private companion object {
         /** The height of a row. */
-        const val ROW = 60f
+        const val ROW = 56f
+        /** The height of what is told about the chosen title. */
+        const val DETAILS = 108
         /** At the end of a title: "(2024)" */
         val YEAR = Regex("\\s*[(\\[]((?:19|20)\\d\\d)[)\\]]\\s*$")
     }

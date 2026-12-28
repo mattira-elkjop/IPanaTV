@@ -11,6 +11,14 @@ pub struct About {
 }
 
 impl About {
+    /// What to look for if a title lacks something of its own. An episode gets that of its series.
+    pub fn of(list: &data::Playlist, n: usize) -> Option<About> {
+        match (list.show_of(n), list.item(n)) {
+            (Some(show), _) => About::show(&list.shows[show].name),
+            (None, i) if i.is_live() => None,
+            (None, i) => About::film(i.title),
+        }
+    }
     pub fn show(name: &str) -> Option<About> {
         // A nameless series can't be found by name.
         if name.starts_with('(') { None } else { Self::new(true, name) }

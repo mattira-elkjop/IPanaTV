@@ -1,11 +1,9 @@
 //! Naming and joining series by the user, and when to look for names in the provider's lists.
-use crate::data;
 pub use crate::library::Undo;
-use crate::names::{Wanted, search};
+use crate::names::search;
 use crate::look::{self, Look, bold};
-use crate::{Act, App, Row, What, info, shows};
+use crate::{Act, App, Row, What, shows};
 use eframe::egui::{self, Key, RichText, TextEdit, Ui, vec2};
-use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use std::time::{Duration, Instant};
 
@@ -55,21 +53,7 @@ impl App {
             return;
         }
         self.naming.tried = Some(Instant::now());
-        if self.account.status_link().is_none() {
-            return;
-        }
-        let list = &self.playlist;
-        let group = |s: &shows::Show| list.groups[s.group].name.clone();
-        let ids = |s: &shows::Show| s.episodes.iter().filter_map(|e| info::number(&data::key(&self.account.id, list.item(e.item as usize).url))).collect::<Vec<_>>();
-        let unknown = list.shows.iter().filter(|s| s.nameless() && s.name == s.base).map(|s| (group(s), ids(s)));
-        let wanted: Vec<Wanted> = unknown.filter(|(_, ids)| ids.iter().any(|i| !self.names.missing.contains(i))).collect();
-        if wanted.is_empty() {
-            return;
-        }
-        let mut known: HashMap<String, HashSet<String>> = HashMap::new();
-        for s in &list.shows {
-            known.entry(group(s)).or_default().extend(s.also.iter().chain([&s.base, &s.name]).map(|n| shows::same(n)));
-        }
+        let Some((wanted, known)) = self.lib.nameless() else { return };
         self.naming.running = true;
         self.naming.stop = Default::default();
         let (account, names, stop) = (self.account.clone(), self.names.clone(), self.naming.stop.clone());

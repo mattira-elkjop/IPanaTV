@@ -1,33 +1,64 @@
 package io.github.mattira_elkjop.ipanatv
 
 import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.RectF
 import android.net.Uri
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
+import android.system.Os
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
 import android.view.SurfaceView
+import android.view.View
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.Format
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
+import androidx.media3.common.text.Cue
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.metadata.Chapter
 import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer
 import org.videolan.libvlc.interfaces.IMedia
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+
+/** A sound or subtitle track. `language` is what is remembered: it stays the same between streams, unlike the rest. */
+class Track(val id: String, val name: String, val language: String, val on: Boolean)
+
+/** What was chosen last. No subtitles is an empty one, and null no choice. */
+class Wish(val audio: String?, val subtitle: String?)
+
+/** How loud it is, by time in milliseconds. */
+class Levels(val times: LongArray, val peaks: FloatArray)
 
 /** Plays one stream. All of it is called on the screen's thread, and none of it may wait for the
  *  provider there: Android closes an app that does not answer the remote. */
@@ -68,6 +99,18 @@ abstract class Engine(val name: String) {
     /** 0 while it is not known. */
     abstract val length: Long
     abstract fun pause(on: Boolean)
+
+    // Tracks that can be chosen
+    abstract val sounds: List<Track>
+    abstract val texts: List<Track>
+    abstract fun sound(id: String)
+    /** Without an id there are no subtitles. */
+    abstract fun text(id: String?)
+
+    /** Each with name, start and end in milliseconds. */
+    open val chapters = arrayOf<String>()
+    /** Since the last call, where the engine can tell. */
+    open fun levels() = Levels(LongArray(0), FloatArray(0))
     abstract fun seek(to: Long)
 
     /** What picture and sound are like, and pictures that came too late. */
@@ -90,7 +133,7 @@ abstract class Engine(val name: String) {
 }
 
 /** VLC can wait for the network in nearly every call, so each has a thread of its own. */
-class Vlc(context: Context, view: SurfaceView, link: String, from: Long, ahead: Int) : Engine("VLC") {
+class Vlc(context: Context, view: SurfaceView, link: String, from: Long, ahead: Int, private val wish: Wish) : Engine("VLC") {
     private val app = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val thread = HandlerThread("vlc").apply { start() }
@@ -105,6 +148,16 @@ class Vlc(context: Context, view: SurfaceView, link: String, from: Long, ahead: 
     private var told = ""
     @Volatile
     private var size = 0 to 0
+    @Volatile
+    override var sounds = listOf<Track>()
+        private set
+    @Volatile
+    override var texts = listOf<Track>()
+        private set
+    @Volatile
+    override var chapters = arrayOf<String>()
+        private set
+    private var wishes = booleanArrayOf(false, false)
     @Volatile
     override var position = from
         private set
@@ -159,11 +212,38 @@ class Vlc(context: Context, view: SurfaceView, link: String, from: Long, ahead: 
                     s?.lostPictures?.takeIf { it > 0 }?.let { "$it pictures lost" },
                 ).joinToString(", ")
                 media.release()
+                tracks(p)
             }
             if (first > 0 && time > 0) position = time
             if (p.length > 0) length = p.length
             own.postDelayed(this, if (first == 0L) 50 else 400)
         }
+    }
+
+    /** "Track 2 - [Finnish]" is Finnish. */
+    private fun language(name: String) = name.substringAfterLast('[', "").substringBefore(']').ifEmpty { name }
+
+    private fun tracks(p: MediaPlayer) {
+        fun list(all: Array<MediaPlayer.TrackDescription>?, now: Int) = (all ?: arrayOf()).filter { it.id >= 0 }.map { Track(it.id.toString(), it.name, language(it.name), it.id == now) }
+        sounds = list(p.audioTracks, p.audioTrack)
+        texts = list(p.spuTracks, p.spuTrack)
+        if (!wishes[0] && sounds.isNotEmpty()) {
+            wishes[0] = true
+            sounds.firstOrNull { it.language == wish.audio }?.let { if (!it.on) p.audioTrack = it.id.toInt() }
+        }
+        if (!wishes[1] && texts.isNotEmpty()) {
+            wishes[1] = true
+            if (wish.subtitle == "") p.spuTrack = -1 else texts.firstOrNull { it.language == wish.subtitle }?.let { if (!it.on) p.spuTrack = it.id.toInt() }
+        }
+        if (chapters.isEmpty() && first > 0) chapters = (p.getChapters(-1) ?: arrayOf()).map { "${it.name}\u001f${it.timeOffset}\u001f${it.timeOffset + it.duration}" }.toTypedArray()
+    }
+
+    override fun sound(id: String) {
+        own.post { player?.let { if (!stopped) it.setAudioTrack(id.toInt()) } }
+    }
+
+    override fun text(id: String?) {
+        own.post { player?.let { if (!stopped) it.setSpuTrack(id?.toInt() ?: -1) } }
     }
 
     override fun pause(on: Boolean) {
@@ -206,23 +286,56 @@ class Vlc(context: Context, view: SurfaceView, link: String, from: Long, ahead: 
 
         /** Slow to make, the first time most of all, so it is kept. */
         @Synchronized
-        private fun shared(app: Context) = vlc ?: LibVLC(app, arrayListOf("--no-video-title-show", "--no-osd", "--stats")).also { vlc = it }
+        private fun shared(app: Context) = vlc ?: LibVLC(app, arrayListOf("--no-video-title-show", "--no-osd", "--stats")).also {
+            vlc = it
+            // It names all the system's fonts when it is made, and reads the file at the first picture.
+            runCatching { Os.setenv("FONTCONFIG_FILE", fonts(app).path, true) }
+        }
+
+        /**
+         * The fonts that VLC may use for subtitles. Left to itself it reads every letter of every font on
+         * the device before the first picture, which took half a minute on a slow one: nothing seemed to
+         * play after the app was installed.
+         */
+        private fun fonts(app: Context): File {
+            val home = File(app.filesDir, "fonts")
+            val east = Locale.getDefault().language in listOf("zh", "ja", "ko")
+            val wanted = Regex("Roboto(Static)?-(Regular|Bold|Italic|BoldItalic)|DroidSansMono|NotoNaskhArabic-Regular|NotoSans(Hebrew|Thai|Devanagari|Bengali|Tamil|Telugu|Armenian|Georgian)-(Regular|VF)|NotoSansSymbols.*Subsetted" + if (east) "|NotoSansCJK.*" else "")
+            val all = (File("/system/fonts").listFiles() ?: arrayOf()).filter { wanted.matches(it.nameWithoutExtension) }
+            val names = all.map { it.name }.sorted()
+            val links = File(home, "used")
+            if (links.list()?.sorted() != names) {
+                home.deleteRecursively()
+                links.mkdirs()
+                all.forEach { Os.symlink(it.path, File(links, it.name).path) }
+            }
+            fun like(names: String, font: String) = names.split(',').joinToString("") { "<alias binding=\"same\"><family>$it</family><prefer><family>$font</family></prefer></alias>" }
+            return File(home, "fonts.conf").apply {
+                writeText("<?xml version=\"1.0\"?><!DOCTYPE fontconfig SYSTEM \"fonts.dtd\"><fontconfig><dir>${links.path}</dir><cachedir>${home.path}/cache</cachedir>" +
+                    like("sans-serif,sans,Arial,Helvetica,serif,Times New Roman", "Roboto") + like("monospace,Courier New", "Droid Sans Mono") + "</fontconfig>")
+            }
+        }
     }
 }
 
 /** Android's own decoders, by Google's Media3: starts soonest, and picture and sound go to the TV as they are. */
 @OptIn(UnstableApi::class)
-class Media3(context: Context, view: SurfaceView, link: String, from: Long, ahead: Int) : Engine("Media3") {
+class Media3(context: Context, view: SurfaceView, words: Words, link: String, from: Long, ahead: Int, private val wish: Wish) : Engine("Media3") {
     private val player: ExoPlayer
     private var silent = false
     private var ready = 0L
+    private var meter: Meter? = null
+    private var wished = false
 
     init {
         // Some providers send on to a secure address, or back.
         val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
         // Channels often have no whole picture to begin with, only ones that build up.
         val formats = DefaultExtractorsFactory().setTsExtractorFlags(DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES)
-        player = ExoPlayer.Builder(context)
+        val parts = object : DefaultRenderersFactory(context) {
+            override fun buildAudioSink(context: Context, float: Boolean, speed: Boolean) = super.buildAudioSink(context, float, speed)?.let { sink -> Meter(sink).also { meter = it } }
+        }
+        player = ExoPlayer.Builder(context, parts)
             .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(context, http), formats))
             // In 4K half a minute can be more than such a device has memory for.
             .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(maxOf(15_000, ahead), 30_000, ahead, ahead).setTargetBufferBytes(48_000_000).build())
@@ -243,7 +356,10 @@ class Media3(context: Context, view: SurfaceView, link: String, from: Long, ahea
                 if (state == Player.STATE_READY && !player.currentTracks.containsType(C.TRACK_TYPE_VIDEO)) picture()
             }
 
+            override fun onCues(cues: CueGroup) = words.show(cues.cues)
+
             override fun onTracksChanged(tracks: Tracks) {
+                wishes(tracks)
                 // It would play on without what the device has no decoder for.
                 for ((type, name) in listOf(C.TRACK_TYPE_AUDIO to "sound", C.TRACK_TYPE_VIDEO to "picture")) {
                     if (tracks.containsType(type) && !tracks.isTypeSupported(type)) {
@@ -262,6 +378,47 @@ class Media3(context: Context, view: SurfaceView, link: String, from: Long, ahea
         player.prepare()
         player.play()
     }
+
+    /** What was chosen last is chosen again, as soon as the tracks are known. */
+    private fun wishes(tracks: Tracks) {
+        if (wished || tracks.groups.isEmpty()) return
+        wished = true
+        list(tracks, C.TRACK_TYPE_AUDIO).firstOrNull { it.language == wish.audio }?.let { if (!it.on) sound(it.id) }
+        if (wish.subtitle == "") text(null) else list(tracks, C.TRACK_TYPE_TEXT).firstOrNull { it.language == wish.subtitle }?.let { if (!it.on) text(it.id) }
+    }
+
+    /** The tracks of a kind that this device can play. The id is the place among all. */
+    private fun list(tracks: Tracks, type: Int): List<Track> = tracks.groups.flatMapIndexed { g, group ->
+        if (group.type != type) listOf() else (0 until group.length).filter { group.isTrackSupported(it) }.map { t ->
+            val f = group.getTrackFormat(t)
+            // In English in every country, as VLC names them.
+            val language = f.language?.takeIf { it != "und" }?.let { Locale.forLanguageTag(it).getDisplayLanguage(Locale.ENGLISH) } ?: ""
+            val own = f.label ?: ""
+            val known = language.ifEmpty { own.ifEmpty { "Track ${g + 1}" } }
+            val more = listOf(own.takeIf { it != known }, sound(f.channelCount).takeIf { f.channelCount > 0 }, "for the hard of hearing".takeIf { f.roleFlags and C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND != 0 }, "only what is foreign".takeIf { f.selectionFlags and C.SELECTION_FLAG_FORCED != 0 })
+            Track("$g/$t", (listOf(known) + more).filterNot { it.isNullOrEmpty() }.joinToString(", "), known, group.isTrackSelected(t))
+        }
+    }
+
+    override val sounds get() = list(player.currentTracks, C.TRACK_TYPE_AUDIO)
+    override val texts get() = list(player.currentTracks, C.TRACK_TYPE_TEXT)
+
+    private fun choose(type: Int, id: String?) {
+        val change = player.trackSelectionParameters.buildUpon().clearOverridesOfType(type).setTrackTypeDisabled(type, id == null)
+        val (g, t) = id?.split('/')?.map { it.toInt() } ?: listOf(-1, 0)
+        player.currentTracks.groups.getOrNull(g)?.let { change.addOverride(TrackSelectionOverride(it.mediaTrackGroup, t)) }
+        player.trackSelectionParameters = change.build()
+    }
+
+    override fun sound(id: String) = choose(C.TRACK_TYPE_AUDIO, id)
+    override fun text(id: String?) = choose(C.TRACK_TYPE_TEXT, id)
+
+    override val chapters: Array<String>
+        get() = player.currentTracks.groups.flatMap { g -> (0 until g.length).mapNotNull { g.getTrackFormat(it).metadata } }
+            .flatMap { m -> (0 until m.length()).map { m.get(it) } }.filterIsInstance<Chapter>().distinct()
+            .map { "${it.title?.value ?: ""}\u001f${it.startTimeMs}\u001f${it.endTimeMs}" }.toTypedArray()
+
+    override fun levels() = meter?.take() ?: super.levels()
 
     /** Sound came long ago, but never a picture. */
     val blind get() = first == 0L && ready > 0 && SystemClock.elapsedRealtime() - ready > 6000
@@ -294,5 +451,131 @@ class Media3(context: Context, view: SurfaceView, link: String, from: Long, ahea
     override fun stop(done: () -> Unit) {
         player.release()
         done()
+    }
+}
+
+/** Notes how loud the sound is on its way to the TV, by which the core knows intros. Sound that goes
+ *  to a receiver as it is can't be measured. */
+@OptIn(UnstableApi::class)
+private class Meter(sink: AudioSink) : ForwardingAudioSink(sink) {
+    private var format: Format? = null
+    private var offset = 0L
+    private var last: ByteBuffer? = null
+    private var lastTime = 0L
+    private val times = ArrayList<Long>()
+    private val peaks = ArrayList<Float>()
+
+    override fun configure(config: AudioSink.AudioSinkConfig) {
+        val f = config.format
+        format = f.takeIf { it.sampleMimeType == MimeTypes.AUDIO_RAW && (it.pcmEncoding == C.ENCODING_PCM_16BIT || it.pcmEncoding == C.ENCODING_PCM_FLOAT) && it.channelCount > 0 && it.sampleRate > 0 }
+        super.configure(config)
+    }
+
+    override fun setOutputStreamOffsetUs(offset: Long) {
+        this.offset = offset
+        super.setOutputStreamOffsetUs(offset)
+    }
+
+    override fun handleBuffer(buffer: ByteBuffer, time: Long, units: Int): Boolean {
+        // The same one comes again until there is room for all of it.
+        if (buffer !== last || time != lastTime) {
+            last = buffer
+            lastTime = time
+            format?.let { measure(it, buffer, (time - offset) / 1000) }
+        }
+        return super.handleBuffer(buffer, time, units)
+    }
+
+    private fun measure(f: Format, buffer: ByteBuffer, from: Long) {
+        val sound = buffer.duplicate().order(ByteOrder.nativeOrder())
+        val whole = f.pcmEncoding == C.ENCODING_PCM_16BIT
+        val count = sound.remaining() / if (whole) 2 else 4
+        // As often as the core counts, 20 times a second.
+        val step = f.sampleRate / 20 * f.channelCount
+        val shorts = if (whole) sound.asShortBuffer() else null
+        val floats = if (whole) null else sound.asFloatBuffer()
+        var at = 0
+        while (at < count) {
+            val end = minOf(at + step, count)
+            var most = 0f
+            for (n in at until end) most = maxOf(most, if (shorts != null) abs(shorts.get(n) / 32768f) else abs(floats!!.get(n)))
+            synchronized(times) {
+                if (times.size < 4000) {
+                    times.add(from + at * 1000L / f.channelCount / f.sampleRate)
+                    peaks.add(most)
+                }
+            }
+            at = end
+        }
+    }
+
+    fun take() = synchronized(times) { Levels(times.toLongArray(), peaks.toFloatArray()).also { times.clear(); peaks.clear() } }
+}
+
+/** Subtitles over the picture for Media3, which only hands them on. It has the picture's own size. */
+@OptIn(UnstableApi::class)
+class Words(context: Context) : View(context) {
+    private var cues = listOf<Cue>()
+    /** How much of the screen's bottom is covered by something else. */
+    var covered = 0f
+        set(value) {
+            if (field != value) invalidate()
+            field = value
+        }
+    private val paint = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+    private val box = RectF()
+
+    fun show(cues: List<Cue>) {
+        this.cues = cues
+        invalidate()
+    }
+
+    override fun onDraw(c: Canvas) {
+        val (w, h) = width.toFloat() to height.toFloat()
+        // Those without a place of their own stand above each other at the bottom.
+        var bottom = h * 0.95f
+        val lowest = ((parent as? View)?.height ?: height) - top - covered - h * 0.02f
+        if (covered > 0) bottom = minOf(bottom, lowest)
+        for (cue in cues.asReversed()) {
+            val image = cue.bitmap
+            val middle = if (cue.position == Cue.DIMEN_UNSET) 0.5f else cue.position
+            fun left(wide: Float) = when (cue.positionAnchor) {
+                Cue.ANCHOR_TYPE_START -> middle * w
+                Cue.ANCHOR_TYPE_END -> middle * w - wide
+                else -> middle * w - wide / 2
+            }
+            fun top(high: Float): Float {
+                if (cue.line == Cue.DIMEN_UNSET || cue.lineType == Cue.LINE_TYPE_NUMBER) {
+                    if (cue.line != Cue.DIMEN_UNSET && cue.line in 0f..4f) return h * 0.05f + cue.line * high
+                    bottom -= high
+                    return bottom
+                }
+                val y = cue.line * h
+                return when (cue.lineAnchor) {
+                    Cue.ANCHOR_TYPE_END -> y - high
+                    Cue.ANCHOR_TYPE_MIDDLE -> y - high / 2
+                    else -> y
+                }.coerceIn(0f, maxOf(0f, (if (covered > 0) minOf(h, lowest) else h) - high))
+            }
+            if (image != null) {
+                val wide = if (cue.size == Cue.DIMEN_UNSET) image.width.toFloat() else cue.size * w
+                val high = if (cue.bitmapHeight == Cue.DIMEN_UNSET) wide * image.height / image.width else cue.bitmapHeight * h
+                val (x, y) = left(wide) to top(high)
+                box.set(x, y, x + wide, y + high)
+                c.drawBitmap(image, null, box, paint)
+                continue
+            }
+            val text = cue.text ?: continue
+            paint.textSize = resources.displayMetrics.heightPixels * 0.055f
+            paint.setShadowLayer(paint.textSize * 0.12f, 0f, 0f, Color.BLACK)
+            val wide = minOf(w * 0.9f, Layout.getDesiredWidth(text, paint) + 2)
+            val lines = StaticLayout.Builder.obtain(text, 0, text.length, paint, wide.toInt().coerceAtLeast(1)).setAlignment(Layout.Alignment.ALIGN_CENTER).build()
+            val (x, y) = left(wide).coerceIn(0f, maxOf(0f, w - wide)) to top(lines.height.toFloat())
+            c.save()
+            c.translate(x, y)
+            // Several times, so that the edge is dark enough on a bright picture.
+            repeat(3) { lines.draw(c) }
+            c.restore()
+        }
     }
 }

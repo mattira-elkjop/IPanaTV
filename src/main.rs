@@ -18,13 +18,12 @@ mod timeline;
 mod update;
 mod vlc;
 
-pub(crate) use ipanatv_core::{accounts, data, finder, guide, info, intro, library, media, names, net, now, order, secret, shows, store, subscription, when};
+pub(crate) use ipanatv_core::{accounts, data, finder, guide, info, library, media, names, net, now, order, secret, shows, store, subscription, when};
 use accounts::Account;
 use data::{Playlist, Section};
 use guide::Guide;
 use library::{Library, Row, View, watched_text};
 use eframe::egui::{self, Ui};
-use finder::About;
 use order::{Only, Sort};
 use player_page::{Playing, Start};
 use std::path::PathBuf;
@@ -100,6 +99,7 @@ enum Act {
 enum Change {
     Move { from: usize, to: usize },
     Hide(Vec<usize>, bool),
+    Order(order::Order),
 }
 
 struct SpeedCheck {
@@ -769,6 +769,7 @@ impl App {
                 let names: Vec<String> = self.groups.iter().map(|g| self.playlist.groups[*g].name.clone()).collect();
                 let picks = self.own_picks();
                 match change {
+                    Change::Order(order) => picks.sorted = order,
                     Change::Move { from, to } => picks.move_category(&names.iter().map(String::as_str).collect::<Vec<_>>(), from, to),
                     Change::Hide(places, true) => picks.hidden.extend(places.into_iter().map(|p| names[p].clone())),
                     Change::Hide(places, false) => picks.hidden.retain(|h| !places.iter().any(|p| names[*p] == *h)),
@@ -877,15 +878,6 @@ impl App {
 /// A double-click soon after another click, for example on a category, is reported as a triple-click.
 fn opened(r: &egui::Response) -> bool {
     r.double_clicked() || r.triple_clicked()
-}
-
-/// What to look for if a title has no cover of its own. An episode gets that of its series.
-fn about(list: &Playlist, n: usize) -> Option<About> {
-    match (list.show_of(n), list.item(n)) {
-        (Some(show), _) => About::show(&list.shows[show].name),
-        (None, i) if i.is_live() => None,
-        (None, i) => About::film(i.title),
-    }
 }
 
 impl eframe::App for App {

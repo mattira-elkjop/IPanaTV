@@ -32,6 +32,42 @@ impl Sort {
     }
 }
 
+/// The order of the categories.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Order {
+    /// As the user has moved them, and the others as in the playlist.
+    #[default]
+    Own,
+    Playlist,
+    Name,
+    Reversed,
+    Most,
+}
+
+impl Order {
+    pub const EVERY: [Order; 5] = [Order::Own, Order::Playlist, Order::Name, Order::Reversed, Order::Most];
+    pub fn name(self) -> &'static str {
+        ["My own order", "Playlist order", "A to Z", "Z to A", "Most titles first"][self as usize]
+    }
+
+    /// A name as it is sorted: numbers by their size, and signs before the name do not count.
+    pub fn key(search: &str) -> (Vec<(u64, String)>, String) {
+        let mut parts = vec![];
+        let mut rest = search.trim_start_matches(|c: char| !c.is_alphanumeric());
+        while !rest.is_empty() {
+            let digits = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+            // A part without a number comes after one with it.
+            let number = if digits > 0 { rest[..digits].parse().unwrap_or(u64::MAX - 1) } else { u64::MAX };
+            rest = &rest[digits..];
+            let text = rest.find(|c: char| c.is_ascii_digit()).unwrap_or(rest.len());
+            parts.push((number, rest[..text].to_string()));
+            rest = &rest[text..];
+        }
+        (parts, search.into())
+    }
+}
+
 /// Sorts by a value that some lack. Those always come last.
 pub fn sort<T: Copy, K: Ord>(rows: &mut [T], down: bool, key: impl Fn(&T) -> Option<K>) {
     let mut keyed: Vec<(Option<K>, T)> = rows.iter().map(|r| (key(r), *r)).collect();

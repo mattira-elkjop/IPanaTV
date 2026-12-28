@@ -1,12 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- To hand a new version of itself to Android, which asks before it installs it. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <!-- VLC and Media3 would add more. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <!-- Many providers have no secure address. No backup to Google: it would hold what is saved here. -->
     <application
+        android:enableOnBackInvokedCallback="false"
         android:name=".App"
         android:label="IPanaTV"
         android:icon="@mipmap/icon"
@@ -16,6 +20,8 @@
         android:usesCleartextTraffic="true"
         android:largeHeap="false"
         android:theme="@style/App">
+        <meta-data android:name="updates" android:value="${updates}" />
+        <receiver android:name=".Updates$Answer" android:exported="false" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

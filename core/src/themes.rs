@@ -71,4 +71,9 @@ impl Colours {
             alert: readable([0xFF, 0x7A, 0x5C], 4.5),
         }
     }
+
+    /// The accent on the dark bars over the picture, which are the same with every background.
+    pub fn on_picture(&self) -> Rgb {
+        Self::new([0x11, 0x11, 0x13], self.accent).accent_line
+    }
 }

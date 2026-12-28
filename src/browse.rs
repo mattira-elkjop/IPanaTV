@@ -1,13 +1,14 @@
 //! The window: places at the left, categories, the list, and the video with what a title is about.
 use crate::extras;
+use crate::finder::About;
 use crate::icons::{self, Icon};
 use crate::look::{self, Look, bold, plain};
 use crate::order::{Only, Sort};
 use crate::player_page::Start;
 use crate::settings::Page;
-use crate::{Act, App, Change, Row, View, about, data, media, net, now, order, opened, shows, subscription, vlc, when};
+use crate::{Act, App, Change, Row, View, data, media, net, now, order, opened, shows, subscription, vlc, when};
 use crate::library::Line;
-pub use crate::library::left;
+pub use crate::library::{left, length};
 use data::Section;
 use eframe::egui::{self, Align, Key, Layout, Margin, Panel, Rect, Sense, Stroke, StrokeKind, TextEdit, Ui, pos2, vec2};
 use std::cell::OnceCell;
@@ -28,11 +29,6 @@ const LOGO: egui::Vec2 = vec2(56.0, 36.0);
 const SHAPE: f32 = 1.5;
 const COVER_TEXT: f32 = 50.0;
 const GAP: f32 = 12.0;
-
-pub fn length(seconds: u32) -> String {
-    let minutes = (seconds + 30) / 60;
-    if minutes >= 60 { format!("{} h {} min", minutes / 60, minutes % 60) } else { format!("{} min", minutes.max(1)) }
-}
 
 impl App {
     /// Covers, or else a list.
@@ -338,6 +334,17 @@ impl App {
             toggle = look::small_button(ui, &look, if edit { "Done" } else { "Edit" }).on_hover_text(tip).clicked();
         });
         self.edit_groups ^= toggle;
+        if self.edit_groups {
+            let now = self.lib.order();
+            egui::ComboBox::from_id_salt("order").width(ui.available_width()).selected_text(now.name()).show_ui(ui, |ui| {
+                for order in order::Order::EVERY {
+                    if ui.selectable_label(order == now, order.name()).clicked() {
+                        acts.push(Act::Categories(Change::Order(order)));
+                    }
+                }
+            }).response.on_hover_text("The order of the categories. When you move one, the order becomes your own");
+            ui.add_space(4.0);
+        }
         self.playlist_choice(ui);
         let all = ["All channels", "All movies", "All series", "All titles"][section as usize];
         if look::entry(ui, &look, all, &look::count(self.titles(section)), here == View::All, height).clicked() {
@@ -887,9 +894,9 @@ impl App {
             let at = Rect::from_min_size(pos2(x, mid - size.y / 2.0), size);
             let (rows, found, list) = (&self.lib.rows, &self.lib.found, &self.lib.playlist);
             self.images.paint(ui, look, at, logo, &line.title, || match rows[r] {
-                Row::Show(n) => crate::finder::About::show(&list.shows[n].name),
-                Row::Item(n) => about(list, n),
-                Row::Past(_) | Row::File(_) | Row::Season(_) => about(list, found.get(r).copied().flatten()?),
+                Row::Show(n) => About::show(&list.shows[n].name),
+                Row::Item(n) => About::of(list, n),
+                Row::Past(_) | Row::File(_) | Row::Season(_) => About::of(list, found.get(r).copied().flatten()?),
             });
             x = at.right() + 12.0;
         }
@@ -972,9 +979,9 @@ impl App {
                         let at = Rect::from_min_size(rect.min, cover).shrink(3.0);
                         let (rows, found, list) = (&self.lib.rows, &self.lib.found, &self.lib.playlist);
                         self.images.paint(ui, &look, at, what.logo.as_deref().unwrap_or(""), &what.title, || match rows[r] {
-                            Row::Show(n) => crate::finder::About::show(&list.shows[n].name),
-                            Row::Item(n) => about(list, n),
-                            Row::Past(_) | Row::File(_) | Row::Season(_) => about(list, found.get(r).copied().flatten()?),
+                            Row::Show(n) => About::show(&list.shows[n].name),
+                            Row::Item(n) => About::of(list, n),
+                            Row::Past(_) | Row::File(_) | Row::Season(_) => About::of(list, found.get(r).copied().flatten()?),
                         });
                         let p = ui.painter();
                         if on || response.hovered() {

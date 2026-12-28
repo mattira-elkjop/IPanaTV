@@ -58,3 +58,34 @@ jobs:
       - run: cargo build --locked --target x86_64-pc-windows-gnu
       # The part that every system shares, as Android will use it.
       - run: cargo test --locked -p ipanatv-core
+  # The app for Android TV. It is signed with the permanent key when the repository has that as secrets
+  # (ANDROID_KEY: the PKCS12 file in base64, ANDROID_KEY_PASSWORD), and with a passing one otherwise,
+  # which does not install over a released version.
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          rustup target add armv7-linux-androideabi aarch64-linux-android
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.14206865" "platforms;android-36" > /dev/null
+          ./android/native.sh
+          zip=https://services.gradle.org/distributions/gradle-9.9.4-bin.zip
+          curl -sSfLo "$RUNNER_TEMP/gradle.zip" $zip
+          echo "$(curl -sSfL $zip.sha256)  $RUNNER_TEMP/gradle.zip" | sha256sum -c
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+      - working-directory: android
+        env:
+          KEY: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEY || '' }}
+          IPANATV_KEY_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEY_PASSWORD || '' }}
+        run: |
+          if [ -n "$KEY" ]; then
+            printf %s "$KEY" | base64 -d > "$RUNNER_TEMP/key.p12"
+            export IPANATV_KEY="$RUNNER_TEMP/key.p12"
+          fi
+          JAVA_HOME="$JAVA_HOME_21_X64" "$RUNNER_TEMP/gradle-9.9.4/bin/gradle" assembleRelease
+          rm -f "$RUNNER_TEMP/key.p12"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: IPanaTV-Android
+          path: android/app/build/outputs/apk/release/*.apk
+          retention-days: 14

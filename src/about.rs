@@ -1,11 +1,11 @@
 //! What the chosen title is about, beside the list: a channel's programmes, a film, a series or an
 //! episode, and what can be done with it.
 use crate::icons::Icon;
-use crate::info::{Ask, Info, What, number};
+use crate::info::{Info, number};
 use crate::look::{self, bold, plain};
 use crate::player_page::Start;
 use crate::store::Watched;
-use crate::{Act, App, Row, View, about, browse, data, media, now, shows, watched_text, when};
+use crate::{Act, App, Row, View, browse, data, media, now, shows, watched_text, when};
 use eframe::egui::{self, Label, Margin, RichText, Sense, Ui, pos2, vec2};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -14,33 +14,6 @@ use std::time::{Duration, Instant};
 const REST: Duration = Duration::from_millis(400);
 
 impl App {
-    /// What to ask about a title. An episode is asked about as its series.
-    fn ask_of(&self, row: Row) -> Option<Ask> {
-        let list = &self.playlist;
-        let own = self.account.status_link().is_some();
-        let (what, about) = match row {
-            Row::Item(n) if list.item(n).is_live() => return None,
-            Row::Item(n) => (What::Film(number(&self.key_of(row)).unwrap_or(0)), about(list, n)),
-            Row::Show(n) => {
-                let last = list.shows[n].episodes.last().and_then(|e| number(&self.key_of(Row::Item(e.item as usize))));
-                (What::Series(list.shows[n].name.clone(), last.unwrap_or(0)), crate::finder::About::show(&list.shows[n].name))
-            }
-            Row::Past(_) | Row::File(_) | Row::Season(_) => return None,
-        };
-        let known = !matches!(what, What::Film(0) | What::Series(_, 0));
-        let about = about.filter(|_| self.settings.find_covers);
-        ((own && known) || about.is_some()).then(|| Ask { key: self.info_key(row), what, about })
-    }
-
-    /// A series that got another name is asked about again, by that.
-    fn info_key(&self, row: Row) -> String {
-        let key = self.key_of(row);
-        match row {
-            Row::Show(n) if self.playlist.shows[n].name != self.playlist.shows[n].base => format!("{key}/{}", self.playlist.shows[n].name),
-            _ => key,
-        }
-    }
-
     /// What is known about a film or series, without asking anyone.
     pub(crate) fn info_of(&mut self, row: Row) -> Option<Arc<Info>> {
         let row = match row {
@@ -193,10 +166,10 @@ impl App {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 14.0;
             let (rect, _) = ui.allocate_exact_size(vec2(width, width * 1.5), Sense::hover());
-            let list = &self.lib.playlist;
+            let lib = &self.lib;
             self.images.paint(ui, &look, rect, logo, title, || match row {
-                Row::Show(n) => crate::finder::About::show(&list.shows[n].name),
-                Row::Item(n) => about(list, n),
+                Row::Show(n) => crate::finder::About::show(&lib.playlist.shows[n].name),
+                Row::Item(n) => crate::finder::About::of(&lib.playlist, n),
                 Row::Past(_) | Row::File(_) | Row::Season(_) => None,
             });
             ui.vertical(|ui| lines(self, ui));

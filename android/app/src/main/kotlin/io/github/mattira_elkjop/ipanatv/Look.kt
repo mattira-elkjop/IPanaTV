@@ -5,6 +5,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
 
@@ -20,6 +21,8 @@ class Look(c: IntArray, private val dp: Float) {
     val accentLine = c[7]
     val ink = c[8]
     val alert = c[9]
+    /** The accent over the picture. */
+    val glow = c[10]
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -49,6 +52,11 @@ class Look(c: IntArray, private val dp: Float) {
         letters.typeface = if (bold) BOLD else Typeface.DEFAULT
     }
 
+    fun width(text: String, size: Float, bold: Boolean = false): Float {
+        set(size, 0, bold)
+        return letters.measureText(text)
+    }
+
     /** One line of text that ends with "…" where the room does. `y` is half its height. Returns its width. */
     fun text(c: Canvas, x: Float, y: Float, room: Float, text: String, size: Float, color: Int, bold: Boolean = false): Float {
         if (room < 8 * dp || text.isEmpty()) return 0f
@@ -72,6 +80,30 @@ class Look(c: IntArray, private val dp: Float) {
         set(size, color, bold)
         c.drawText(text, x - letters.measureText(text) / 2, y - (letters.ascent() + letters.descent()) / 2, letters)
     }
+
+    /** Text in as many lines as fit. `y` is the top. */
+    fun lines(c: Canvas, x: Float, y: Float, room: Float, text: String, size: Float, color: Int, most: Int) {
+        if (text.isEmpty() || room < 8 * dp) return
+        // Set anew only when it has changed: this is drawn often.
+        if (laidText != text || laid?.width != room.toInt() || laidSize != size || laidMost != most) {
+            val own = TextPaint(Paint.ANTI_ALIAS_FLAG).also { it.textSize = size * dp }
+            laid = StaticLayout.Builder.obtain(text, 0, text.length, own, room.toInt()).setMaxLines(most).setEllipsize(TextUtils.TruncateAt.END).setLineSpacing(2 * dp, 1f).build()
+            laidText = text
+            laidSize = size
+            laidMost = most
+        }
+        val all = laid ?: return
+        all.paint.color = color
+        c.save()
+        c.translate(x, y)
+        all.draw(c)
+        c.restore()
+    }
+
+    private var laid: StaticLayout? = null
+    private var laidText = ""
+    private var laidSize = 0f
+    private var laidMost = 0
 
     /** How far something is, as a thin line. */
     fun progress(c: Canvas, left: Float, top: Float, right: Float, part: Float, color: Int, back: Int = line, height: Float = 3f) {
@@ -109,9 +141,14 @@ class Look(c: IntArray, private val dp: Float) {
     }
 }
 
+/** How large everything is, from the settings. Views take it when they are made. */
+var size = 1f
+
 /** The PC app's own icons, `src/icons.rs`, on a field of 24 by 24: lines, closed and full shapes, and
  *  boxes with the radius of their corners. */
 enum class Icon(shape: String) {
+    SEARCH("O 11 11 6.5; L 16 16 20.5 20.5"),
+    GUIDE("B 3 4.5 10 6 1; B 15.5 4.5 5.5 6 1; B 3 13.5 5.5 6 1; B 11 13.5 10 6 1"),
     LIVE("B 3 5 18 12 2; L 8 21 16 21"),
     MOVIES("B 3 4 18 16 2; L 8 4 8 20; L 16 4 16 20; L 3 9.3 8 9.3; L 3 14.7 8 14.7; L 16 9.3 21 9.3; L 16 14.7 21 14.7"),
     SERIES("B 3 9 18 11 2; L 5.5 6 18.5 6; L 8 3 16 3"),

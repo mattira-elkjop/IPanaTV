@@ -143,6 +143,8 @@ pub struct Settings {
     /// The two colours that all others follow from.
     pub background: [u8; 3],
     pub accent: [u8; 3],
+    /// How large everything is on a TV, in percent.
+    pub size: u32,
     /// Low rows without descriptions.
     pub compact: bool,
     /// Films and series as a list instead of covers.
@@ -183,7 +185,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { accounts: vec![], active: String::new(), volume: 100, background: THEMES[0].1, accent: THEMES[0].2, compact: false, film_list: false, guide_view: false, subtitle: None, images: true, section: Section::Live, side: 0.42, live_buffer: 2.0, film_buffer: 10.0, refresh_hours: 12, next_episode: false, skip_intro: true, audio: None, sort: Sort::Playlist, descending: false, find_covers: false, descriptions: true, tmdb_key: String::new(), update_check: true, update_auto: false }
+        Self { accounts: vec![], active: String::new(), volume: 100, background: THEMES[0].1, accent: THEMES[0].2, size: 80, compact: false, film_list: false, guide_view: false, subtitle: None, images: true, section: Section::Live, side: 0.42, live_buffer: 2.0, film_buffer: 10.0, refresh_hours: 12, next_episode: false, skip_intro: true, audio: None, sort: Sort::Playlist, descending: false, find_covers: false, descriptions: true, tmdb_key: String::new(), update_check: true, update_auto: false }
     }
 }
 
@@ -354,6 +356,8 @@ pub struct Picks {
     pub favourites: Vec<Favourite>,
     /// Names of the categories that come first, in this order. The others follow as in the playlist.
     pub order: Vec<String>,
+    /// Whether that order is used, or one that the app keeps by itself.
+    pub sorted: crate::order::Order,
     pub hidden: BTreeSet<String>,
     /// By the key of a series that has been started: what is known of its episodes.
     pub series: std::collections::BTreeMap<String, Known>,
@@ -429,6 +433,11 @@ impl Picks {
         let to = to.min(names.len() - 1);
         let name = names.remove(from);
         names.insert(to, name);
+        // From an order that the app kept by itself, all stay where they are but the moved one.
+        if self.sorted != crate::order::Order::Own {
+            (self.sorted, self.order) = (crate::order::Order::Own, names);
+            return;
+        }
         // Only as many as needed, so that new categories keep the playlist's order.
         let placed = names.iter().rposition(|n| self.order.contains(n)).map_or(0, |n| n + 1);
         names.truncate(placed.max(to + 1));

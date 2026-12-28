@@ -339,11 +339,14 @@ impl Infos {
         self.failed = None;
     }
 
-    /// Call it once per frame.
-    pub fn update(&mut self) {
+    /// Call it once per frame. Whether there was an answer.
+    pub fn update(&mut self) -> bool {
+        let mut any = false;
         while let Ok((key, state)) = self.inbox.try_recv() {
             self.known.insert(key, state);
+            any = true;
         }
+        any
     }
 
     fn send(&mut self, job: Job) {
@@ -359,6 +362,11 @@ impl Infos {
 
     pub fn knows(&self, key: &str) -> bool {
         self.known.contains_key(key)
+    }
+
+    /// Whether an answer is on its way.
+    pub fn waits(&self, key: &str) -> bool {
+        matches!(self.known.get(key), Some(State::Waiting))
     }
 
     /// What is known without asking anyone. `ask` is only made if the disk has to be looked at.
