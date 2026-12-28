@@ -392,6 +392,8 @@ fn waits_that_count() {
 #[test]
 fn larger_buffers() {
     let s = |live_buffer, film_buffer| store::Settings { live_buffer, film_buffer, ..Default::default() };
+    let new = store::Settings::default();
+    assert!(new.live_buffer == 2.0 && store::LIVE_BUFFERS.contains(&new.live_buffer) && store::FILM_BUFFERS.contains(&new.film_buffer));
     assert_eq!((s(10.0, 10.0).larger_buffer(true), s(10.0, 30.0).larger_buffer(false)), (Some(20.0), Some(60.0)));
     assert_eq!((s(0.5, 10.0).larger_buffer(true), s(1.0, 10.0).larger_buffer(true)), (Some(1.0), Some(2.0)));
     assert_eq!((s(30.0, 60.0).larger_buffer(true), s(30.0, 60.0).larger_buffer(false)), (None, None));

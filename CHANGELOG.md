@@ -1,5 +1,9 @@
 # Changes
 
+## 1.7.1
+
+- New installations start live channels with 2 seconds fetched ahead instead of 10, so that channels change much faster. If you already use the app your own choice stays; change it in Settings, **Playback**
+
 ## 1.7.0
 
 - **Skip intro.** While the intro of a series plays, a button offers to skip it, over the picture in full screen and with the controls otherwise. The I key does the same. Nothing is ever skipped by itself
