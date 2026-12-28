@@ -43,13 +43,39 @@ These would send something to an outside service, or fit a TV better than a comp
 - **Licences of the Rust libraries** in the package, as one file
 
 ## Other devices
-Possible ports, not decided:
+Possible ports, not decided. Android has a plan:
 - **Android**: phones and tablets, Android TV / Google TV, and Chromecasts that run Google TV. Older Chromecasts only receive a stream sent by another device
 - **Tizen**: Samsung TVs
 
-To think through first:
-- The app is one Windows program today. `data.rs`, `media.rs`, `accounts.rs` and most of `net.rs` and `store.rs` hold no Windows interface and could become a shared core. The window, `vlc.rs` and `secret.rs` would be made anew for each system
-- Android has libVLC and Media3 (ExoPlayer) as engines, and its Keystore in place of Windows' DPAPI
+### Plan for Android
+One repository with a shared core in Rust and two front ends: the Windows app as it is, and one in Kotlin for TV and phone. What is added to one app comes to the other too, wherever the system allows it.
+
+In this order:
+1. **Shared core**: split the app into the core and the Windows part, with Windows working exactly as before. Useful even without Android
+2. **Trial on a real Chromecast**: a small APK that opens a playlist and plays a channel, to settle speed, memory and the engine before any screens are made
+3. **TV screens** for a remote control, then the phone layout
+4. **Moving history and favourites** between devices with the backup file above
+
+Keeping the two apps in step:
+- Decisions belong in the core: what plays next, where to resume, sorting, filters, history. The front ends only draw and pass on what was pressed
+- The core owns the list of actions (`Act` in `main.rs` today), so that a new action stops both apps from building until each one handles it. UniFFI makes the Kotlin side of the core
+- A list of features marks each as both, PC only or Android only, with the reason. Add a rule about it to `CLAUDE.md` when the work begins
+- GitHub Actions builds both from the same commit, and makes a release only when both succeed
+- Probably PC only: video beside the lists, the mini player as a window, updates without a question. Probably Android only: moving by remote control, picture-in-picture, "Continue watching" on the TV's home screen
+
+What a trial showed:
+- About a third of the code has neither Windows nor window parts: `accounts.rs`, `data.rs`, `finder.rs`, `guide.rs`, `info.rs`, `media.rs`, `net.rs`, `order.rs`, `shows.rs` and `store.rs`. With `look.rs`, `icons.rs`, `images.rs` and the first half of `series.rs` it compiles for 64-bit and 32-bit Android. Not yet run on a device
+- Changes that it needs: rustls in place of `native-tls`, another `secret.rs`, `series.rs` split from its dialog, and `THEMES` out of `look.rs`, because `store.rs` uses both. The folders for saved files and downloads come from Windows too
+
+To remember:
+- The APK needs 32-bit ARM (`armeabi-v7a`) as well as 64-bit: Chromecast with Google TV and Google TV Streamer are reported to run 32-bit Android
+- Engine: begin with libVLC, so that odd streams behave as on Windows. It takes about 82 MB for all processor types, so each APK should carry only its own. Compare with Media3, which should be lighter but depends more on what the device can decode
+- **Signing key**: updates install only over an app signed with the same key. If it is lost, the app has to be uninstalled, which deletes the watch history. Keep a copy offline from the first day, and never commit it
+- **Developer verification**: Google extends it to apps from outside its store worldwide in 2027. Even the free account (up to 50 devices) needs a legal name and address, which has to be weighed against staying unnamed. Installing with ADB is exempt. Outside the store it covers only phones and tablets for now. See <https://developer.android.com/developer-verification>
+- All in Rust with egui on Android was considered: closest to one app, but its keyboard on Android is unreliable ([issue](https://github.com/emilk/egui/issues/5590)) and a TV needs a layout of its own anyway
+
+### To think through first
+- The window, `vlc.rs`, `secret.rs`, `overlay.rs` and `update.rs` are made anew for each system. Android has its Keystore in place of Windows' DPAPI
 - Tizen TV apps are web apps that use Samsung's own player (AVPlay), so the core would have to run as WebAssembly or be written again. Installing outside Samsung's store needs developer mode on the TV
 - A TV needs an interface for a remote control: large, and with a clear focus
 - The design is to be as alike as possible on every device: the same sections, rows, colours and way of choosing (first highlight, then play). Differences only where a device needs them
