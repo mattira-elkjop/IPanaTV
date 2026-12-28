@@ -359,6 +359,12 @@ impl App {
         self.own_history().filter(|(_, e)| !e.live).map(|(_, e)| (e.key.clone(), e.ever_seen())).collect()
     }
 
+    /// How far each season of a series has been watched.
+    pub(crate) fn progress_by_season(&self, show: usize) -> Vec<(u16, Progress)> {
+        let opened = self.opened_keys();
+        shows::progress_by_season(&self.playlist.shows[show], |n| opened.get(&self.key_of(Row::Item(n))).copied(), |_| false)
+    }
+
     pub(crate) fn progress(&self, show: usize, opened: &HashMap<String, bool>) -> Progress {
         if opened.is_empty() {
             return Progress::default();

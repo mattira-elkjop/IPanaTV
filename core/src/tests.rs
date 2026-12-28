@@ -786,6 +786,17 @@ fn marking_as_watched() {
 }
 
 #[test]
+fn how_far_each_season_is_watched() {
+    let list = playlist_of(&["Alex S01E01", "Alex S01E02", "Alex S01E02 4K", "Alex S02E01", "Alex S10E01", "Alex S00E01"].map(|t| ("Nordic", t, "series/u/p/1.mkv")));
+    let show = &list.shows[0];
+    let seen = |n: usize| ["Alex S01E01", "Alex S01E02 4K", "Alex S02E01"].contains(&list.item(n).title).then_some(list.item(n).title != "Alex S02E01");
+    let all: Vec<_> = shows::progress_by_season(show, seen, |_| false).into_iter().map(|(s, p)| (s, p.done, p.all)).collect();
+    // Copies of an episode count once, and one that was only begun is not done.
+    assert_eq!(all, [(0, 0, 1), (1, 2, 2), (2, 0, 1), (10, 0, 1)]);
+    assert_eq!([0, 7].map(shows::season_name), ["Specials", "Season 7"]);
+}
+
+#[test]
 fn going_on_in_a_series() {
     let titles: Vec<(String, String)> = (1..=2).flat_map(|s| (1..=3).map(move |e| (format!("Show S0{s}E0{e}"), format!("series/u/p/{s}{e}.mkv")))).collect();
     let l = playlist_of(&titles.iter().map(|(t, u)| ("G", t.as_str(), u.as_str())).collect::<Vec<_>>());

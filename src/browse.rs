@@ -11,6 +11,7 @@ use eframe::egui::{self, Align, Key, Layout, Margin, Panel, Rect, Sense, Stroke,
 use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 const COLUMN: f32 = 204.0;
 /// The room that the TV guide needs beside the categories, and the width of what is chosen in it
@@ -18,6 +19,8 @@ const COLUMN: f32 = 204.0;
 const GUIDE: f32 = 760.0;
 const ASIDE: f32 = 360.0;
 const RAIL: f32 = 76.0;
+/// How long it takes at most until what was watched shows beside the seasons.
+const SEASONS: Duration = Duration::from_secs(1);
 const LOGO: egui::Vec2 = vec2(56.0, 36.0);
 /// The height of a cover for its width, and the room for its title.
 const SHAPE: f32 = 1.5;
@@ -205,9 +208,10 @@ impl App {
         } else {
             None
         };
-        if let Some(row) = to {
+        if let Some(row) = to.map(|r| self.row_by_keys(r)) {
             acts.push(Act::Select(row));
-            self.scroll_to = to;
+            // The heading above the first episode comes on screen too.
+            self.scroll_to = Some(if row == 1 && self.row_by_keys(0) == 1 { 0 } else { row });
             // In the guide the next channel is entered at the same time of the day.
             let there = if guide { self.same_time(row) } else { None };
             acts.extend(there.map(|p| Act::Programme(Some(p))));
@@ -504,6 +508,8 @@ impl App {
             self.timeline(ui, acts);
         } else if self.covers_on() {
             self.covers(ui, acts);
+        } else if let View::Show(n) = self.view {
+            self.episodes(ui, n, acts);
         } else {
             let look = self.look;
             self.list(ui, &look, false, acts);
@@ -548,7 +554,7 @@ impl App {
     fn search_field(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
         let look = self.look;
         let id = egui::Id::unique("search");
-        let n = if self.search.trim().is_empty() { self.rows.len() } else { 0 };
+        let n = if self.search.trim().is_empty() { self.count() } else { 0 };
         let one = match (&self.view, self.section()) {
             (View::Show(_), _) => "episode",
             (View::All | View::Group(_), Section::Live) => "channel",
@@ -580,7 +586,7 @@ impl App {
             self.update_rows();
         }
         if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.rows.is_empty() {
-            acts.push(Act::Select(0));
+            acts.push(Act::Select(self.row_by_keys(0)));
         }
     }
 
@@ -662,7 +668,7 @@ impl App {
         ui.horizontal_wrapped(|ui| ui.weak(text));
     }
 
-    /// The name of the open series, what it is about, and its seasons.
+    /// The name of the open series, and what it is about.
     fn show_header(&mut self, ui: &mut Ui, n: usize, acts: &mut Vec<Act>) {
         let look = self.look;
         let show = &self.playlist.shows[n];
@@ -680,32 +686,70 @@ impl App {
                 look::line(ui.painter(), pos2(rect.left(), rect.center().y), rect.width(), &show.name, bold(20.0), look.text);
             });
         });
-        let seasons = show.seasons();
         let plot = self.info_of(Row::Show(n)).map(|i| i.plot.clone()).unwrap_or_default();
         if !plot.is_empty() {
             let g = ui.painter().layout_job(look::cut(&plot, plain(13.5), look.muted, ui.available_width() - 16.0, 2));
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y), Sense::hover());
             ui.painter().galley(rect.min + vec2(8.0, 0.0), g, look.muted);
         }
+    }
+
+    /// The episodes of a series, all seasons below each other, with the seasons beside them to go to.
+    fn episodes(&mut self, ui: &mut Ui, n: usize, acts: &mut Vec<Act>) {
+        let look = self.look;
+        if self.seasons_at.is_none_or(|t| t.elapsed() > SEASONS) {
+            (self.seasons, self.seasons_at) = (self.progress_by_season(n), Some(Instant::now()));
+        }
+        if self.seasons.len() < 2 {
+            return self.list(ui, &look, false, acts);
+        }
         let news = self.seasons_with_news(n);
-        if seasons.len() > 1 {
+        let here = self.season;
+        let room = ui.available_rect_before_wrap();
+        if room.width() < 520.0 {
+            // No room beside the episodes: only the numbers, above them.
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                 ui.add_space(8.0);
-                let all = seasons.into_iter().map(Some).chain([None]);
-                for s in all {
-                    let name = s.map_or("All".to_string(), |s| if s == 0 { "Specials".into() } else { format!("Season {s}") });
-                    let button = look::chip(ui, &look, &name, self.season == s && self.search.trim().is_empty());
-                    if s.is_some_and(|s| news.contains(&s)) {
+                ui.weak("Season");
+                for (s, _) in &self.seasons {
+                    let name = if *s == 0 { "Specials".to_string() } else { s.to_string() };
+                    let button = look::chip(ui, &look, &name, here == Some(*s));
+                    if news.contains(s) {
                         extras::dot(ui, button.rect);
                     }
                     if button.clicked() {
-                        self.search.clear();
-                        acts.push(Act::Season(s));
+                        acts.push(Act::Season(*s));
                     }
                 }
             });
+            return self.list(ui, &look, false, acts);
         }
+        let at = room.left() + 164.0;
+        let part = |ui: &mut Ui, rect: Rect| ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::Min)));
+        let side = &mut part(ui, Rect::from_min_max(room.min, pos2(at - 8.0, room.bottom())));
+        side.spacing_mut().item_spacing.y = 2.0;
+        let moved = std::mem::take(&mut self.season_moved);
+        egui::ScrollArea::vertical().id_salt(("seasons", n)).auto_shrink(false).show(side, |ui| {
+            for (s, p) in &self.seasons {
+                let note = if p.done == p.all { "Watched".into() } else if p.done > 0 { format!("{} of {}", p.done, p.all) } else { p.all.to_string() };
+                let on = here == Some(*s);
+                let button = look::entry(ui, &look, &shows::season_name(*s), &note, on, 32.0);
+                if news.contains(s) {
+                    extras::dot(ui, button.rect);
+                }
+                if on && moved {
+                    button.scroll_to_me(None);
+                }
+                if button.clicked() {
+                    acts.push(Act::Season(*s));
+                }
+            }
+        });
+        ui.painter().vline(at - 2.0, room.y_range(), Stroke::new(1.0, look.line));
+        let list = &mut part(ui, Rect::from_min_max(pos2(at + 4.0, room.top()), room.max));
+        self.list(list, &look, false, acts);
+        ui.allocate_rect(room, Sense::hover());
     }
 
     // --- the list ---
@@ -715,7 +759,7 @@ impl App {
         match row {
             Row::Item(n) => self.playlist.item(n).section,
             Row::Show(_) => Section::Series,
-            Row::Past(_) | Row::File(_) => Section::All,
+            Row::Past(_) | Row::File(_) | Row::Season(_) => Section::All,
         }
     }
 
@@ -777,6 +821,7 @@ impl App {
                 let text = text(&plot).or_else(|| text(&self.playlist.groups[show.group].name));
                 Line { logo: Some(self.playlist.show_logo(n).into()), title: show.name.clone(), end: note, text, star: Some(self.is_favourite(row)), ..Default::default() }
             }
+            Row::Season(s) => Line { title: shows::season_name(s), ..Default::default() },
             Row::Past(n) => {
                 let e = &self.history.entries[n];
                 let part = e.resume().map(|at| at as f32 / e.length.max(1) as f32).filter(|_| e.length > 0);
@@ -795,7 +840,9 @@ impl App {
 
     /// The rows of the list. `full` is the narrow one over the picture in full screen.
     pub(crate) fn list(&mut self, ui: &mut Ui, look: &Look, full: bool, acts: &mut Vec<Act>) {
-        let compact = self.settings.compact && !full;
+        // Episodes without a description need no room for one.
+        let bare = matches!(self.view.clone(), View::Show(n) if self.info_of(Row::Show(n)).is_none_or(|i| i.episodes.values().all(|e| e.plot.is_empty())));
+        let compact = (self.settings.compact || bare) && !full;
         let height = if compact { 42.0 } else { 66.0 };
         ui.spacing_mut().item_spacing.y = if compact { 1.0 } else { 3.0 };
         let step = height + ui.spacing().item_spacing.y;
@@ -808,8 +855,26 @@ impl App {
             // Move only as far as needed to show the whole row.
             area = area.vertical_scroll_offset(if row == 0 { 0.0 } else { top.min(line).max(line + height - ui.available_height()) });
         }
+        let resized = matches!(self.view, View::Show(_)) && !full && self.list_step > 0.0 && self.list_step != step;
+        let jump = self.jump.take().filter(|_| !full);
+        if let Some(row) = jump {
+            area = area.vertical_scroll_offset(row as f32 * step);
+        } else if resized {
+            // The descriptions came: the same episodes stay in view.
+            area = area.vertical_scroll_offset(self.list_top / self.list_step * step);
+        }
+        if !full {
+            self.list_step = step;
+        }
         let out = area.show_rows(ui, height, self.rows.len(), |ui, range| {
             for r in range {
+                if let Row::Season(s) = self.rows[r] {
+                    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width() - 4.0, height), Sense::hover());
+                    let y = rect.bottom() - 16.0;
+                    let end = rect.left() + 8.0 + look::line(ui.painter(), pos2(rect.left() + 8.0, y), rect.width() - 16.0, &shows::season_name(s), bold(16.0), look.accent_line);
+                    ui.painter().hline(end + 12.0..=rect.right() - 12.0, y, Stroke::new(1.0, look.line));
+                    continue;
+                }
                 let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width() - 4.0, height), Sense::click());
                 if let Row::Item(n) = self.rows[r]
                     && ui.clip_rect().contains(rect.center())
@@ -834,6 +899,27 @@ impl App {
         });
         self.list_top = out.state.clamped_offset().y;
         self.extras.on_screen = on_screen;
+        if matches!(self.view, View::Show(_)) {
+            self.follow_season(step, jump.is_some());
+        }
+    }
+
+    /// Finds the season at the top of the list. One that was chosen stays so until the list moves,
+    /// because the last seasons may be too short to come to the top.
+    fn follow_season(&mut self, step: f32, jumped: bool) {
+        if jumped && self.season_at.is_some() {
+            self.season_at = Some(self.list_top);
+        }
+        if self.season_at.is_some_and(|at| (at - self.list_top).abs() < 1.0) {
+            return;
+        }
+        self.season_at = None;
+        let top = ((self.list_top / step + 0.5) as usize).min(self.rows.len().saturating_sub(1));
+        let season = self.rows[..=top].iter().rev().find_map(|r| if let Row::Season(s) = r { Some(*s) } else { None });
+        if season != self.season {
+            (self.season, self.season_moved) = (season, true);
+            self.ctx.request_repaint();
+        }
     }
 
     /// Draws a row. True if its star was clicked.
@@ -864,7 +950,7 @@ impl App {
             self.images.paint(ui, look, at, logo, &line.title, || match rows[r] {
                 Row::Show(n) => crate::finder::About::show(&list.shows[n].name),
                 Row::Item(n) => about(list, n),
-                Row::Past(_) | Row::File(_) => about(list, found.get(r).copied().flatten()?),
+                Row::Past(_) | Row::File(_) | Row::Season(_) => about(list, found.get(r).copied().flatten()?),
             });
             x = at.right() + 12.0;
         }
@@ -949,7 +1035,7 @@ impl App {
                         self.images.paint(ui, &look, at, what.logo.as_deref().unwrap_or(""), &what.title, || match rows[r] {
                             Row::Show(n) => crate::finder::About::show(&list.shows[n].name),
                             Row::Item(n) => about(list, n),
-                            Row::Past(_) | Row::File(_) => about(list, found.get(r).copied().flatten()?),
+                            Row::Past(_) | Row::File(_) | Row::Season(_) => about(list, found.get(r).copied().flatten()?),
                         });
                         let p = ui.painter();
                         if on || response.hovered() {
@@ -1104,7 +1190,7 @@ impl App {
                 ui.label(small(text).color(look.alert));
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                let n = self.rows.len();
+                let n = self.count();
                 let one = match (&self.view, self.section()) {
                     (View::All | View::Group(_), Section::Live) => "channel",
                     (View::All | View::Group(_), Section::Movies) => "movie",

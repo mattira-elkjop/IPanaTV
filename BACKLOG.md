@@ -6,6 +6,7 @@ Everything must keep to the rules in `CLAUDE.md`: private, light, and with nothi
 ## Everyday use
 - **Playback speed, and picture shape or zoom**
 - **Sound and subtitle delay**, when they are out of step with the picture
+- **Import the watch history from another app's backup file**: resume points, watched titles and favourites, matched to the playlist by the provider's number in the address, then by title. First find out from a real backup what it holds. It contains the login, so never commit one. An import only adds: what this app knows already stays
 - **Skip intro, further**: recaps ("previously on") and end credits. Those have no sound in common between episodes, so only chapter marks could tell
 - **Search the TV guide** across all channels, with an optional reminder
 - **Catch-up**: play programmes that have already aired. First check that the provider keeps recordings (`tv_archive` / `catchup`)

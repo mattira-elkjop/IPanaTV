@@ -71,6 +71,8 @@ enum Row {
     Item(usize),
     Show(usize),
     Past(usize),
+    /// The heading above the episodes of a season.
+    Season(u16),
     /// A downloaded file.
     File(usize),
 }
@@ -79,7 +81,8 @@ enum Act {
     /// Opens a series.
     Open(usize),
     Back,
-    Season(Option<u16>),
+    /// Goes to a season in the list of episodes.
+    Season(u16),
     /// A title by its number in the playlist, whatever the list shows.
     PlayItem(usize, Start),
     Sort(Sort, bool),
@@ -141,8 +144,14 @@ struct App {
     favourites: Vec<Row>,
     /// The view, search and row to go back to from a series.
     back: Option<(View, String, Option<usize>)>,
-    /// The season on screen, or all.
+    /// The season at the top of the list, and where the list was when that season was chosen.
     season: Option<u16>,
+    season_at: Option<f32>,
+    /// It changed by scrolling, so its place beside the list may be out of sight.
+    season_moved: bool,
+    /// How far each season has been watched, and when that was worked out.
+    seasons: Vec<(u16, shows::Progress)>,
+    seasons_at: Option<Instant>,
     /// When a series was opened. The second half of a double click must not start an episode.
     entered: Option<Instant>,
     only: Only,
@@ -174,8 +183,12 @@ struct App {
     /// Covers per line in the grid, for the arrow keys.
     columns: usize,
     list_top: f32,
+    /// The height of a row, with the gap below it.
+    list_step: f32,
     selected: Option<usize>,
     scroll_to: Option<usize>,
+    /// The row to bring to the top of the list.
+    jump: Option<usize>,
     search: String,
     group_search: String,
     status: String,
@@ -308,6 +321,12 @@ impl App {
             view: View::All,
             back: None,
             season: None,
+            season_at: None,
+            season_moved: false,
+            list_step: 0.0,
+            seasons: vec![],
+            seasons_at: None,
+            jump: None,
             entered: None,
             only: Only::Everything,
             extras: Default::default(),
@@ -570,9 +589,6 @@ impl App {
             match place(self, &key) {
                 Some(n) => {
                     self.view = View::Show(n);
-                    if self.season.is_some_and(|s| !self.playlist.shows[n].episodes.iter().any(|e| e.season == s)) {
-                        self.season = None;
-                    }
                 }
                 None => self.leave_show(),
             }
@@ -716,6 +732,7 @@ impl App {
                 data::show_key(&self.account.id, &self.playlist.groups[show.group].name, &show.base)
             }
             Row::Past(n) => self.history.entries[n].key.clone(),
+            Row::Season(_) => String::new(),
             Row::File(n) => self.downloads.files[n].key.clone(),
         }
     }
@@ -725,6 +742,7 @@ impl App {
             Row::Item(n) => self.playlist.item(n).title,
             Row::Show(n) => &self.playlist.shows[n].name,
             Row::Past(n) => &self.history.entries[n].title,
+            Row::Season(_) => "",
             Row::File(n) => self.downloads.files[n].path.file_stem().and_then(|n| n.to_str()).unwrap_or("?"),
         }
     }
@@ -767,15 +785,6 @@ impl App {
 
     pub(crate) fn play_next_episode(&mut self) {
         let Some(n) = self.next_episode() else { return };
-        // The list follows into the next season.
-        if let View::Show(show) = self.view
-            && self.season.is_some()
-            && let Some(e) = self.playlist.shows[show].episodes.iter().find(|e| e.item as usize == n)
-            && self.season != Some(e.season)
-        {
-            self.season = Some(e.season);
-            self.update_rows();
-        }
         if let Some(row) = self.rows.iter().position(|r| *r == Row::Item(n)) {
             (self.selected, self.scroll_to) = (Some(row), Some(row));
         }
@@ -799,7 +808,7 @@ impl App {
                 self.playlist.shows[n].episodes.iter().all(|e| each(e.item as usize)) || self.progress(n, seen).caught_up()
             }
             Row::Show(n) => self.playlist.shows[n].episodes.iter().any(|e| each(e.item as usize)),
-            Row::Past(_) | Row::File(_) => true,
+            Row::Past(_) | Row::File(_) | Row::Season(_) => true,
         }
     }
 
@@ -811,7 +820,7 @@ impl App {
         let best = |row: &Row, value: &dyn Fn(usize) -> Option<u64>| match row {
             Row::Item(n) => value(*n),
             Row::Show(s) => list.shows[*s].episodes.iter().filter_map(|e| value(e.item as usize)).max(),
-            Row::Past(_) | Row::File(_) => None,
+            Row::Past(_) | Row::File(_) | Row::Season(_) => None,
         };
         match self.settings.sort {
             Sort::Playlist if down => rows.reverse(),
@@ -820,7 +829,7 @@ impl App {
                 Row::Item(n) => Some(list.place_by_name(*n)),
                 Row::Show(s) if list.shows[*s].name != list.shows[*s].base => Some(list.place_of_name(&list.shows[*s].name)),
                 Row::Show(s) => list.shows[*s].episodes.first().map(|e| list.place_by_name(e.item as usize)),
-                Row::Past(_) | Row::File(_) => None,
+                Row::Past(_) | Row::File(_) | Row::Season(_) => None,
             }),
             Sort::Added => order::sort(&mut rows, down, |row| best(row, &|n| order::number(list.item(n).url))),
             Sort::Year => order::sort(&mut rows, down, |row| match row {
@@ -861,6 +870,7 @@ impl App {
 
     fn update_rows(&mut self) {
         self.selected = None;
+        self.seasons_at = None;
         let words = data::words(&self.search);
         let history = |unfinished: bool| {
             let keep = |e: &Watched| !e.marked() && (!unfinished || e.resume().is_some()) && data::has_words(&e.title.to_lowercase(), &words);
@@ -883,9 +893,12 @@ impl App {
             },
             View::Favourites => self.favourites.iter().copied().filter(|r| self.part.has(self.section_of(*r)) && data::has_words(&self.title_of(*r).to_lowercase(), &words)).collect(),
             View::Show(s) => {
-                // A search goes through all seasons.
-                let fits = |e: &&shows::Episode| if words.is_empty() { self.season.is_none_or(|s| s == e.season) } else { data::has_words(&self.playlist.item(e.item as usize).title.to_lowercase(), &words) };
-                self.playlist.shows[*s].episodes.iter().filter(fits).map(|e| Row::Item(e.item as usize)).collect()
+                let show = &self.playlist.shows[*s];
+                let fits = |e: &&shows::Episode| words.is_empty() || data::has_words(&self.playlist.item(e.item as usize).title.to_lowercase(), &words);
+                let several = show.seasons().len() > 1;
+                let found: Vec<&shows::Episode> = show.episodes.iter().filter(fits).collect();
+                let part = |p: &[&shows::Episode]| several.then_some(Row::Season(p[0].season)).into_iter().chain(p.iter().map(|e| Row::Item(e.item as usize))).collect::<Vec<_>>();
+                found.chunk_by(|a, b| a.season == b.season).flat_map(part).collect()
             }
             View::Continue => history(true),
             View::History => history(false),
@@ -936,7 +949,7 @@ impl App {
     fn item_at(&self, row: usize) -> Option<usize> {
         match *self.rows.get(row)? {
             Row::Item(n) => Some(n),
-            Row::Show(_) => None,
+            Row::Show(_) | Row::Season(_) => None,
             Row::Past(_) | Row::File(_) => *self.found.get(row)?,
         }
     }
@@ -949,6 +962,20 @@ impl App {
     /// The history entry of a row.
     fn entry_at(&self, row: usize) -> Option<&Watched> {
         if let Row::Past(n) = self.rows.get(row)? { self.history.entries.get(*n) } else { None }
+    }
+
+    /// The row to go to with the keys: never a heading.
+    fn row_by_keys(&self, to: usize) -> usize {
+        let heading = |r: usize| matches!(self.rows.get(r), Some(Row::Season(_)));
+        if !heading(to) {
+            return to;
+        }
+        if to > 0 && self.selected.is_some_and(|at| to < at) { to - 1 } else { to + 1 }
+    }
+
+    /// How many titles the list has.
+    fn count(&self) -> usize {
+        self.rows.iter().filter(|r| !matches!(r, Row::Season(_))).count()
     }
 
     fn show_at(&self, row: usize) -> Option<usize> {
@@ -971,18 +998,25 @@ impl App {
                 self.entered = Some(Instant::now());
                 self.view = View::Show(show);
                 let next = self.next_up(show).0;
-                let seasons = self.playlist.shows[show].seasons();
-                let of = |n: usize| self.playlist.shows[show].episodes.iter().find(|e| e.item as usize == n).map(|e| e.season);
-                self.season = if seasons.len() > 1 { next.and_then(of) } else { None };
                 self.update_rows();
                 self.selected = self.rows.iter().position(|r| Some(*r) == next.map(Row::Item));
-                self.scroll_to = self.selected;
+                // With the heading of its season if that is near, or else a little of what comes before it.
+                let top = self.selected.map_or(0, |r| {
+                    let heading = self.rows[..r].iter().rposition(|r| matches!(r, Row::Season(_)));
+                    heading.filter(|h| r - h < 8).unwrap_or(r.saturating_sub(2))
+                });
+                (self.scroll_to, self.jump) = (None, Some(top));
             }
             Act::Back => self.leave_show(),
             Act::Season(season) => {
-                self.season = season;
-                self.scroll_to = Some(0);
-                self.update_rows();
+                if !self.search.is_empty() {
+                    self.search.clear();
+                    self.update_rows();
+                }
+                if let Some(row) = self.rows.iter().position(|r| *r == Row::Season(season)) {
+                    (self.season, self.season_at) = (Some(season), Some(f32::NAN));
+                    (self.selected, self.scroll_to, self.jump) = (Some(row + 1), None, Some(row));
+                }
             }
             Act::PlayItem(n, start) => self.play_item(n, start),
             Act::Sort(sort, down) => {

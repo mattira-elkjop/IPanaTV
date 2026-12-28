@@ -541,7 +541,7 @@ impl App {
         egui::Frame::NONE.inner_margin(Margin { left: 14, right: 10, top: 14, bottom: 6 }).show(ui, |ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), egui::Sense::hover());
             look::line(ui.painter(), rect.left_center() + vec2(8.0, 0.0), rect.width() - 80.0, &name, bold(17.0), over.text);
-            look::line_end(ui.painter(), rect.right_center() - vec2(8.0, 0.0), &look::count(self.rows.len()), plain(13.0), over.muted);
+            look::line_end(ui.painter(), rect.right_center() - vec2(8.0, 0.0), &look::count(self.count()), plain(13.0), over.muted);
             ui.add_space(4.0);
             // What the chosen one is about has its place below the list.
             let text = self.text_of_chosen();
@@ -744,7 +744,8 @@ impl App {
         let at = self.selected.unwrap_or(0);
         let to = [(Key::ArrowDown, at + 1), (Key::ArrowUp, at.saturating_sub(1)), (Key::PageDown, at + 8), (Key::PageUp, at.saturating_sub(8))];
         if let Some((_, to)) = to.into_iter().find(|(k, _)| press(*k)) {
-            self.act(Act::Select(to.min(last)));
+            let to = self.row_by_keys(to.min(last));
+            self.act(Act::Select(to));
             self.scroll_to = self.selected;
         }
         if press(Key::Enter) {

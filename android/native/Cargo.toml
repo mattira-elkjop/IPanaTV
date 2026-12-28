@@ -1,0 +1,13 @@
+[package]
+name = "ipanatv-android"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "ipanatv"
+crate-type = ["cdylib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+ipanatv-core = { path = "../../core" }
+jni = { version = "0.21.1", default-features = false }

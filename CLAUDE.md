@@ -10,6 +10,7 @@ A light Windows IPTV player in Rust: egui for the window, libVLC (loaded from `v
 - Films and episodes resume where they stopped. Live channels always start at the live moment, also after a pause.
 - The watch history and resume points must never be lost: not by a crash, a power cut, a damaged file, an update or the provider's changes. Keep the tests that damage and interrupt it, and add one for every new way it could fail.
 - The repository is public. Never commit the owner's name, email, PC paths, playlists or provider. Commit as `mattira-elkjop` with GitHub's noreply address.
+- Never name another IPTV app anywhere in the repository: not in code, notes, commits, the changelog or release notes. Describe a feature by what it does.
 - Update checks and downloads must never delay opening the app or a stream. Updates are installed only after the app has closed.
 - The video plays beside the lists, and can go full screen.
 - Everything needed for playback is bundled, so nothing has to be installed on another PC.

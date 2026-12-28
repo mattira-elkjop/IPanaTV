@@ -1,5 +1,12 @@
 # Changes
 
+## 1.8.0
+
+- **All seasons of a series in one view.** The episodes stand below each other with a heading for each season, so it is always clear which season an episode belongs to
+- The seasons stand beside the episodes, with how many you have watched. A click goes to a season, and the mark follows when you scroll. In a narrow window they are above the episodes instead
+- A series opens at the episode where you left off
+- Episodes without a description take less room, so that more of them fit on the screen
+
 ## 1.7.1
 
 - New installations start live channels with 2 seconds fetched ahead instead of 10, so that channels change much faster. If you already use the app your own choice stays; change it in Settings, **Playback**

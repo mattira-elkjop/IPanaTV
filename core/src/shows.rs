@@ -87,11 +87,20 @@ impl Progress {
 
 /// `seen` tells of an item that has been opened whether it was watched to its end.
 pub fn progress(show: &Show, seen: impl Fn(usize) -> Option<bool>, new: impl Fn(&Episode) -> bool) -> Progress {
+    progress_in(&show.episodes, seen, new)
+}
+
+/// The same for each season.
+pub fn progress_by_season(show: &Show, seen: impl Fn(usize) -> Option<bool>, new: impl Fn(&Episode) -> bool) -> Vec<(u16, Progress)> {
+    show.episodes.chunk_by(|a, b| a.season == b.season).map(|part| (part[0].season, progress_in(part, &seen, &new))).collect()
+}
+
+fn progress_in(episodes: &[Episode], seen: impl Fn(usize) -> Option<bool>, new: impl Fn(&Episode) -> bool) -> Progress {
     let mut p = Progress::default();
     // A title that is only a season comes on top of its episodes, and nobody has to watch it too.
-    let numbered = show.episodes.iter().any(|e| e.number != WHOLE);
+    let numbered = episodes.iter().any(|e| e.number != WHOLE);
     // An episode without a number is one of its own.
-    for copies in show.episodes.chunk_by(|a, b| a.number > 0 && a.number != WHOLE && (a.season, a.number) == (b.season, b.number)) {
+    for copies in episodes.chunk_by(|a, b| a.number > 0 && a.number != WHOLE && (a.season, a.number) == (b.season, b.number)) {
         if numbered && copies[0].number == WHOLE {
             continue;
         }
@@ -222,6 +231,11 @@ pub fn place(title: &str) -> Option<Place> {
 }
 
 /// "Season 2, episode 3"
+/// "Season 2"
+pub fn season_name(season: u16) -> String {
+    if season == 0 { "Specials".into() } else { format!("Season {season}") }
+}
+
 pub fn place_text(season: u16, number: u16) -> String {
     if number == WHOLE { format!("Season {season}") } else { format!("Season {season}, episode {number}") }
 }

@@ -25,7 +25,7 @@ impl App {
                 let last = list.shows[n].episodes.last().and_then(|e| number(&self.key_of(Row::Item(e.item as usize))));
                 (What::Series(list.shows[n].name.clone(), last.unwrap_or(0)), crate::finder::About::show(&list.shows[n].name))
             }
-            Row::Past(_) | Row::File(_) => return None,
+            Row::Past(_) | Row::File(_) | Row::Season(_) => return None,
         };
         let known = !matches!(what, What::Film(0) | What::Series(_, 0));
         let about = about.filter(|_| self.settings.find_covers);
@@ -78,7 +78,7 @@ impl App {
 
     pub(crate) fn about(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
         let look = self.look;
-        let row = self.selected.and_then(|r| Some(self.item_at(r).map_or(*self.rows.get(r)?, Row::Item)));
+        let row = self.selected.and_then(|r| Some(self.item_at(r).map_or(*self.rows.get(r)?, Row::Item))).filter(|r| !matches!(r, Row::Season(_)));
         // With nothing chosen it is about what is playing.
         let row = row.or_else(|| self.playing_item().map(Row::Item));
         let frame = egui::Frame::NONE.inner_margin(Margin { left: 16, right: 10, top: 12, bottom: 4 });
@@ -100,7 +100,7 @@ impl App {
                     Row::Show(n) => self.about_show(ui, n, acts),
                     Row::Item(n) if self.playlist.item(n).is_live() => self.about_channel(ui, n, acts),
                     Row::Item(n) => self.about_film(ui, n, acts),
-                    Row::Past(_) | Row::File(_) => {
+                    Row::Past(_) | Row::File(_) | Row::Season(_) => {
                         ui.add(Label::new(RichText::new(self.title_of(row)).font(bold(18.0)).color(look.text)).wrap());
                         if let Row::File(_) = row {
                             self.buttons(ui, row, acts);
@@ -197,7 +197,7 @@ impl App {
             self.images.paint(ui, &look, rect, logo, title, || match row {
                 Row::Show(n) => crate::finder::About::show(&list.shows[n].name),
                 Row::Item(n) => about(list, n),
-                Row::Past(_) | Row::File(_) => None,
+                Row::Past(_) | Row::File(_) | Row::Season(_) => None,
             });
             ui.vertical(|ui| lines(self, ui));
         });
