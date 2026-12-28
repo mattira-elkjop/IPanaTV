@@ -431,6 +431,7 @@ impl App {
                     self.remember_episodes();
                     self.playlist = list;
                     self.follow_moved();
+                    self.follow_renamed_shows();
                     self.find_new_episodes();
                     self.arrange();
                     if let Some(key) = show {

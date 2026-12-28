@@ -259,7 +259,9 @@ pub struct History {
 
 impl History {
     pub fn load() -> Self {
-        load("history")
+        let mut history: Self = load("history");
+        history.entries.iter_mut().for_each(|e| e.title = clean(&e.title));
+        history
     }
     #[must_use]
     pub fn save(&self) -> bool {
@@ -330,6 +332,8 @@ pub struct Picks {
     pub hidden: BTreeSet<String>,
     /// By the key of a series that has been started: what is known of its episodes.
     pub series: std::collections::BTreeMap<String, Known>,
+    /// The `shows::RULES` that `series` was made with.
+    pub rules: u32,
 }
 
 /// The episodes of a series, to tell when it goes on.
@@ -398,6 +402,10 @@ impl Picks {
     }
 }
 
+fn clean(title: &str) -> String {
+    crate::data::without_codes(title).into_owned()
+}
+
 /// By playlist id.
 #[derive(Serialize, Deserialize, Default)]
 #[serde(transparent)]
@@ -405,7 +413,14 @@ pub struct AllPicks(pub HashMap<String, Picks>);
 
 impl AllPicks {
     pub fn load() -> Self {
-        load("picks")
+        let mut all: Self = load("picks");
+        // Written as in the playlist, which is read without them now.
+        for p in all.0.values_mut() {
+            p.favourites.iter_mut().for_each(|f| f.title = clean(&f.title));
+            p.order.iter_mut().for_each(|n| *n = clean(n));
+            p.hidden = p.hidden.iter().map(|n| clean(n)).collect();
+        }
+        all
     }
     #[must_use]
     pub fn save(&self) -> bool {

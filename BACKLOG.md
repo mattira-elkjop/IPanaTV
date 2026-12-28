@@ -17,6 +17,7 @@ Everything must keep to the rules in `CLAUDE.md`: private, light, and with nothi
 - **Several channels at once**: needs as many connections as channels, which many providers do not allow
 
 ## Channels and playlists
+- **Series from the provider's own lists** (Xtream), where it has them: seasons, episodes and often descriptions, instead of reading everything out of the titles. First check that the lists are complete and tidier than the playlist. The same source tells real dates of adding
 - **Tidy channel names**: leave out beginnings such as "SE:" and endings such as "| FHD"
 - **Own categories**, and copying channels into them
 - **TV guide per channel**: choose the right one by hand, and shift its times if they are off

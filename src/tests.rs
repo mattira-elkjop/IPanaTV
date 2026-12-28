@@ -620,11 +620,16 @@ fn episodes_in_titles() {
         ("Show Episode 8", "Show", 1, 8),
         ("EP03 - Jakten", "", 1, 3),
         ("S01E02", "", 1, 2),
+        // The letter O for a zero.
+        ("Leif Och Billy SO1E06 SE", "Leif Och Billy", 1, 6),
+        ("Leif Och Billy SO1E10 SE", "Leif Och Billy", 1, 10),
+        ("Show SO2 EO7", "Show", 2, 7),
+        ("Show S1OE1O", "Show", 10, 10),
     ] {
         let p = shows::place(title).unwrap_or_else(|| panic!("{title}"));
         assert_eq!((shows::name(title), p.season, p.number), (name, season, number), "{title}");
     }
-    for title in ["Film (2024)", "Ocean's 11", "E3 2024", "1920x1080", "Se7en", "Apollo 13", "S.W.A.T.", "", "É", "Season"] {
+    for title in ["Film (2024)", "Ocean's 11", "E3 2024", "1920x1080", "Se7en", "Apollo 13", "S.W.A.T.", "", "É", "Season", "Sole", "Solo 2", "So1o", "EO", "SOE", "Soe1"] {
         assert_eq!(shows::place(title), None, "{title}");
     }
     assert!(shows::nameless("EP03 - Jakten") && !shows::nameless("Film") && !shows::nameless("Alex S01E01"));
@@ -660,6 +665,20 @@ fn shows_of_a_playlist() {
     assert_eq!((l.show_of(4), l.show_of(9)), (Some(2), None));
     // Every "EP01" would be a copy of every other one.
     assert_eq!((data::versions(&l, 0), data::versions(&l, 6).len()), (vec![0], 3));
+    // One show in four ways of writing, as a real provider has it. The address keeps its codes.
+    let leif = playlist_of(&[
+        ("Nordic", "Leif Och Billy SO1E06 SE", "series/u/p/1.mkv"),
+        ("Nordic", "Leif och Billy S02E01", "series/u/p/2.mkv"),
+        ("Nordic", "Leif & Billy S01E01", "series/u/p/3.mkv"),
+        ("Nordic", "Leif &amp; Billy S01E02", "series/u/p/4.mkv?a=1&amp;b=2"),
+        ("Nordic", "Leif S01E01", "series/u/p/5.mkv"),
+        ("Nordic", "Och Billy S01E01", "series/u/p/6.mkv"),
+    ]);
+    assert_eq!(leif.shows.iter().map(|s| (s.name.as_str(), s.episodes.len())).collect::<Vec<_>>(), [("Leif Och Billy", 4), ("Leif", 1), ("Och Billy", 1)]);
+    assert_eq!((leif.item(3).title, leif.item(3).url), ("Leif & Billy S01E02", "http://h.test/series/u/p/4.mkv?a=1&amp;b=2"));
+    assert_eq!(data::show_key("a", "N", "Leif & Billy"), data::show_key("a", "N", "LEIF OCH BILLY"));
+    // A name without such words keeps the key that earlier versions gave it.
+    assert_eq!(data::show_key("a", "N", "Alex (2017)"), data::old_show_key("a", "N", "Alex (2017)"));
     let gone = data::moved(&l, "a", [("a/series/77", "EP01 - Other"), ("a/series/78", "Alex S02E02")].into_iter());
     assert_eq!(gone.len(), 2);
     let twice = playlist_of(&[("A", "EP01", "series/u/p/1.mkv"), ("B", "EP01", "series/u/p/2.mkv")]);

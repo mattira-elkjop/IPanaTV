@@ -106,6 +106,22 @@ pub struct Place {
 const SEASONS: [&str; 8] = ["season", "saison", "staffel", "sezon", "temporada", "stagione", "kausi", "series"];
 const EPISODES: [&str; 9] = ["e", "ep", "episode", "folge", "episodio", "avsnitt", "jakso", "bolum", "odcinek"];
 
+/// Some providers type the letter O for a zero: "SO1E06", or "SO1 EO6". Returns the word in lower
+/// case, put right. The length stays the same.
+fn with_zeros(word: &str) -> String {
+    let lower = word.to_ascii_lowercase();
+    let digits = |s: &str| s.bytes().any(|b| b.is_ascii_digit()) && s.bytes().all(|b| b.is_ascii_digit() || b == b'o');
+    let ok = match lower.strip_prefix('s') {
+        // Both numbers must have a real digit, so no ordinary word is meant.
+        Some(rest) => match rest.split_once('e') {
+            Some((s, e)) => digits(s) && digits(e.strip_prefix('p').unwrap_or(e)),
+            None => digits(rest),
+        },
+        None => lower.strip_prefix('e').is_some_and(|e| digits(e.strip_prefix('p').unwrap_or(e))),
+    };
+    if ok && lower.contains('o') { lower.replace('o', "0") } else { lower }
+}
+
 /// "S01E02", "S01 E02", "1x02", "Season 1 Episode 2" or "EP02" somewhere in a title.
 pub fn place(title: &str) -> Option<Place> {
     let number = |s: &str, max: usize| (!s.is_empty() && s.len() <= max && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse::<u16>().ok()).flatten();
@@ -114,7 +130,7 @@ pub fn place(title: &str) -> Option<Place> {
     // "S01" or "E02": the letters and the number after them.
     let split = |w: &str| {
         let at = w.bytes().position(|b| b.is_ascii_digit())?;
-        Some((w[..at].to_ascii_lowercase(), &title[title.len()..], at))
+        Some((w[..at].to_string(), at))
     };
     let start = |w: &str| w.as_ptr() as usize - title.as_ptr() as usize;
     let words: Vec<&str> = title.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
@@ -123,14 +139,14 @@ pub fn place(title: &str) -> Option<Place> {
     let mut n = 0;
     while n < words.len() {
         let (w, next) = (words[n], words.get(n + 1).copied().unwrap_or(""));
-        let lower = w.to_ascii_lowercase();
+        let lower = with_zeros(w);
         // 1x02
         if let Some((a, b)) = lower.split_once('x')
             && let (Some(s), Some(e), 2..=3) = (number(a, 2), number(b, 3), b.len())
         {
             return Some(Place { name_end: start(w), season: s, number: e, sure: true });
         }
-        if let Some((letters, _, at)) = split(w) {
+        if let Some((letters, at)) = split(&lower) {
             let rest = &lower[at..];
             if letters == "s" {
                 // S01E02, S01EP02
@@ -199,6 +215,19 @@ pub fn plain(name: &str) -> String {
     out
 }
 
+/// Raise it when episodes are sorted into shows in another way. What then joins a show that had been
+/// started is not a new episode.
+pub const RULES: u32 = 2;
+
+/// A name to tell whether two titles are of the same show: "Leif & Billy" is "Leif och Billy".
+pub fn same(name: &str) -> String {
+    const AND: [&str; 8] = ["and", "och", "og", "und", "ja", "et", "y", "en"];
+    let plain = plain(name);
+    let words: Vec<&str> = plain.split(' ').collect();
+    let inside = |n: usize| n > 0 && n + 1 < words.len();
+    words.iter().enumerate().filter(|(n, w)| !(inside(*n) && AND.contains(w))).map(|(_, w)| *w).collect::<Vec<_>>().join(" ")
+}
+
 /// Sorts episodes into shows. Each comes with its number in the playlist, title and category.
 /// The second result tells the show of every episode, in the order given.
 pub fn collect<'a>(episodes: impl Iterator<Item = (u32, &'a str, usize)>) -> (Vec<Show>, Vec<(u32, u32)>) {
@@ -223,7 +252,7 @@ pub fn collect<'a>(episodes: impl Iterator<Item = (u32, &'a str, usize)>) -> (Ve
                 }
             }
         } else {
-            *index.entry((group, plain(own))).or_insert_with(|| {
+            *index.entry((group, same(own))).or_insert_with(|| {
                 shows.push(Show { name: own.to_string(), group, episodes: vec![] });
                 shows.len() - 1
             })

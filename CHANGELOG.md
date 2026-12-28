@@ -1,5 +1,10 @@
 # Changes
 
+## 1.4.2
+
+- Series are grouped better: "SO1E06" with the letter O is read as S01E06, and "Leif & Billy", "Leif `&amp;` Billy" and "Leif Och Billy" are one series
+- Codes of web pages in titles, such as `&amp;`, are shown as the character they stand for
+
 ## 1.4.1
 
 - **Update and restart**: one button downloads the new version, installs it and opens the app again. It is in Settings too, and so is **Restart now** for an update that is already downloaded. While it downloads you can still change your mind

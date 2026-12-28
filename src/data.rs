@@ -175,7 +175,25 @@ pub fn is_web_link(s: &str) -> bool {
     (has("http://") || has("https://")) && !s.contains(|c: char| c.is_whitespace() || c.is_control() || c == '"')
 }
 
-pub fn parse_playlist(text: String) -> Playlist {
+/// Some providers leave codes of web pages in their titles, such as "Leif &amp; Billy".
+pub fn without_codes(text: &str) -> std::borrow::Cow<'_, str> {
+    const CODES: [(&str, &str); 6] = [("&amp;", "&"), ("&#39;", "'"), ("&#039;", "'"), ("&apos;", "'"), ("&quot;", "'"), ("&nbsp;", " ")];
+    let mut text = std::borrow::Cow::Borrowed(text);
+    if text.contains('&') {
+        for (code, is) in CODES {
+            if text.contains(code) {
+                text = text.replace(code, is).into();
+            }
+        }
+    }
+    text
+}
+
+pub fn parse_playlist(mut text: String) -> Playlist {
+    // Only in the lines about titles. An address must stay as it is.
+    if ["&amp;", "&#", "&quot;", "&apos;", "&nbsp;"].iter().any(|c| text.contains(c)) {
+        text = text.split_inclusive('\n').map(|l| if l.trim_start().starts_with("#EXTINF") { without_codes(l) } else { l.into() }).collect();
+    }
     let mut list = parse(&text);
     list.text = text;
     list.entries.shrink_to_fit();
@@ -260,6 +278,11 @@ pub fn has_words(text: &str, words: &[String]) -> bool {
 
 /// Identifies a whole show. The provider has no number for it, so its name and category do.
 pub fn show_key(account: &str, group: &str, name: &str) -> String {
+    format!("{account}/show/{:016x}", hash(&format!("{group}\n{}", shows::same(name))))
+}
+
+/// The same as versions before 1.4.2 made it.
+pub fn old_show_key(account: &str, group: &str, name: &str) -> String {
     format!("{account}/show/{:016x}", hash(&format!("{group}\n{}", shows::plain(name))))
 }
 
