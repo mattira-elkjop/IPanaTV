@@ -13,6 +13,9 @@ import kotlin.concurrent.thread
 class Images(private val folder: File, private val ready: () -> Unit) {
     private val main = Handler(Looper.getMainLooper())
     private val queue = LinkedBlockingDeque<String>()
+
+    /** Missing covers that a public database may have. Only if the user turned that on. */
+    private val finds = LinkedBlockingDeque<String>()
     private val known = object : LruCache<String, Bitmap>(24_000_000) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
     }
@@ -27,15 +30,32 @@ class Images(private val folder: File, private val ready: () -> Unit) {
                 if (it == 0) tidy()
                 while (true) {
                     val url = queue.takeFirst()
-                    val image = runCatching { load(url) }.getOrNull()
-                    main.post {
-                        asked -= url
-                        if (image != null) known.put(url, image) else missing += url
-                        ready()
-                    }
+                    val own = url.substringBefore('\n')
+                    val image = if (own.isEmpty()) null else runCatching { load(own) { Core.image(own) } }.getOrNull()
+                    if (image == null && '\n' in url) finds.addFirst(url) else done(url, image)
                 }
             }
         }
+        // One at a time, so that a slow database never holds up the provider's own images.
+        thread(isDaemon = true, priority = Thread.MIN_PRIORITY) {
+            while (true) {
+                val url = finds.takeFirst()
+                val what = url.substringAfter('\n')
+                done(url, runCatching {
+                    load(what) {
+                        // Such services limit how often they may be asked.
+                        Thread.sleep(600)
+                        Core.find(what)
+                    }
+                }.getOrNull())
+            }
+        }
+    }
+
+    private fun done(url: String, image: Bitmap?) = main.post {
+        asked -= url
+        if (image != null) known.put(url, image) else missing += url
+        ready()
     }
 
     /** Those that could not be loaded get another chance. */
@@ -48,6 +68,7 @@ class Images(private val folder: File, private val ready: () -> Unit) {
             // Newest first: what is on screen now matters more than what went past.
             queue.addFirst(url)
             if (queue.size > 60) queue.pollLast()?.let { asked -= it }
+            if (finds.size > 60) finds.pollLast()?.let { asked -= it }
         }
         return null
     }
@@ -57,16 +78,20 @@ class Images(private val folder: File, private val ready: () -> Unit) {
     /** Nothing is loaded while something plays: it would take part of the connection. */
     fun rest(on: Boolean) {
         resting = on
-        while (on) asked -= queue.pollLast() ?: return
+        while (on) asked -= queue.pollLast() ?: finds.pollLast() ?: return
     }
 
-    private fun load(url: String): Bitmap? {
-        val file = File(folder, Core.nameOf(url))
+    /** The image that is kept under this name, or else the one that `get` brings. */
+    private fun load(name: String, get: () -> ByteArray?): Bitmap? {
+        val file = File(folder, Core.nameOf(name))
         if (file.exists()) {
+            // That a database has no cover is remembered for a month, as an empty file.
+            if (file.length() == 0L && System.currentTimeMillis() - file.lastModified() in 0..30 * 86_400_000L) return null
             BitmapFactory.decodeFile(file.path)?.let { return it }
             file.delete()
         }
-        val bytes = Core.image(url) ?: return null
+        val bytes = get() ?: return null
+        if (bytes.size == 1) file.createNewFile()
         val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, size)
         if (size.outWidth <= 0 || size.outHeight <= 0) return null

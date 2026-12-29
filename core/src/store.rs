@@ -145,6 +145,8 @@ pub struct Settings {
     pub accent: [u8; 3],
     /// How large everything is on a TV, in percent.
     pub size: u32,
+    /// The same in a window on a computer, where 100 is what the system suggests.
+    pub zoom: u32,
     /// Low rows without descriptions.
     pub compact: bool,
     /// Films and series as a list instead of covers.
@@ -180,6 +182,12 @@ pub struct Settings {
     pub descriptions: bool,
     /// The user's own key for TMDB. Without it only series are looked up, at TVmaze.
     pub tmdb_key: String,
+    /// Asks TMDB for age ratings, and OMDb for the scores at IMDb and Rotten Tomatoes. Each needs a key.
+    pub ages: bool,
+    pub scores: bool,
+    pub omdb_key: String,
+    /// The code of the country whose age ratings are shown, or nothing for that of the device.
+    pub region: String,
     /// Look for a new version of the app, and install it without asking when the app closes.
     pub update_check: bool,
     pub update_auto: bool,
@@ -189,6 +197,8 @@ pub struct Settings {
     pub hide_new: bool,
     /// The channels watched last stand above the categories of channels.
     pub recent: bool,
+    /// The app begins with the channel that was watched last.
+    pub start_last: bool,
     /// Minutes that the TV guide is moved by, where a channel or category has no own.
     pub guide_shift: i32,
     /// A PIN as `secret::hide_code` keeps it, or nothing.
@@ -201,7 +211,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { accounts: vec![], active: String::new(), volume: 100, background: THEMES[0].1, accent: THEMES[0].2, size: 80, compact: false, film_list: false, guide_view: false, subtitle: None, images: true, section: Section::Live, side: 0.42, live_buffer: 2.0, film_buffer: 10.0, refresh_hours: 12, next_episode: false, skip_intro: true, audio: None, sort: Sort::Playlist, descending: false, loved: Default::default(), find_covers: false, descriptions: true, tmdb_key: String::new(), update_check: true, update_auto: false, tidy_names: false, hide_new: false, recent: false, guide_shift: 0, pin: String::new(), lock_app: false, shared: false }
+        Self { accounts: vec![], active: String::new(), volume: 100, background: THEMES[0].1, accent: THEMES[0].2, size: 80, zoom: 100, compact: false, film_list: false, guide_view: false, subtitle: None, images: true, section: Section::Live, side: 0.42, live_buffer: 2.0, film_buffer: 10.0, refresh_hours: 12, next_episode: false, skip_intro: true, audio: None, sort: Sort::Playlist, descending: false, loved: Default::default(), find_covers: false, descriptions: true, tmdb_key: String::new(), ages: false, scores: false, omdb_key: String::new(), region: String::new(), update_check: true, update_auto: false, tidy_names: false, hide_new: false, recent: false, start_last: false, guide_shift: 0, pin: String::new(), lock_app: false, shared: false }
     }
 }
 
@@ -239,6 +249,9 @@ pub fn refresh_due(hours: u32, age: Option<std::time::Duration>, starting: bool)
         (h, Some(age)) => age.as_secs() >= h as u64 * 3600,
     }
 }
+
+/// How large everything can be drawn in a window, in percent.
+pub const ZOOMS: [u32; 8] = [80, 90, 100, 110, 125, 150, 175, 200];
 
 pub const LIVE_BUFFERS: &[f32] = &[0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 30.0];
 pub const FILM_BUFFERS: &[f32] = &[5.0, 10.0, 20.0, 30.0, 60.0];
@@ -462,6 +475,12 @@ pub struct Picks {
     pub left: BTreeMap<String, i64>,
     /// Channels that come and go, such as one for each match, are found by words.
     pub follows: Vec<Follow>,
+    /// Films and single episodes to watch next, in the order they were added. Each goes by itself when it
+    /// has been watched to its end.
+    pub next: Vec<Favourite>,
+    /// Like `shared`, but for `next`: 1 if `sync` knows it is here. A version before 1.15.0 may have kept
+    /// what other devices had there without showing it.
+    pub knows: u32,
 }
 
 /// Every live channel with all of these words in its name is among the favourites.

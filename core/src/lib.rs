@@ -3,6 +3,7 @@
 pub mod accounts;
 pub mod data;
 pub mod drive;
+pub mod episodes;
 pub mod finder;
 pub mod guide;
 pub mod info;
@@ -13,6 +14,7 @@ pub mod names;
 pub mod net;
 pub mod order;
 pub mod past;
+pub mod ratings;
 pub mod secret;
 pub mod shows;
 pub mod skip;

@@ -2,12 +2,14 @@
 //! remote control walks through them. What it knows and decides comes from `library`.
 use crate::accounts::Account;
 use crate::data::{self, Playlist, Section};
+use crate::finder;
 use crate::guide::{self, Guide};
 use crate::info::{self, Info, Infos};
 use crate::drive::{self, Step};
 use crate::library::{self, Library, Line, Replay, Row, View, count};
 use crate::names::{Names, Wanted};
 use crate::order::{self, Loved, Only, Order, Sort};
+use crate::ratings::{self, Ratings};
 use crate::skip::{Chapter, Part, Skip};
 use crate::store::{self, Follow, LIVE_BUFFERS, REFRESH_HOURS, Reminder, SHIFT_MOST, SHIFT_STEP, Watched, refresh_name, shift_name};
 use crate::sync::{self, Change, Sync};
@@ -40,6 +42,8 @@ enum Spot {
     /// The favourites of this part.
     Loved,
     Begun,
+    /// What to watch next.
+    Next,
     All,
     Own(String),
     /// A category by its number in the playlist.
@@ -97,6 +101,8 @@ enum Asked {
     /// With the playlists' logins, or without.
     Backup(bool),
     Restore,
+    /// The user's own key for what this setting shows. It turns that on.
+    Key(What),
 }
 
 /// How to ask for it.
@@ -148,7 +154,14 @@ enum What {
     Tidy,
     HideNew,
     Recent,
+    StartLast,
     Shift,
+    Find,
+    Ages,
+    Region,
+    Tmdb,
+    Scores,
+    Omdb,
     Private,
     Pin,
     LockApp,
@@ -156,11 +169,12 @@ enum What {
 }
 
 /// The settings in their order.
-const SETTINGS: [What; 25] = [
+const SETTINGS: [What; 33] = [
     What::Heading("How it looks"), What::Colours, What::Size, What::Covers, What::Images, What::Details, What::Tidy,
-    What::Heading("Playing"), What::Next, What::Intro, What::Buffer,
+    What::Heading("Playing"), What::StartLast, What::Next, What::Intro, What::Buffer,
     What::Heading("The app"), What::Updates,
     What::Heading("Playlist"), What::Refresh, What::Descriptions, What::HideNew, What::Recent, What::Shift,
+    What::Heading("From public film databases"), What::Find, What::Ages, What::Region, What::Tmdb, What::Scores, What::Omdb,
     What::Heading("Privacy"), What::Private, What::Pin, What::LockApp,
     What::Heading("Your other devices"), What::Sync,
 ];
@@ -185,6 +199,8 @@ pub enum Deed {
     Words { item: usize, on: Vec<String>, here: bool },
     Follow(Follow),
     Unfollow(Follow),
+    /// Puts a film or an episode among those to watch next, or takes it out.
+    Next(usize),
     /// Playlist items, and whether they are watched.
     Mark(Vec<usize>, bool),
     Forget(String),
@@ -293,6 +309,7 @@ pub struct Tv {
     texts: Option<guide::Reader>,
     guide_tried: Option<Instant>,
     infos: Option<Infos>,
+    ratings: Option<Ratings>,
     /// Counts what has arrived that rows may show, so that the screen draws them anew.
     news: u32,
     names_tried: Option<Instant>,
@@ -350,6 +367,9 @@ fn question(asked: &Asked) -> Question {
         Asked::Backup(true) => ("A password for the file", "At least 8 characters. The file has your playlists with their logins, favourites, categories and watch history, encrypted with this password. Nobody can bring it back if you forget it.", false, false),
         Asked::Backup(false) => ("A password for the file", "At least 8 characters. The file has your favourites, categories and watch history, but no playlists and logins, encrypted with this password. Nobody can bring it back if you forget it.", false, false),
         Asked::Restore => ("The password of the file", "", false, true),
+        Asked::Key(What::Find) => ("Look for missing covers and texts", "The names of films and series that you scroll past are then sent to a public film database, and nothing else. With a free key of your own that is TMDB: make an account at themoviedb.org, and look under Settings, API for “API Key”. If you leave this empty it is TVmaze, which knows series only. This product uses the TMDB API but is not endorsed or certified by TMDB.", false, false),
+        Asked::Key(What::Ages | What::Tmdb) => ("Your key for TMDB", "A free one of your own: make an account at themoviedb.org, and look under Settings, API for “API Key”. This product uses the TMDB API but is not endorsed or certified by TMDB. The names of films and series that you stay on are then sent to TMDB, and nothing else. With the sync and “Include logins” it comes from your computer by itself. Leave it empty to turn this off.", false, false),
+        Asked::Key(_) => ("Your key for OMDb", "A free one of your own comes by e-mail from omdbapi.com. The names of films and series that you stay on are then sent to OMDb, and nothing else. With the sync and “Include logins” it comes from your computer by itself. Leave it empty to turn this off.", false, false),
     };
     Question { title, text, digits, secret }
 }
@@ -392,6 +412,7 @@ impl Tv {
             (self.guide, self.guide_tried, self.names_tried, self.channels) = Default::default();
             self.texts = None;
             self.infos = None;
+            self.ratings = None;
         }
         let s = &mut self.lib.settings;
         s.active = account.id.clone();
@@ -478,10 +499,9 @@ impl Tv {
     /// Takes the names that were found into use. `key` is the title that is chosen now: returns its
     /// row, or None if nothing has changed.
     pub fn take_names(&mut self, names: Names, key: &str) -> Option<usize> {
-        if self.lib.names == names {
+        if !self.lib.meet_names(names) {
             return None;
         }
-        self.lib.names = names;
         self.offers.clear();
         self.lib.take(None);
         if !matches!(self.lib.view, View::Show(_)) {
@@ -589,7 +609,7 @@ impl Tv {
     /// Whether the list shows covers.
     pub fn covers(&self) -> bool {
         let films = match self.lib.view {
-            View::All | View::Group(_) | View::Own(_) => matches!(self.lib.section(), Section::Movies | Section::Series),
+            View::All | View::Group(_) | View::Own(_) | View::Next => matches!(self.lib.section(), Section::Movies | Section::Series),
             View::Favourites => matches!(self.lib.part, Section::Movies | Section::Series),
             View::Continue => matches!(self.lib.begun, Section::Movies | Section::Series),
             _ => false,
@@ -626,6 +646,9 @@ impl Tv {
         if !live || self.lib.settings.recent {
             all.push(Spot::Begun);
         }
+        if !live && (self.lib.next_in(self.lib.section()) > 0 || self.lib.view == View::Next) {
+            all.push(Spot::Next);
+        }
         all.push(Spot::All);
         all.extend(self.folders().into_iter().map(|f| Spot::Own(f.into())));
         all.extend(self.groups().into_iter().map(Spot::Group));
@@ -641,6 +664,7 @@ impl Tv {
     fn spot(&self) -> Spot {
         match &self.lib.view {
             View::Continue => Spot::Begun,
+            View::Next => Spot::Next,
             View::Favourites => Spot::Loved,
             View::Own(name) => Spot::Own(name.clone()),
             View::Group(name) => self.groups().into_iter().find(|g| self.lib.playlist.groups[*g].name == *name).map_or(Spot::All, Spot::Group),
@@ -678,6 +702,7 @@ impl Tv {
                 let all = ["All channels", "All movies", "All series", "Everything"][section as usize];
                 self.spots().into_iter().map(|s| match s {
                     Spot::Begun => Side { news: section != Section::Live && !lib.news().is_empty(), ..entry(if section == Section::Live { "Recent channels" } else { "Continue" }, 0) },
+                    Spot::Next => entry("Watch next", lib.next_in(section)),
                     Spot::All => entry(all, lib.titles(section)),
                     Spot::Loved => Side { news: section != Section::Live && lib.favourite_news(), ..entry("Favourites", self.loved()) },
                     Spot::Own(name) => Side { name, note: "Yours".into(), news: false },
@@ -717,6 +742,7 @@ impl Tv {
                 self.lib.show(match spot {
                     Spot::Loved => View::Favourites,
                     Spot::Begun => View::Continue,
+                    Spot::Next => View::Next,
                     Spot::All => View::All,
                     Spot::Own(name) => View::Own(name),
                     Spot::Group(g) => View::Group(self.lib.playlist.groups[g].name.clone()),
@@ -739,9 +765,49 @@ impl Tv {
             self.back = Some((self.lib.view.clone(), from, std::mem::take(&mut self.lib.search)));
         }
         self.lib.view = View::Show(show);
+        // What the provider knows about its episodes is better than a guess from their titles.
+        if let Some(info) = self.info_of(Row::Show(show), true).0
+            && let Some(names) = self.lib.put_right(show, &info)
+            && self.lib.meet_names(names)
+        {
+            self.offers.clear();
+            self.lib.take(None);
+        }
         self.update();
+        self.go_on_row()
+    }
+
+    /// The row of the episode to go on with in the open series.
+    fn go_on_row(&self) -> usize {
+        let View::Show(show) = self.lib.view else { return 0 };
         let next = self.lib.next_up(show).0.map(Row::Item);
         self.lib.rows.iter().position(|r| Some(*r) == next).unwrap_or(0)
+    }
+
+    /// The numbers of the open series, if the provider has to be asked for its episodes first.
+    pub fn unknown(&self) -> Option<Vec<(u64, i64)>> {
+        if let View::Show(n) = self.lib.view { self.lib.unknown(n) } else { None }
+    }
+
+    /// They are there now, or could not be fetched. Returns the row to choose, or None if the user has
+    /// left the series.
+    pub fn fill(&mut self, fetched: bool) -> Option<usize> {
+        if fetched {
+            self.offers.clear();
+            self.lib.fill();
+            self.lib.take(None);
+        }
+        if self.unknown().is_some() {
+            self.note = if fetched { "Your provider lists no episodes for this series" } else { "Your provider did not tell the episodes. Open the series again to try once more" }.into();
+        }
+        self.update();
+        matches!(self.lib.view, View::Show(_)).then(|| self.go_on_row())
+    }
+
+    /// The channel to begin with, if the user wants that.
+    pub fn first_channel(&mut self) -> Option<Play> {
+        let n = self.lib.first_channel();
+        self.play_key(n)
     }
 
     /// Back to where the series was opened from. Returns the row to choose, or None if none is open.
@@ -805,6 +871,12 @@ impl Tv {
     pub fn news(&mut self) -> u32 {
         if self.infos.as_mut().is_some_and(Infos::update) {
             self.news += 1;
+        }
+        // Rows say nothing of these.
+        if self.ratings.as_mut().is_some_and(Ratings::update)
+            && let Some(problem) = self.ratings.as_ref().and_then(|r| r.problem)
+        {
+            self.note = problem.into();
         }
         self.news
     }
@@ -894,13 +966,21 @@ impl Tv {
     }
 
     fn about_title(&mut self, row: Row, whole: bool) -> About {
-        let (known, waiting) = self.info_of(row, true);
+        let (known, mut waiting) = self.info_of(row, true);
         let info = known.clone().unwrap_or_default();
+        let look = self.lib.look();
+        let mut rated = vec![];
+        if (look.ages || look.scores) && let Some((ask, place)) = self.lib.rating_of(row, &info) {
+            // The provider's answer comes first, because it tells which title it is.
+            let (found, more) = self.ratings.get_or_insert_with(|| Ratings::new(|| ())).get(&ask, &look, !waiting);
+            waiting |= more;
+            rated = found.unwrap_or_default().facts(&look, self.lib.region(), place, &info.age);
+        }
         let lib = &self.lib;
         let (mut title, mut facts, mut plot, group) = match row {
             Row::Show(n) => {
                 let show = &lib.playlist.shows[n];
-                (show.name.clone(), vec![info.year.clone(), info.genre.clone(), show.size(), Some(lib.show_note(n, &self.opened)).filter(|n| *n != show.size()).unwrap_or_default()], info.plot.clone(), show.group)
+                (show.name.clone(), vec![info.year.clone(), rated.join("  ·  "), info.genre.clone(), show.size(), Some(lib.show_note(n, &self.opened)).filter(|n| *n != show.size()).unwrap_or_default()], info.plot.clone(), show.group)
             }
             Row::Item(n) => {
                 let (i, key) = (lib.playlist.item(n), lib.key_of(row));
@@ -909,9 +989,9 @@ impl Tv {
                 let show = lib.playlist.show_of(n).map(|s| &lib.playlist.shows[s]);
                 let long = past.map(|e| (e.length / 1000) as u32).filter(|s| *s > 0).unwrap_or(if show.is_some() { episode.length } else { info.length });
                 let year = order::year(i.title).map_or(info.year.clone(), |y| y.to_string());
-                let mut facts = vec![year, info.genre.clone(), if long > 0 { library::length(long) } else { String::new() }, data::quality(i.title)];
+                let mut facts = vec![year, rated.join("  ·  "), info.genre.clone(), if long > 0 { library::length(long) } else { String::new() }, data::quality(i.title)];
                 let mut title = order::year(i.title).map_or(i.title, |y| data::without_year(i.title, y)).to_string();
-                if let (Some(show), Some(p)) = (show, shows::place(i.title)) {
+                if let (Some(show), Some(p)) = (show, lib.playlist.place(n)) {
                     let own = if episode.name.is_empty() { shows::episode_name(i.title) } else { &episode.name };
                     let number = shows::place_text(p.season, p.number);
                     title = if own.is_empty() { number.clone() } else { own.into() };
@@ -930,7 +1010,9 @@ impl Tv {
             if plot.is_empty() && !waiting {
                 plot = if !lib.settings.descriptions { "Descriptions are turned off in the settings." } else if known.is_some() { "Your provider has no description of this title." } else { "Nothing is known about this title." }.into();
             }
-            for (name, text) in [("Director", &info.director), ("With", &info.cast), ("Category", &lib.playlist.groups[group].name)] {
+            let of_episode = if let Row::Item(_) = row { info::number(&lib.key_of(row)).and_then(|id| info.episodes.get(&id)) } else { None };
+            let added = library::added(of_episode.map_or(info.added, |e| e.added));
+            for (name, text) in [("Director", &info.director), ("With", &info.cast), ("Category", &lib.playlist.groups[group].name), ("Added", &added)] {
                 if !text.is_empty() {
                     plot += &format!("\n\n{name}: {text}");
                 }
@@ -1291,6 +1373,23 @@ impl Tv {
                 self.sync.soon();
                 Then::Lists(row)
             }
+            Asked::Key(what) => {
+                let s = &mut self.lib.settings;
+                let key: String = text.split_whitespace().collect();
+                if !key.chars().all(|c| c.is_ascii_alphanumeric()) {
+                    return Err("A key has only letters and digits".into());
+                }
+                let on = !key.is_empty();
+                match what {
+                    What::Find => (s.tmdb_key, s.find_covers) = (key, true),
+                    What::Ages => (s.tmdb_key, s.ages) = (key, on),
+                    // It is there for the covers too, so it need not turn on the ages.
+                    What::Tmdb => (s.tmdb_key, s.ages) = (key, on && (s.ages || !s.find_covers)),
+                    _ => (s.omdb_key, s.scores) = (key, on),
+                }
+                s.save();
+                Then::Settings
+            }
             Asked::Channel(item) => {
                 self.offers = self.guide_offers(item, text);
                 if self.offers.is_empty() {
@@ -1525,7 +1624,7 @@ impl Tv {
         };
         if let Row::Show(n) = row {
             if let Some((next, at)) = lib.going.get(&n).filter(|_| lib.view == View::Continue) {
-                let name = shows::place(lib.playlist.item(*next).title).map_or(String::new(), |p| format!(" {}", shows::place_text(p.season, p.number)));
+                let name = lib.playlist.place(*next).map_or(String::new(), |p| format!(" {}", shows::place_text(p.season, p.number)));
                 offer(&format!("{}{name}", if at.is_some() { "Continue" } else { "Play" }), Deed::Go(*next));
             }
             offer("Show the episodes", Deed::Open(n));
@@ -1536,6 +1635,9 @@ impl Tv {
             } else {
                 offer("Play", Deed::Play { row: r, begin: true });
             }
+        }
+        if let Some(n) = item.filter(|n| !lib.playlist.item(*n).is_live()) {
+            offer(if lib.is_next(n) { "Remove from Watch next" } else { "Add to Watch next" }, Deed::Next(n));
         }
         let show = match row {
             Row::Show(n) => Some(n),
@@ -1742,6 +1844,10 @@ impl Tv {
                 self.lib.arrange();
                 to = Some(beside);
             }
+            Deed::Next(item) => {
+                let on = self.lib.toggle_next(item);
+                self.note = if on { "It is under Watch next until it has been watched to its end" } else { "It is not under Watch next any more" }.into();
+            }
             Deed::Mark(items, watched) => {
                 self.lib.mark(&items, watched);
                 if !watched {
@@ -1907,6 +2013,13 @@ impl Tv {
                 What::Tidy => "Short channel names",
                 What::HideNew => "Hide new categories",
                 What::Recent => "Recent channels above the categories",
+                What::StartLast => "Begin with the last channel",
+                What::Find => "Look for missing covers and texts",
+                What::Ages => "Show age ratings, from TMDB",
+                What::Region => "Country of the age ratings",
+                What::Tmdb => "Your key for TMDB",
+                What::Scores => "Show IMDb and Rotten Tomatoes, from OMDb",
+                What::Omdb => "Your key for OMDb",
                 What::Shift => "Move the times of the TV guide",
                 What::Private => "Private mode",
                 What::Pin => "PIN for locked categories",
@@ -1943,6 +2056,16 @@ impl Tv {
             What::Tidy => on(s.tidy_names),
             What::HideNew => on(s.hide_new),
             What::Recent => on(s.recent),
+            What::StartLast => on(s.start_last),
+            What::Find => on(s.find_covers),
+            What::Ages => on(s.ages),
+            What::Scores => on(s.scores),
+            What::Region => {
+                let own = if self.lib.country.is_empty() { "As this device".into() } else { format!("As this device: {}", ratings::country(&self.lib.country)) };
+                (std::iter::once(own).chain(ratings::COUNTRIES.iter().map(|c| c.1.to_string())).collect(), if s.region.is_empty() { Some(0) } else { ratings::COUNTRIES.iter().position(|c| c.0 == s.region).map(|n| n + 1) })
+            }
+            What::Tmdb => either(["None yet", "Entered"], !s.tmdb_key.is_empty()),
+            What::Omdb => either(["None yet", "Entered"], !s.omdb_key.is_empty()),
             What::Shift => (shifts().into_iter().map(shift_name).collect(), shifts().iter().position(|m| *m == s.guide_shift)),
             What::Private => either(["Off", "On until the app closes"], self.lib.private),
             What::Pin => on(self.lib.has_pin()),
@@ -1969,6 +2092,11 @@ impl Tv {
             Some(What::Tidy) => (s.tidy_names, self.news) = (on, self.news + 1),
             Some(What::HideNew) => s.hide_new = on,
             Some(What::Recent) => s.recent = on,
+            Some(What::StartLast) => s.start_last = on,
+            Some(What::Find) => s.find_covers = on,
+            Some(What::Ages) => s.ages = on,
+            Some(What::Scores) => s.scores = on,
+            Some(What::Region) if n <= ratings::COUNTRIES.len() => s.region = n.checked_sub(1).map_or(String::new(), |n| ratings::COUNTRIES[n].0.into()),
             Some(What::Shift) if n < shifts().len() => (s.guide_shift, self.news) = (shifts()[n], self.news + 1),
             Some(What::LockApp) => s.lock_app = on,
             Some(What::Private) => return self.lib.private = on,
@@ -2001,6 +2129,23 @@ impl Tv {
                 self.asked = Some(Asked::NewPin(again));
                 return Then::Ask;
             }
+            // Without a key they would show nothing.
+            What::Tmdb | What::Omdb => {
+                self.asked = Some(Asked::Key(*w));
+                return Then::Ask;
+            }
+            What::Find if !self.lib.settings.find_covers && self.lib.settings.tmdb_key.is_empty() => {
+                self.asked = Some(Asked::Key(*w));
+                return Then::Ask;
+            }
+            What::Ages if !self.lib.settings.ages && self.lib.settings.tmdb_key.is_empty() => {
+                self.asked = Some(Asked::Key(*w));
+                return Then::Ask;
+            }
+            What::Scores if !self.lib.settings.scores && self.lib.settings.omdb_key.is_empty() => {
+                self.asked = Some(Asked::Key(*w));
+                return Then::Ask;
+            }
             What::Sync if self.sync.on() => {
                 self.offers = vec![Offer { name: "Sync now".into(), what: Deed::SyncNow }];
                 if self.sync.problem() == drive::SIGN_IN {
@@ -2013,7 +2158,7 @@ impl Tv {
                 }).collect();
                 self.offers.splice(0..0, strangers);
                 let logins = self.sync.logins();
-                self.offers.push(Offer { name: format!("{}Include the playlists' logins", if logins { "✓  " } else { "" }), what: Deed::SyncLogins(!logins) });
+                self.offers.push(Offer { name: format!("{}Include logins: of the playlists, and your keys", if logins { "✓  " } else { "" }), what: Deed::SyncLogins(!logins) });
                 let earlier = self.sync.earlier();
                 if !earlier.is_empty() {
                     let all = earlier.into_iter().map(|(name, id)| {
@@ -2060,6 +2205,28 @@ impl Tv {
     /// Whether this address of a cover or logo may be asked: never one that carries the login elsewhere.
     pub fn may_load(&self, image: &str) -> bool {
         self.lib.settings.images && data::is_web_link(image) && !self.lib.account.leaks(image)
+    }
+
+    /// What to ask for the picture of a row: its own address, and after a line break what to look for in
+    /// a public database if that has none, which is only there if the user wants it.
+    pub fn picture(&self, row: usize, own: &str) -> String {
+        let own = if self.may_load(own) { own } else { "" };
+        let look_for = self.finds().and_then(|key| {
+            let list = &self.lib.playlist;
+            let about = match self.lib.title_at(row)? {
+                Row::Show(n) => finder::About::show(&list.shows[n].name),
+                Row::Item(n) => finder::About::of(list, n),
+                _ => None,
+            };
+            Some(about.filter(|a| a.possible(&key))?.text(&key))
+        });
+        look_for.map_or(own.to_string(), |f| format!("{own}\n{f}"))
+    }
+
+    /// The key for looking for missing covers, which can be empty. None if the user does not want it.
+    pub fn finds(&self) -> Option<String> {
+        let s = &self.lib.settings;
+        (s.images && s.find_covers).then(|| s.tmdb_key.trim().to_string())
     }
 
     pub fn tell(&mut self, note: String) {

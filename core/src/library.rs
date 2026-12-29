@@ -25,6 +25,8 @@ pub enum View {
     Favourites,
     /// What was watched last, and where it goes on.
     Continue,
+    /// Films and episodes that the user wants to watch next.
+    Next,
     Downloads,
     /// The episodes of a series, by its number.
     Show(usize),
@@ -99,6 +101,8 @@ pub struct Library {
     pub favourites: Vec<Row>,
     /// Channels that are there because of their names, apart from those that are favourites themselves.
     pub followed: Vec<usize>,
+    /// What is to be watched next, as far as it is in the playlist.
+    pub waiting: Vec<Row>,
     /// Categories in the user's order, and by category whether it is hidden.
     pub groups: Vec<usize>,
     pub hidden: Vec<bool>,
@@ -133,6 +137,8 @@ pub struct Library {
     pub shut: Vec<bool>,
     /// By playlist and part: the category that was open last, and the key of the title chosen there.
     pub places: BTreeMap<String, (View, String)>,
+    /// The code of the country that the device is set to, as far as the app knows it.
+    pub country: String,
     /// The playlist whose place was taken up again.
     pub placed: String,
     /// Nothing is written into the history. Never on by itself, so that nothing is lost by mistake.
@@ -214,6 +220,11 @@ impl Library {
         }
         self.history.record(entry);
         self.save_history();
+        // Only what was watched to its end just now, and not at some time before.
+        if self.history.entries.first().is_some_and(Watched::finished) {
+            let key = self.history.entries[0].key.clone();
+            self.watched_next(&key);
+        }
     }
 
     /// Marks playlist items as watched, or forgets that they were.
@@ -222,6 +233,7 @@ impl Library {
         if watched {
             self.history.mark(&titles, now());
             self.save_history();
+            titles.iter().for_each(|t| self.watched_next(&t.0));
         } else {
             let keys: HashSet<&str> = titles.iter().map(|t| t.0.as_str()).collect();
             self.delete_history(|e| keys.contains(e.key.as_str()));
@@ -417,6 +429,150 @@ impl Library {
     pub fn replay_jump(&self, key: &str, at: i64, to: i64) -> Option<Replay> {
         let first = self.replay_key(key, "", to)?;
         if to > at && first.from <= at { self.replay_key(key, "", to + 60_000).or(Some(first)) } else { Some(first) }
+    }
+
+    // --- what to watch next ---
+
+    fn to_watch(&self) -> &[Favourite] {
+        self.picks.0.get(&self.account.id).map_or(&[], |p| &p.next)
+    }
+    pub fn is_next(&self, item: usize) -> bool {
+        let all = self.to_watch();
+        !all.is_empty() && {
+            let key = self.key_of(Row::Item(item));
+            all.iter().any(|f| f.key == key)
+        }
+    }
+    /// How many of them this part has.
+    pub fn next_in(&self, part: Section) -> usize {
+        self.waiting.iter().filter(|r| part.has(self.section_of(**r))).count()
+    }
+    /// Puts a film or an episode among them, or takes it out. Returns whether it is there now.
+    pub fn toggle_next(&mut self, item: usize) -> bool {
+        let (row, on) = (Row::Item(item), !self.is_next(item));
+        if self.playlist.item(item).is_live() {
+            return false;
+        }
+        let (key, title) = (self.key_of(row), self.title_of(row).to_string());
+        let all = &mut self.own_picks().next;
+        all.retain(|f| f.key != key);
+        if on {
+            all.push(Favourite { key, title, added: now() });
+        }
+        self.waiting.retain(|r| *r != row);
+        self.waiting.extend(on.then_some(row));
+        self.save_picks();
+        on
+    }
+    /// Something was watched to its end, or marked so. Its other copies are not waited for any more either.
+    fn watched_next(&mut self, key: &str) {
+        if self.to_watch().is_empty() {
+            return;
+        }
+        let mut keys = HashSet::from([key.to_string()]);
+        if let Some(n) = self.find(key) {
+            let same = match self.playlist.show_of(n) {
+                Some(s) => {
+                    let all = &self.playlist.shows[s].episodes;
+                    let at = all.iter().find(|e| e.item as usize == n).filter(|e| e.number > 0).map(|e| (e.season, e.number));
+                    all.iter().filter(|e| Some((e.season, e.number)) == at).map(|e| e.item as usize).collect()
+                }
+                None => data::versions(&self.playlist, n),
+            };
+            keys.extend(same.into_iter().map(|n| self.key_of(Row::Item(n))));
+        }
+        let all = &mut self.own_picks().next;
+        let before = all.len();
+        all.retain(|f| !keys.contains(&f.key));
+        if all.len() != before {
+            let waiting = std::mem::take(&mut self.waiting);
+            self.waiting = waiting.into_iter().filter(|r| !keys.contains(&self.key_of(*r))).collect();
+            self.save_picks();
+        }
+    }
+    /// The same for what another device has watched, after the title was put there. True if any went.
+    pub fn tidy_next(&mut self, account: &str) -> bool {
+        let Some(p) = self.picks.0.get_mut(account).filter(|p| !p.next.is_empty()) else { return false };
+        let before = p.next.len();
+        let history = &self.history;
+        p.next.retain(|f| !history.get(&f.key).is_some_and(|e| (e.finished() || e.marked()) && e.last > f.added));
+        p.next.len() != before
+    }
+
+    // --- what only the provider's own lists tell ---
+
+    /// The provider's numbers of a series whose episodes nobody has asked for yet, to do so when it is opened.
+    pub fn unknown(&self, show: usize) -> Option<Vec<(u64, i64)>> {
+        self.playlist.shows.get(show).filter(|s| s.is_unknown()).map(|s| s.series.iter().copied().take(6).collect())
+    }
+    /// Puts episodes that have been fetched into the playlist. `take(None)` sorts them into their series.
+    pub fn fill(&mut self) {
+        let account = self.account.clone();
+        // Those from before would be there twice.
+        let known: HashSet<u64> = self.playlist.shows.iter().filter(|s| !s.series.is_empty() && !s.episodes.is_empty()).flat_map(|s| s.series.iter().map(|s| s.0)).collect();
+        let all = self.playlist.stubs.clone();
+        self.playlist.stubs.retain(|s| !known.contains(&s.series));
+        crate::episodes::fill(&account, &mut self.playlist);
+        self.playlist.stubs = all;
+    }
+    /// What the provider tells of the episodes whose titles leave in doubt where they belong. None if
+    /// that is known already.
+    pub fn put_right(&self, show: usize, info: &info::Info) -> Option<Names> {
+        let show = self.playlist.shows.get(show).filter(|s| s.series.is_empty())?;
+        let mut names = self.names.clone();
+        for e in show.episodes.iter().filter(|e| !self.playlist.is_sure(e.item as usize)) {
+            let Some(id) = info::number(&self.key_of(Row::Item(e.item as usize))) else { continue };
+            if let Some(told) = info.episodes.get(&id).filter(|t| t.number > 0 && (t.season, t.number) != (e.season, e.number)) {
+                names.places.insert(id, (told.season, told.number));
+            }
+        }
+        (names != self.names).then_some(names)
+    }
+
+    /// Takes names and places of series into use. False if all of it was known.
+    pub fn meet_names(&mut self, mut new: Names) -> bool {
+        // A long search may have begun before a place was put right.
+        let had = std::mem::take(&mut self.names);
+        new.places.extend(had.places.iter().filter(|(id, _)| !new.places.contains_key(id)).map(|(id, p)| (*id, *p)).collect::<Vec<_>>());
+        let changed = new != had;
+        self.names = new;
+        if changed {
+            info::save(&self.account.names_file(), &self.names);
+        }
+        changed
+    }
+
+    // --- age ratings and scores ---
+
+    /// The code of the country whose age ratings count.
+    pub fn region(&self) -> &str {
+        if self.settings.region.is_empty() { &self.country } else { &self.settings.region }
+    }
+    pub fn look(&self) -> crate::ratings::Look {
+        let s = &self.settings;
+        crate::ratings::Look { ages: s.ages, scores: s.scores, tmdb: s.tmdb_key.trim().into(), omdb: s.omdb_key.trim().into() }
+    }
+    /// What to ask about a film, a series or an episode, and the place of that. `info` is what the
+    /// provider tells of it.
+    pub fn rating_of(&self, row: Row, info: &info::Info) -> Option<(crate::ratings::Ask, Option<(u16, u16)>)> {
+        let (about, place) = match row {
+            Row::Item(n) => {
+                let place = self.playlist.show_of(n).and_then(|_| self.playlist.place(n)).filter(|p| p.number != shows::WHOLE).map(|p| (p.season, p.number));
+                (About::of(&self.playlist, n)?, place)
+            }
+            Row::Show(n) => (About::show(&self.playlist.shows[n].name)?, None),
+            _ => return None,
+        };
+        let year = about.year.or_else(|| info.year.parse().ok());
+        Some((crate::ratings::Ask { about: About { year, ..about }, tmdb: info.tmdb, season: place.map(|p| p.0) }, place))
+    }
+    /// The channel to begin with, if the user wants the one that was watched last.
+    pub fn first_channel(&self) -> Option<usize> {
+        if !self.settings.start_last || self.must_unlock() {
+            return None;
+        }
+        let key = self.own_history().map(|(_, e)| e).filter(|e| e.live).max_by_key(|e| e.last)?.key.clone();
+        self.find(&key).filter(|n| self.playlist.item(*n).is_live() && self.can_see(self.playlist.item(*n).group))
     }
 
     // --- own categories ---
@@ -749,7 +905,12 @@ impl Library {
                 Row::Show(s) => list.shows[*s].episodes.first().map(|e| list.place_by_name(e.item as usize)),
                 _ => None,
             }),
-            Sort::Added => order::sort(&mut rows, down, |row| best(row, &|n| order::number(list.item(n).url))),
+            // The provider counts its titles up. Of a series that is not opened yet it tells a time instead,
+            // and does so for all of them.
+            Sort::Added => order::sort(&mut rows, down, |row| match row {
+                Row::Show(s) if !list.shows[*s].series.is_empty() => list.shows[*s].series.iter().map(|s| s.1 as u64).max(),
+                row => best(row, &|n| order::number(list.item(n).url)),
+            }),
             Sort::Year => order::sort(&mut rows, down, |row| match row {
                 Row::Show(s) => order::year(&list.shows[*s].name),
                 row => order::year(self.title_of(*row)),
@@ -924,6 +1085,12 @@ impl Library {
                     f.key = key.clone();
                 }
             }
+            self.save_picks();
+        }
+        let Some(picks) = self.picks.0.get_mut(&self.account.id).filter(|p| !p.next.is_empty()) else { return };
+        let new = data::moved(&self.playlist, &self.account.id, picks.next.iter().map(|f| (f.key.as_str(), f.title.as_str())));
+        if !new.is_empty() {
+            picks.next.iter_mut().for_each(|f| if let Some(key) = new.get(&f.key) { f.key = key.clone() });
             self.save_picks();
         }
     }
@@ -1237,8 +1404,12 @@ impl Library {
             Row::Item(n) if list.item(n).is_live() => return None,
             Row::Item(n) => (What::Film(info::number(&self.key_of(row)).unwrap_or(0)), About::of(list, n)),
             Row::Show(n) => {
-                let last = list.shows[n].episodes.last().and_then(|e| info::number(&self.key_of(Row::Item(e.item as usize))));
-                (What::Series(list.shows[n].name.clone(), last.unwrap_or(0)), About::show(&list.shows[n].name))
+                let last = list.shows[n].episodes.last().and_then(|e| info::number(&self.key_of(Row::Item(e.item as usize)))).unwrap_or(0);
+                let what = match &list.shows[n].series[..] {
+                    [] => What::Series(list.shows[n].name.clone(), last),
+                    known => What::Known(known.iter().map(|s| s.0).collect(), last),
+                };
+                (what, About::show(&list.shows[n].name))
             }
             _ => return None,
         };
@@ -1358,6 +1529,17 @@ impl Library {
                     None if new.contains(&n) => (line.new, line.end) = (true, "New".into()),
                     None => {}
                 }
+                if let (View::Next, Some(s), Some(p)) = (&self.view, self.playlist.show_of(n), self.playlist.place(n)) {
+                    // Episodes of many series together: the name of the series says most.
+                    let name = shows::episode_name(&line.title);
+                    let place = shows::place_text(p.season, p.number);
+                    line.text = text(&if name.is_empty() { place } else { format!("{place}: {name}") });
+                    line.title = self.playlist.shows[s].name.clone();
+                    line.sub = shows::place_code(p.season, p.number);
+                }
+                if self.view != View::Next && line.end.is_empty() && self.is_next(n) {
+                    (line.end, line.badge) = ("Watch next".into(), "Next".into());
+                }
                 if let View::Show(show) = self.view {
                     let number = self.playlist.shows[show].episodes.iter().find(|e| e.item as usize == n).map_or(0, |e| e.number);
                     (line.logo, line.text, line.star) = (None, None, None);
@@ -1385,7 +1567,7 @@ impl Library {
                 let line = Line { logo: Some(self.playlist.show_logo(n).into()), title: show.name.clone(), end: self.show_note(n, opened), star: Some(self.is_favourite(row)), new: p.caught_up(), done: p.all > 0 && p.done == p.all, badge, ..Default::default() };
                 if let Some((next, at)) = self.going.get(&n).filter(|_| self.view == View::Continue) {
                     // Where it goes on.
-                    let title = self.playlist.item(*next).title;
+                    let (title, place) = (self.playlist.item(*next).title, self.playlist.place(*next));
                     let name = shows::place(title).map_or(title, |_| shows::episode_name(title));
                     let (go, end, part) = at.as_ref().map_or(("Next", String::new(), None), |e| ("Continue", end(e), part(e)));
                     let says = match name {
@@ -1393,7 +1575,7 @@ impl Library {
                         "" => "Next episode".into(),
                         name => format!("{go}: {name}"),
                     };
-                    let sub = shows::place(title).map_or(String::new(), |p| shows::place_code(p.season, p.number));
+                    let sub = place.map_or(String::new(), |p| shows::place_code(p.season, p.number));
                     return Line { sub, text: text(&says), end: if end.is_empty() { line.end } else { end }, part, ..line };
                 }
                 Line { text: group, ..line }
@@ -1507,6 +1689,7 @@ impl Library {
                 found.chunk_by(|a, b| a.season == b.season).flat_map(part).collect()
             }
             View::Continue => vec![],
+            View::Next => self.waiting.iter().copied().filter(|r| self.section().has(self.section_of(*r)) && data::has_words(&self.title_of(*r).to_lowercase(), &words)).collect(),
             // The latest first, and only what is still there.
             View::Downloads => self.downloads.files.iter().enumerate().rev().filter(|(n, f)| f.path.exists() && data::has_words(&self.title_of(Row::File(*n)).to_lowercase(), &words)).map(|(n, _)| Row::File(n)).collect(),
         };
@@ -1596,6 +1779,7 @@ impl Library {
             View::Own(name) => self.folders().iter().any(|f| f.name == *name),
             View::Favourites => self.has_favourites(section),
             View::Continue => section != Section::Live || self.settings.recent,
+            View::Next => self.next_in(section) > 0,
             _ => true,
         };
         self.show(if there { view } else { View::All });
@@ -1759,9 +1943,10 @@ impl Library {
         self.shut = self.playlist.groups.iter().map(|g| closed && picks.locked.contains(&g.name)).collect();
         // Not even their number tells about those that wait for the PIN.
         let favourites: Vec<Row> = self.find_all(&picks.favourites).into_iter().filter(|r| self.is_open(*r)).collect();
+        let waiting: Vec<Row> = self.find_all(&picks.next).into_iter().filter(|r| self.is_open(*r)).collect();
         let known: HashSet<Row> = favourites.iter().copied().collect();
         let followed = self.found_by_any(&picks.follows).into_iter().filter(|n| !known.contains(&Row::Item(*n))).collect();
-        self.followed = followed;
+        (self.followed, self.waiting) = (followed, waiting);
         self.numbered = self.playlist.items().take(200).any(|i| order::number(i.url).is_some());
         self.favourites = favourites;
     }
@@ -1775,6 +1960,11 @@ pub fn day(start: i64, now: i64) -> String {
     let date = |t: i64| when(t, "%F");
     let format = if date(start) == date(now) { "%H:%M" } else if date(start) == date(now + 86_400) { "Tomorrow %H:%M" } else if start < now + 6 * 86_400 { "%a %H:%M" } else { "%a %d %b %H:%M" };
     when(start, format)
+}
+
+/// When the provider added a title, or nothing if it does not tell.
+pub fn added(time: i64) -> String {
+    if time > 0 { when(time, "%d %b %Y") } else { String::new() }
 }
 
 /// How far something has been watched, in words.

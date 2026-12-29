@@ -1,0 +1,489 @@
+//! What to watch next, series from the provider's own lists, age ratings and scores. Those that save
+//! something are part of the storage test, because only that one uses the data folder.
+use super::*;
+use crate::finder::About;
+use crate::info::{self, Info};
+use crate::library::{Library, Row, View};
+use crate::ratings::{self, Ask, Look, Rated, Ratings};
+use crate::store::AllPicks;
+use crate::sync::{self, FILE, Place as Where, Sync};
+use crate::tv::{Place, Then, Tv};
+use std::sync::Mutex;
+
+fn show(lib: &Library, name: &str) -> usize {
+    (0..lib.playlist.shows.len()).find(|n| lib.playlist.shows[*n].name == name).unwrap_or_else(|| panic!("no {name}"))
+}
+
+fn next(lib: &Library) -> Vec<String> {
+    lib.picks.0.get(&lib.account.id).map_or(vec![], |p| p.next.iter().map(|f| f.key.split_once('/').unwrap().1.to_string()).collect())
+}
+
+fn watch(lib: &mut Library, rest: &str, position: i64) {
+    let key = format!("{}/{rest}", lib.account.id);
+    lib.record(Watched { key, title: "x".into(), position, length: 1_000_000, last: crate::now(), ..Default::default() });
+}
+
+pub fn what_to_watch_next() {
+    afresh();
+    let text = |first: u32| series(&[(first, "Alex S01E01"), (first + 1, "Alex S01E02"), (first + 2, "Alex S01E02 4K"), (first + 3, "Alex S01E03")]);
+    let mut tv = Tv::default();
+    tv.lib = library(&text(1));
+    let item = |lib: &Library, rest: &str| lib.find(&format!("a/{rest}")).unwrap();
+    for rest in ["series/2", "movie/7", "series/4"] {
+        let n = item(&tv.lib, rest);
+        assert!(tv.lib.toggle_next(n) && tv.lib.is_next(n));
+    }
+    assert_eq!(next(&tv.lib), ["series/2", "movie/7", "series/4"]);
+    assert_eq!([Section::All, Section::Live, Section::Movies, Section::Series].map(|s| tv.lib.next_in(s)), [3, 0, 1, 2]);
+    // It is no favourite, and no history.
+    assert!(!tv.lib.is_favourite(Row::Item(item(&tv.lib, "series/2"))) && tv.lib.history.entries.is_empty());
+    // Stopped before the end it stays, also in private mode, and until it was watched to the end.
+    watch(&mut tv.lib, "series/2", 500_000);
+    assert_eq!(next(&tv.lib).len(), 3);
+    tv.lib.private = true;
+    watch(&mut tv.lib, "series/2", 990_000);
+    assert_eq!(next(&tv.lib).len(), 3);
+    tv.lib.private = false;
+    // Another copy of the same episode counts too.
+    watch(&mut tv.lib, "series/3", 990_000);
+    assert_eq!((next(&tv.lib), tv.lib.next_in(Section::Series)), (vec!["movie/7".into(), "series/4".to_string()], 1));
+    // Watched before, and to be watched again: beginning it does not take it away, only its end does.
+    tv.lib.toggle_next(item(&tv.lib, "series/3"));
+    assert!(!tv.lib.tidy_next("a"));
+    for (position, left) in [(0, true), (40_000, true), (600_000, true), (980_000, false)] {
+        watch(&mut tv.lib, "series/3", position);
+        assert_eq!(next(&tv.lib).contains(&"series/3".to_string()), left, "at {position}");
+    }
+    // Marking it by hand is watching it, and taking that back is not adding it.
+    let n = item(&tv.lib, "series/4");
+    tv.lib.mark(&[n], true);
+    tv.lib.mark(&[n], false);
+    assert_eq!(next(&tv.lib), ["movie/7"]);
+    // It is saved, and found again under another number.
+    tv.lib.toggle_next(n);
+    tv.lib.picks = AllPicks::load();
+    tv.lib.take(Some(data::parse_playlist(text(11))));
+    assert_eq!((next(&tv.lib), tv.lib.next_in(Section::Series)), (vec!["movie/7".into(), "series/14".to_string()], 1));
+    // One that the provider does not list for a while is not lost.
+    tv.lib.take(Some(data::parse_playlist(series(&[(1, "Bea S01E01")]))));
+    assert_eq!((next(&tv.lib).len(), tv.lib.next_in(Section::Series)), (2, 0));
+    tv.lib.take(Some(data::parse_playlist(text(11))));
+
+    // With the remote control.
+    tv.go(Place::Series);
+    let names = |tv: &Tv| tv.side().iter().map(|s| (s.name.clone(), s.note.clone())).collect::<Vec<_>>();
+    assert_eq!(names(&tv)[1], ("Watch next".into(), "1".into()));
+    tv.choose_side(1);
+    assert_eq!((tv.lib.view.clone(), tv.lib.rows.len(), tv.covers()), (View::Next, 1, true));
+    let line = tv.line(0).unwrap();
+    assert_eq!((line.title.as_str(), line.text.as_deref(), line.end.as_str()), ("Alex", Some("Season 1, episode 3"), ""));
+    let pick = |tv: &mut Tv, name: &str| {
+        let n = tv.menu_of_row(0).iter().position(|o| o.name == name).unwrap_or_else(|| panic!("no {name}"));
+        tv.choose(n, 0)
+    };
+    assert_eq!(pick(&mut tv, "Remove from Watch next"), Then::Lists(0));
+    // The empty place stays while it is open, and then goes.
+    assert!(tv.lib.rows.is_empty() && names(&tv).iter().any(|n| n.0 == "Watch next"));
+    tv.go(Place::Movies);
+    tv.go(Place::Series);
+    assert!(!names(&tv).iter().any(|n| n.0 == "Watch next") && tv.lib.view == View::All);
+    // From the episodes, where the row says so.
+    let alex = show(&tv.lib, "Alex");
+    tv.open_show(alex, 0);
+    assert!(pick(&mut tv, "Add to Watch next") == Then::Lists(0) && tv.line(0).unwrap().end == "Watch next");
+    // What waits for the PIN does not show there.
+    tv.leave_show();
+    assert!(tv.lib.set_pin("2468"));
+    tv.lib.toggle_lock("Shows");
+    tv.lib.lock();
+    assert_eq!((tv.lib.next_in(Section::All), next(&tv.lib).len()), (1, 2));
+}
+
+pub fn next_between_devices(dir: &std::path::Path) {
+    afresh();
+    let folder = dir.join("next");
+    std::fs::create_dir_all(&folder).unwrap();
+    let (mut tv, mut pc) = (device("tv"), device("pc"));
+    let (mut a, mut b) = (Sync::default(), Sync::default());
+    a.turn_on(&mut tv, Where::Folder(folder.clone()), "a good password", false).unwrap();
+    b.turn_on(&mut pc, Where::Folder(folder.clone()), "a good password", false).unwrap();
+    let toggle = |lib: &mut Library, rest: &str| lib.toggle_next(lib.find(&format!("{}/{rest}", lib.account.id)).unwrap());
+    let round = |a: &mut Sync, tv: &mut Library, b: &mut Sync, pc: &mut Library| {
+        synced(a, tv);
+        synced(b, pc);
+        synced(a, tv);
+    };
+    toggle(&mut tv, "series/1");
+    toggle(&mut pc, "movie/7");
+    round(&mut a, &mut tv, &mut b, &mut pc);
+    let all = ["movie/7", "series/1"];
+    let sorted = |lib: &Library| { let mut n = next(lib); n.sort(); n };
+    assert_eq!((sorted(&tv), sorted(&pc)), (all.map(String::from).to_vec(), all.map(String::from).to_vec()));
+    pc.arrange();
+    assert_eq!(pc.next_in(Section::All), 2);
+    // A device that had version 1.14.0 has kept what it did not know. Its update must not delete that.
+    let p = pc.own_picks();
+    (p.next, p.knows) = (vec![], 0);
+    round(&mut b, &mut pc, &mut a, &mut tv);
+    assert_eq!((sorted(&tv).len(), sorted(&pc).len()), (2, 2));
+    // Watched to the end on one of them, it goes on both.
+    watch(&mut pc, "series/1", 990_000);
+    round(&mut b, &mut pc, &mut a, &mut tv);
+    assert_eq!((next(&tv), next(&pc)), (vec!["movie/7".to_string()], vec!["movie/7".to_string()]));
+    // Watched on a device that did not know of it yet: only if that was after it was put there.
+    let time = crate::now();
+    toggle(&mut tv, "series/2");
+    tv.own_picks().next.iter_mut().for_each(|f| f.added = time - 100);
+    at(&mut pc, "series/2", 990_000, time - 200);
+    synced(&mut a, &mut tv);
+    synced(&mut b, &mut pc);
+    assert_eq!(next(&pc).len(), 2);
+    at(&mut pc, "series/2", 995_000, time - 50);
+    round(&mut b, &mut pc, &mut a, &mut tv);
+    assert_eq!((next(&tv), next(&pc)), (vec!["movie/7".to_string()], vec!["movie/7".to_string()]));
+    // A backup brings it back.
+    let saved = sync::backup(&tv, "a good password", false).unwrap();
+    toggle(&mut tv, "movie/7");
+    sync::restore(&mut tv, "a good password", &saved).unwrap();
+    assert_eq!(next(&tv), ["movie/7"]);
+
+    // The keys for film databases go along only with the logins, and one that is missing deletes none.
+    pc.settings.tmdb_key = "abc123".into();
+    round(&mut b, &mut pc, &mut a, &mut tv);
+    assert_eq!(tv.settings.tmdb_key, "");
+    b.set_logins(true);
+    round(&mut b, &mut pc, &mut a, &mut tv);
+    assert_eq!((tv.settings.tmdb_key.as_str(), pc.settings.tmdb_key.as_str()), ("abc123", "abc123"));
+    tv.settings.tmdb_key.clear();
+    round(&mut a, &mut tv, &mut b, &mut pc);
+    assert_eq!(pc.settings.tmdb_key, "abc123");
+    // Nor is one that was typed on a device without logins replaced there.
+    tv.settings.tmdb_key = "own".into();
+    round(&mut a, &mut tv, &mut b, &mut pc);
+    assert_eq!((tv.settings.tmdb_key.as_str(), pc.settings.tmdb_key.as_str()), ("own", "abc123"));
+    let text = |file: &[u8]| sync::text_of(file, "a good password");
+    let file = folder.join(FILE);
+    assert!(text(&std::fs::read(&file).unwrap()).contains("abc123"));
+    // Without logins again, the key goes from the file, but not from the devices.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    b.set_logins(false);
+    round(&mut b, &mut pc, &mut a, &mut tv);
+    assert!(!text(&std::fs::read(&file).unwrap()).contains("abc123"));
+    assert_eq!(pc.settings.tmdb_key, "abc123");
+}
+
+/// A server that answers each request, by its first line, with what `of` gives, or with a refusal.
+fn answers(of: impl Fn(&str) -> Result<String, u16> + Send + 'static) -> (String, Arc<Mutex<Vec<String>>>) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = format!("http://{}", l.local_addr().unwrap());
+    let asked = Arc::new(Mutex::new(vec![]));
+    let log = asked.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let mut b = [0; 4096];
+            let n = s.read(&mut b).unwrap_or(0);
+            let line = String::from_utf8_lossy(&b[..n]).split(' ').nth(1).unwrap_or("").to_string();
+            log.lock().unwrap().push(line.clone());
+            let (code, body) = of(&line).map_or_else(|c| (c, String::new()), |b| (200, b));
+            let _ = write!(s, "HTTP/1.1 {code} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    (server, asked)
+}
+
+pub fn series_without_a_playlist_file() {
+    afresh();
+    // Alex has two episodes, and a third one later.
+    let later = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let more = later.clone();
+    let (server, asked) = answers(move |line| {
+        let more = more.load(Ordering::Relaxed);
+        let action = line.split("action=").nth(1).unwrap_or(if line.contains("get.php") { "file" } else { "" }).to_string();
+        Ok(match action.as_str() {
+            "file" => return Err(404),
+            "get_live_categories" => r#"[{"category_id":"1","category_name":"News"}]"#.into(),
+            "get_live_streams" => r#"[{"name":"One","stream_id":1,"category_id":"1"}]"#.into(),
+            "get_vod_streams" => r#"[{"name":"A Film (2020)","stream_id":7,"category_id":"9","container_extension":"mkv"}]"#.into(),
+            "get_series_categories" => r#"[{"category_id":"4","category_name":"Shows"}]"#.into(),
+            "get_series" => format!(r#"[{{"name":"Alex","series_id":21,"category_id":"4","cover":"http://h.test/a.png","last_modified":"{}"}},{{"name":"Bea \"B\" (2021)","series_id":"22","category_id":4,"last_modified":1600000000}},{{"name":"","series_id":23}}]"#, if more { 1_700_000_900 } else { 1_700_000_000 }),
+            "get_series_info&series_id=21" => {
+                let third = if more { r#",{"id":"103","episode_num":3,"title":"Alex - S01E03 - Three","container_extension":"mkv"}"# } else { "" };
+                format!(r#"{{"info":{{"name":"Alex","plot":"P"}},"episodes":{{"1":[{{"id":"101","episode_num":"1","title":"Alex - S01E01 - The Key","container_extension":"mkv","added":"1700000000"}},{{"id":102,"episode_num":2,"season":1,"title":"Second"}}{third}],"2":[{{"id":"201","episode_num":1,"title":"Alex"}}]}}}}"#)
+            }
+            "get_series_info&series_id=22" => r#"{"info":[],"episodes":[]}"#.into(),
+            _ => "[]".into(),
+        })
+    });
+    let account = Account { id: "a".into(), kind: Kind::Xtream, link: server, user: "u".into(), password: "p".into(), ..Default::default() };
+    let count = |what: &str| asked.lock().unwrap().iter().filter(|a| a.ends_with(what)).count();
+    let mut tv = Tv::default();
+    tv.lib.settings.accounts.push(account.clone());
+    tv.use_account(account.clone(), net::fetch_playlist(&account).unwrap());
+    // The names are there, and no episode was asked for.
+    tv.go(Place::Series);
+    assert_eq!((tv.lib.rows.len(), tv.lib.titles(Section::Series), count("series_id=21")), (2, 2, 0));
+    let line = tv.line(0).unwrap();
+    assert_eq!((line.title.as_str(), line.logo.as_deref(), line.end.as_str(), line.badge.as_str(), line.done), ("Alex", Some("http://h.test/a.png"), "", "", false));
+    assert_eq!(tv.line(1).unwrap().title.split_whitespace().collect::<Vec<_>>(), ["Bea", "B", "(2021)"]);
+    // Nothing of it can be played by mistake, and a search and the orders work.
+    assert!(tv.play(0, false).is_none() && tv.lib.next_up(0).0.is_none());
+    tv.lib.settings.sort = order::Sort::Added;
+    tv.lib.settings.descending = true;
+    tv.lib.update_rows();
+    assert_eq!(tv.lib.title_of(tv.lib.rows[0]), "Alex");
+    let alex = show(&tv.lib, "Alex");
+    tv.lib.toggle_favourite(&tv.lib.key_of(Row::Show(alex)), "Alex");
+    // Opening it asks for its episodes.
+    assert_eq!(tv.press(0), Some(Then::Opened(0)));
+    assert!(tv.lib.rows.is_empty());
+    let ids = tv.unknown().unwrap();
+    assert_eq!(ids, [(21, 1_700_000_000)]);
+    assert!(crate::episodes::fetch(&account, &ids));
+    assert_eq!(tv.fill(true), Some(1));
+    let rows = |tv: &mut Tv| (0..tv.lib.rows.len()).map(|r| { let l = tv.line(r).unwrap(); format!("{} {}", l.number, l.title) }).collect::<Vec<_>>();
+    assert_eq!(rows(&mut tv), [" Season 1", "1 The Key", "2 Second", " Season 2", "1 Episode 1"]);
+    assert!(tv.unknown().is_none());
+    let play = tv.play(1, false).unwrap();
+    assert_eq!((play.key.as_str(), play.title.as_str(), play.url.rsplit('/').next()), ("a/series/101", "Alex S01E01 - The Key", Some("101.mkv")));
+    assert_eq!(play.next, "Alex S01E02 - Second");
+    tv.record(&play.key, &play.title, false, 990_000, 1_000_000);
+    tv.played(&play.key, 1);
+    // Filling again puts nothing there twice.
+    tv.fill(true);
+    assert_eq!((tv.lib.rows.len(), tv.lib.playlist.shows[alex].episodes.len()), (5, 3));
+    tv.leave_show();
+    assert_eq!((tv.lib.rows.len(), tv.lib.titles(Section::Series)), (2, 2));
+    // After a new start everything is there without asking, also when the names are sorted out again.
+    let before = asked.lock().unwrap().len();
+    tv.lib.take(Some(net::read_playlist(&account).unwrap()));
+    tv.lib.take(None);
+    assert_eq!(asked.lock().unwrap().len(), before);
+    let alex = show(&tv.lib, "Alex");
+    assert_eq!((tv.lib.playlist.shows[alex].episodes.len(), tv.lib.find("a/series/102").is_some()), (3, true));
+    assert_eq!(tv.lib.next_up(alex).0, tv.lib.find("a/series/102"));
+    assert!(tv.lib.is_favourite(Row::Show(alex)));
+    // One without episodes says so, and opening it is no fault.
+    let bea = (0..2).find(|n| *n != alex).unwrap();
+    tv.lib.view = View::All;
+    tv.open_show(bea, 0);
+    assert!(crate::episodes::fetch(&account, &tv.unknown().unwrap()));
+    tv.fill(true);
+    assert!(tv.lib.rows.is_empty() && tv.status()[1].contains("no episodes"));
+    tv.leave_show();
+    // A refresh asks only about what has changed, and the new episode is news.
+    let before = (count("series_id=21"), count("series_id=22"));
+    tv.lib.take(Some(net::fetch_playlist(&account).unwrap()));
+    assert_eq!((count("series_id=21"), count("series_id=22")), before);
+    later.store(true, Ordering::Relaxed);
+    tv.lib.take(Some(net::fetch_playlist(&account).unwrap()));
+    assert_eq!((count("series_id=21"), count("series_id=22")), (before.0 + 1, before.1));
+    let alex = show(&tv.lib, "Alex");
+    assert_eq!(tv.lib.news().iter().map(|(n, p)| (*n, p.new)).collect::<Vec<_>>(), [(alex, 1)]);
+    let saved = std::fs::read(account.playlist_file()).unwrap();
+    account.delete_files();
+    assert!(!account.episodes_file().exists());
+    // The rest of the storage test needs it.
+    std::fs::write(account.playlist_file(), saved).unwrap();
+}
+
+pub fn episodes_put_right() {
+    // Titles that leave the season out, or everything. Those that are clear stay as they are.
+    let mut lib = library(&series(&[(1, "Alex S01E01"), (2, "Alex EP02"), (3, "Alex EP03"), (4, "Alex S02E01")]));
+    let answer = r#"{"info":{"plot":"P"},"episodes":{"1":[{"id":1,"episode_num":9}],"2":[{"id":"2","season":2,"episode_num":"2"},{"id":3,"episode_num":3},{"id":4,"episode_num":1}]}}"#;
+    let info: Info = info::read_series(answer.as_bytes()).unwrap();
+    let names = lib.put_right(0, &info).unwrap();
+    assert_eq!(names.places.iter().map(|(id, p)| (*id, *p)).collect::<Vec<_>>(), [(2, (2, 2)), (3, (2, 3))]);
+    // What a search for names knew before does not take the places away.
+    lib.names = names;
+    lib.take(None);
+    let ids = |lib: &Library| lib.playlist.shows[0].episodes.iter().map(|e| (e.season, e.number, info::number(&lib.key_of(Row::Item(e.item as usize))).unwrap())).collect::<Vec<_>>();
+    assert_eq!(ids(&lib), [(1, 1, 1), (2, 1, 4), (2, 2, 2), (2, 3, 3)]);
+    assert_eq!(lib.playlist.place(2).map(|p| (p.season, p.number)), Some((2, 2)));
+    assert!(lib.put_right(0, &info).is_none());
+    // The next one after the last clear one is right now.
+    assert_eq!(lib.beside(4, true), Some(2));
+}
+
+#[test]
+fn ages_and_scores_are_read() {
+    let film = r#"{"id":5,"imdb_id":"tt5","release_dates":{"results":[{"iso_3166_1":"FI","release_dates":[{"certification":"","type":1},{"certification":"K-16","type":4},{"certification":"K-12","type":3}]},{"iso_3166_1":"US","release_dates":[{"certification":"PG-13","type":3}]},{"iso_3166_1":"SE","release_dates":[{"certification":"","type":3}]}]}}"#;
+    let (ages, id) = ratings::read_ages(film.as_bytes()).unwrap();
+    assert_eq!((ages.len(), ages["FI"].as_str(), id.as_str()), (2, "K-12", "tt5"));
+    let tv = r#"{"external_ids":{"imdb_id":"tt9"},"content_ratings":{"results":[{"iso_3166_1":"DE","rating":"16"},{"iso_3166_1":"US","rating":"NR"}]}}"#;
+    let (series, id) = ratings::read_ages(tv.as_bytes()).unwrap();
+    assert_eq!((series.get("US"), series["DE"].as_str(), id.as_str()), (None, "16", "tt9"));
+    let about = About { series: false, name: "A Film".into(), year: Some(2020) };
+    let scores = r#"{"Title":"A Film","Year":"2020","imdbRating":"7.8","imdbID":"tt5","Ratings":[{"Source":"Internet Movie Database","Value":"7.8/10"},{"Source":"Rotten Tomatoes","Value":"91%"}],"Response":"True"}"#;
+    assert_eq!(ratings::read_scores(scores.as_bytes(), Some(&about)), Some(("7.8".into(), "91%".into(), "tt5".into())));
+    assert_eq!(ratings::read_scores(scores.replace("A Film", "Another").as_bytes(), Some(&about)), None);
+    assert_eq!(ratings::read_scores(br#"{"Response":"False","Error":"Movie not found!"}"#, None), None);
+    assert_eq!(ratings::read_scores(scores.replace("7.8", "N/A").as_bytes(), None).unwrap().0, "");
+    let season = br#"{"Season":"1","Episodes":[{"Episode":"1","imdbRating":"8.1"},{"Episode":"2","imdbRating":"N/A"}]}"#;
+    assert_eq!(ratings::read_season(season).unwrap().into_iter().collect::<Vec<_>>(), [(1, "8.1".to_string())]);
+    // What is said about it.
+    let mut rated = Rated::default();
+    (rated.ages, rated.imdb, rated.tomatoes) = (ages, "7.8".into(), "91%".into());
+    rated.seasons = [(1, [(1, "8.1".to_string())].into())].into();
+    let look = Look { ages: true, scores: true, ..Default::default() };
+    assert_eq!(rated.facts(&look, "FI", None, "PG"), ["Rated K-12", "IMDb 7.8", "Rotten Tomatoes 91 %"]);
+    assert_eq!(rated.facts(&look, "NO", None, "")[0], "Rated PG-13 in the United States");
+    assert_eq!(rated.facts(&look, "FI", Some((1, 1)), "")[1..], ["IMDb 8.1"]);
+    assert_eq!(rated.facts(&look, "FI", Some((1, 2)), "")[1..], ["IMDb 7.8 for the series"]);
+    assert_eq!(Rated::default().facts(&look, "FI", None, "16"), ["Rated 16 by your provider"]);
+    assert!(Rated::default().facts(&look, "FI", None, "N/A").is_empty() && rated.facts(&Look::default(), "FI", None, "16").is_empty());
+    // What the provider tells beside its description.
+    let i = info::read_film(br#"{"info":{"plot":"P","mpaa_rating":"PG-13","tmdb_id":"603"},"movie_data":{"added":"1700000000"}}"#).unwrap();
+    assert_eq!((i.age.as_str(), i.tmdb, i.added), ("PG-13", 603, 1_700_000_000));
+    assert!(ratings::COUNTRIES.windows(2).all(|w| w[0].1.trim_start_matches("the ") < w[1].1.trim_start_matches("the ")));
+}
+
+pub fn ages_and_scores_are_asked_for() {
+    afresh();
+    let (server, asked) = answers(|line| {
+        if line.contains("api_key=bad") || line.contains("apikey=bad") {
+            return Err(401);
+        }
+        Ok(match line {
+            l if l.starts_with("/3/search/tv") => r#"{"results":[{"id":1,"name":"Alexandra"},{"id":4,"name":"Alex","first_air_date":"2019-01-01"}]}"#.into(),
+            l if l.starts_with("/3/tv/4?") => r#"{"external_ids":{"imdb_id":"tt4"},"content_ratings":{"results":[{"iso_3166_1":"FI","rating":"12"}]}}"#.into(),
+            l if l.starts_with("/3/tv/99?") => return Err(404),
+            l if l.contains("i=tt4&Season=1") => r#"{"Episodes":[{"Episode":"2","imdbRating":"8.4"}]}"#.into(),
+            l if l.contains("i=tt4") => r#"{"Title":"Whatever","Year":"2019–","imdbRating":"7.1","imdbID":"tt4","Response":"True"}"#.into(),
+            l if l.contains("t=Alex&type=series") => r#"{"Title":"Alex","Year":"2019–2022","imdbRating":"7.1","imdbID":"tt4","Response":"True"}"#.into(),
+            _ => r#"{"Response":"False"}"#.into(),
+        })
+    });
+    unsafe { std::env::set_var("IPANATV_FINDER", &server) };
+    let ask = |tmdb: u64, season| Ask { about: About::show("Alex").unwrap(), tmdb, season };
+    let look = |ages: &str, scores: &str| Look { ages: true, scores: true, tmdb: ages.into(), omdb: scores.into() };
+    let mut r = Ratings::new(|| ());
+    let get = |r: &mut Ratings, ask: &Ask, look: &Look, may: bool| {
+        for _ in 0..500 {
+            r.update();
+            let (found, waits) = r.get(ask, look, may);
+            // The first answer is what is on the disk.
+            if !waits && !r.get(ask, look, may).1 {
+                return found.unwrap_or_default();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("no end");
+    };
+    // Without a key, or without staying on a title, nobody is asked.
+    assert_eq!(r.get(&ask(0, None), &look("", ""), true), (None, false));
+    get(&mut r, &ask(0, None), &look("good", "good"), false);
+    assert!(asked.lock().unwrap().is_empty());
+    // The provider's number is wrong here, so the name is looked for.
+    let found = get(&mut r, &ask(99, Some(1)), &look("good", "good"), true);
+    assert_eq!(found.facts(&look("good", "good"), "FI", Some((1, 2)), ""), ["Rated 12", "IMDb 8.4"]);
+    // Each is asked once: the wrong number, the name, the title, its scores and the season.
+    assert_eq!(asked.lock().unwrap().len(), 5, "{:?}", asked.lock().unwrap());
+    get(&mut r, &ask(99, Some(1)), &look("good", "good"), true);
+    let mut again = Ratings::new(|| ());
+    get(&mut again, &ask(0, Some(1)), &look("good", "good"), true);
+    assert_eq!(asked.lock().unwrap().len(), 5);
+    // Nothing but the name and the user's own key goes out.
+    assert!(asked.lock().unwrap().iter().all(|a| !a.contains("h.test") && !a.contains("password")));
+    // With one of the two keys only, and with one that is refused.
+    info::forget();
+    let found = get(&mut Ratings::new(|| ()), &ask(0, None), &look("", "good"), true);
+    assert_eq!(found.facts(&look("", "good"), "FI", None, ""), ["IMDb 7.1"]);
+    info::forget();
+    let mut r = Ratings::new(|| ());
+    assert!(get(&mut r, &ask(0, None), &look("bad", ""), true).ages.is_empty() && r.problem.unwrap().contains("TMDB"));
+    let before = asked.lock().unwrap().len();
+    get(&mut r, &ask(0, None), &look("bad", ""), true);
+    assert_eq!(asked.lock().unwrap().len(), before, "a refused key is tried again and again");
+    get(&mut r, &ask(0, None), &look("", "bad"), true);
+    assert!(r.problem.unwrap().contains("OMDb"));
+
+    // On the TV, with the key typed there.
+    let mut tv = Tv::default();
+    tv.lib = library(&series(&[(1, "Alex S01E01"), (2, "Alex S01E02")]));
+    tv.lib.country = "FI".into();
+    tv.go(Place::Series);
+    let line = tv.settings().iter().position(|s| s.name.starts_with("Show age ratings")).unwrap();
+    assert_eq!(tv.change(line), Then::Ask);
+    assert!(tv.answer("no key!", 0).is_err());
+    assert_eq!((tv.answer(" good ", 0), tv.lib.settings.ages, tv.lib.settings.tmdb_key.as_str()), (Ok(Then::Settings), true, "good"));
+    let region = &tv.settings()[line + 1];
+    assert_eq!(region.value.as_deref(), Some("As this device: Finland"));
+    let about = loop {
+        let a = tv.about(0, false);
+        if !a.waiting {
+            break a;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    assert!(about.facts.starts_with("Rated 12  ·  "), "{}", about.facts);
+    assert_eq!(tv.change(line + 1), Then::Menu);
+    tv.choose(ratings::COUNTRIES.iter().position(|c| c.0 == "DE").unwrap() + 1, 0);
+    assert_eq!(tv.lib.region(), "DE");
+    let facts = tv.about(0, false).facts;
+    assert!(facts.starts_with("Rated 12 in Finland"), "{facts}");
+    unsafe { std::env::remove_var("IPANATV_FINDER") };
+}
+
+/// The TV looks for missing covers too, but only once that is turned on, and never with a login.
+pub fn the_tv_looks_for_missing_covers() {
+    let mut tv = Tv::default();
+    tv.lib = library(&series(&[(1, "Alex (2019) S01E01"), (2, "Alex (2019) S01E02")]));
+    tv.go(Place::Series);
+    assert_eq!((tv.picture(0, "https://img.test/a.jpg"), tv.picture(0, "")), ("https://img.test/a.jpg".into(), String::new()));
+    let line = tv.settings().iter().position(|s| s.name.starts_with("Look for missing covers")).unwrap();
+    // It is told first what is sent, and works without a key for series only.
+    assert_eq!(tv.change(line), Then::Ask);
+    assert!(!tv.lib.settings.find_covers);
+    assert_eq!((tv.answer("", 0), tv.lib.settings.find_covers, tv.lib.settings.ages), (Ok(Then::Settings), true, false));
+    let both = tv.picture(0, "https://img.test/a.jpg");
+    let (own, what) = both.split_once('\n').unwrap();
+    assert!(own == "https://img.test/a.jpg" && what.starts_with("tvmaze\ttv\t"), "{both}");
+    let about = About::from_text(what).unwrap();
+    assert_eq!((about.series, about.name.as_str()), (true, "Alex"));
+    assert_eq!(Some(about), About::show(&tv.lib.playlist.shows[0].name));
+    // Another service may know what the first one did not, so that is another question. The key is not in it.
+    tv.lib.settings.tmdb_key = "secret".into();
+    let what = tv.picture(0, "");
+    assert!(what.starts_with("\ntmdb\t") && !what.contains("secret"));
+    // Without a key films are not looked for, and channels never.
+    for (key, there) in [("", false), ("k", true)] {
+        tv.lib.settings.tmdb_key = key.into();
+        let settings = tv.lib.settings.clone();
+        tv.lib = library("#EXTM3U\n#EXTINF:-1,The Film (2001)\nhttp://h.test/movie/u/p/1.mkv\n#EXTINF:-1,News\nhttp://h.test/live/u/p/2.ts\n");
+        tv.lib.settings = settings;
+        tv.go(Place::Movies);
+        assert_eq!(!tv.picture(0, "").is_empty(), there);
+        tv.go(Place::Live);
+        assert_eq!(tv.picture(0, ""), "");
+    }
+    // Without pictures nothing is looked for either.
+    tv.lib.settings.images = false;
+    assert!(tv.finds().is_none());
+    for bad in ["", "tmdb", "tmdb\ttv\tx\tAlex", "tmdb\ttv\t0\t"] {
+        assert!(About::from_text(bad).is_none(), "{bad}");
+    }
+}
+
+pub fn begins_with_the_last_channel() {
+    afresh();
+    let mut tv = Tv::default();
+    tv.lib = library(&four_channels());
+    let live: Vec<String> = tv.lib.playlist.items().filter(|i| i.is_live()).map(|i| data::key("a", i.url)).collect();
+    for (n, last) in [(0, 10), (1, 30), (2, 20)] {
+        tv.lib.record(Watched { key: live[n].clone(), title: "x".into(), live: true, last, ..Default::default() });
+    }
+    assert!(tv.first_channel().is_none());
+    tv.lib.settings.start_last = true;
+    assert_eq!(tv.first_channel().unwrap().key, live[1]);
+    // Not one that is hidden or waits for the PIN.
+    let group = tv.lib.playlist.groups[tv.lib.playlist.item(tv.lib.find(&live[1]).unwrap()).group].name.clone();
+    tv.lib.own_picks().hidden.insert(group.clone());
+    tv.lib.arrange();
+    assert!(tv.first_channel().is_none());
+    tv.lib.own_picks().hidden.clear();
+    tv.lib.set_pin("2468");
+    tv.lib.toggle_lock(&group);
+    tv.lib.lock();
+    assert!(tv.first_channel().is_none());
+}

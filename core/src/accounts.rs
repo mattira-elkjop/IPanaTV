@@ -63,6 +63,10 @@ impl Account {
     pub fn names_file(&self) -> PathBuf {
         crate::store::file(&format!("names-{}.dat", self.id))
     }
+    /// The episodes of series that only the provider's own lists tell.
+    pub fn episodes_file(&self) -> PathBuf {
+        crate::store::file(&format!("episodes-{}.dat", self.id))
+    }
     /// How the intros of series sound.
     pub fn intros_file(&self) -> PathBuf {
         crate::store::file(&format!("intros-{}.dat", self.id))
@@ -200,6 +204,7 @@ impl Account {
     pub fn delete_files(&self) {
         let _ = std::fs::remove_file(self.playlist_file());
         let _ = std::fs::remove_file(self.names_file());
+        let _ = std::fs::remove_file(self.episodes_file());
         let _ = std::fs::remove_file(self.intros_file());
         let _ = std::fs::remove_file(self.kept_file());
         for n in 0.. {

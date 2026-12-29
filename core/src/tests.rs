@@ -4,6 +4,8 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
 
+mod newer;
+
 const LIST: &str = "\u{feff}#EXTM3U x-tvg-url=\"http://h.test/guide.xml.gz,http://h.test/b.xml\"\r\n\
 #EXTINF:-1 tvg-id=\"One.FI\" tvg-name=\"Sample, One\" tvg-logo=\"http://h.test/one.png\" group-title=\"News, 24h\",Sample, One: Päivä\r\nhttp://h.test:80/user/pass/77\r\n\
 #EXTINF:-1 group-title=\"Movies\",Film (2024)\r\n#EXTVLCOPT:x=1\r\nHTTP://h.test/movie/user/pass/5.MKV?a=1\r\n\
@@ -270,6 +272,13 @@ fn storage_is_encrypted() {
     favourites_in_order();
     events_are_followed();
     follows_between_devices(&dir);
+    newer::episodes_put_right();
+    newer::what_to_watch_next();
+    newer::next_between_devices(&dir);
+    newer::series_without_a_playlist_file();
+    newer::ages_and_scores_are_asked_for();
+    newer::the_tv_looks_for_missing_covers();
+    newer::begins_with_the_last_channel();
     a_tv_with_a_pin_and_the_past();
     devices_share_what_was_done(&dir);
     a_drive_between_devices();
@@ -876,7 +885,8 @@ fn descriptions() {
     let film = read_film(br#"{"info":{"plot":" Two\r\n words &amp; more ","genre":"Drama","releasedate":"2023-02-01","duration":"01:58:00","director":"A B","cast":["C","D"]},"movie_data":{}}"#).unwrap();
     assert_eq!((film.plot.as_str(), film.year.as_str(), film.length, film.cast.as_str()), ("Two words & more", "2023", 7080, "C, D"));
     // A film that the provider knows nothing about is an answer. A page with an error is not.
-    assert_eq!(read_film(br#"{"info":[],"movie_data":{}}"#), Some(info::Info::default()));
+    let unknown = read_film(br#"{"info":[],"movie_data":{}}"#).unwrap();
+    assert!(unknown.plot.is_empty() && unknown.age.is_empty() && unknown.tmdb == 0);
     assert_eq!((read_film(b"<html>"), read_film(b"[]"), read_series(b"{}")), (None, None, None));
     let series = |episodes: &str| read_series(format!(r#"{{"info":{{"plot":"All"}},"episodes":{episodes}}}"#).as_bytes()).unwrap();
     let one = r#"[{"id":"5","title":"Alex - S01E02 - The Key","info":{"plot":"A key.","duration_secs":2820}},{"id":6,"title":"Alex - S01E03","info":{"plot":"All"}},{"id":7,"info":[]}]"#;
@@ -1379,7 +1389,7 @@ fn a_tv_walks_through_the_lists() {
 
     // The menu.
     let names = |tv: &mut Tv, row| tv.menu_of_row(row).iter().map(|o| o.name.clone()).collect::<Vec<_>>();
-    assert_eq!(names(&mut tv, 2), ["☆  Favourite series", "Continue from 9:55", "Play from the beginning", "Put into my categories", "Mark as watched", "Whole series and seasons", "Remove from history"]);
+    assert_eq!(names(&mut tv, 2), ["☆  Favourite series", "Continue from 9:55", "Play from the beginning", "Add to Watch next", "Put into my categories", "Mark as watched", "Whole series and seasons", "Remove from history"]);
     let playing: Vec<_> = tv.menu_while_playing(2).iter().map(|o| o.name.clone()).collect();
     assert_eq!((playing, tv.choose(0, 2)), (vec!["Play from the beginning".into(), "☆  Favourite series".to_string(), "Put into my categories".into()], Then::Play(2, true)));
     names(&mut tv, 2);

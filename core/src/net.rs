@@ -1,6 +1,6 @@
 //! Fetching the playlist and guide, and resumable downloads.
 use crate::accounts::{Account, Kind};
-use crate::{data, guide::{self, Guide}, media, past::Kept, secret, store};
+use crate::{data, episodes, guide::{self, Guide}, media, past::Kept, secret, store};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
@@ -98,7 +98,17 @@ pub fn fetch_playlist(account: &Account) -> Result<data::Playlist, String> {
     let sealed = secret::seal(&store::folder(), &packed).ok_or("it could not be encrypted")?;
     store::write(&account.playlist_file(), &sealed).map_err(|e| e.to_string())?;
     Kept::fetch(account, &list);
-    Ok(list)
+    episodes::refresh(account, &list);
+    Ok(filled(account, list))
+}
+
+/// With the episodes that only the provider's own lists tell, as far as they are known.
+pub fn filled(account: &Account, mut list: data::Playlist) -> data::Playlist {
+    if !list.stubs.is_empty() {
+        episodes::fill(account, &mut list);
+        list.collect();
+    }
+    list
 }
 
 /// An answer about one title, if it comes soon.
@@ -141,7 +151,8 @@ pub fn fetch_expiry(account: &Account) -> Option<i64> {
     read_expiry(&answer)
 }
 
-/// Channels and films from the Xtream interface, written as a playlist so that the rest stays the same.
+/// Channels, films and the names of series from the Xtream interface, written as a playlist so that the
+/// rest stays the same.
 fn xtream(account: &Account) -> Result<data::Playlist, String> {
     #[derive(serde::Deserialize)]
     #[serde(default)]
@@ -154,6 +165,9 @@ fn xtream(account: &Account) -> Result<data::Playlist, String> {
         stream_icon: Value,
         epg_channel_id: Value,
         container_extension: Value,
+        series_id: Value,
+        cover: Value,
+        last_modified: Value,
     }
     // Servers disagree on whether numbers are written as text.
     let text = |v: &Value| match v {
@@ -182,6 +196,17 @@ fn xtream(account: &Account) -> Result<data::Playlist, String> {
             out += &format!("#EXTINF:-1 tvg-id=\"{}\" tvg-logo=\"{}\" group-title=\"{group}\",{}\n{}\n", text(&e.epg_channel_id), text(&e.stream_icon), text(&e.name), account.stream_link(section, &id, &ext));
         }
     }
+    // Without them the rest is still worth having.
+    let names: HashMap<String, String> = ask("get_series_categories").unwrap_or_default().iter().map(|c| (text(&c.category_id), text(&c.category_name))).collect();
+    for e in ask("get_series").unwrap_or_default() {
+        let (id, name) = (text(&e.series_id), text(&e.name));
+        if id.parse::<u64>().is_err() || name.is_empty() {
+            continue;
+        }
+        let group = names.get(&text(&e.category_id)).map_or("", String::as_str);
+        let link = account.stream_link("series", "0", "mp4");
+        out += &format!("#EXTINF:-1 tvg-logo=\"{}\" group-title=\"{group}\",{name}\n{link}{}{id},{}\n", text(&e.cover), data::STUB, text(&e.last_modified).parse::<i64>().unwrap_or(0));
+    }
     playlist(out.into_bytes())
 }
 
@@ -190,7 +215,7 @@ pub fn read_playlist(account: &Account) -> Result<data::Playlist, String> {
     let packed = secret::open(&store::folder(), &sealed).ok_or("it can't be decrypted")?;
     let mut bytes = vec![];
     ZlibDecoder::new(&packed[..]).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-    playlist(bytes)
+    playlist(bytes).map(|list| filled(account, list))
 }
 
 fn playlist(bytes: Vec<u8>) -> Result<data::Playlist, String> {

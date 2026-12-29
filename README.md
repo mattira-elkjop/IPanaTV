@@ -22,6 +22,10 @@ A light IPTV player for Windows 10 and 11 (64-bit). The VLC engine is included, 
 - Sorting by name, what was added last, year and what you watched last
 - The video plays beside the lists, or in full screen with the list over it
 - Follow events, such as the matches of your team, by the words in their names: they are among the favourites for as long as your provider lists them
+- Watch next: a mark for single films and episodes, which goes by itself when you have watched them to the end
+- Age ratings for your country, and scores from IMDb and Rotten Tomatoes, if you turn them on
+- Texts and everything else in the size you want
+- Begin with the channel that you watched last, if you like
 - Favourites as the first category of live, movies and series, categories of your own, and the provider's in your own order or hidden
 - A PIN for chosen categories or the whole app, and a private mode without history
 - The same history and favourites on several devices, through your Google Drive or a folder that you share between them. That is your backup too, with restore points from the last days and months. Or save it all to an encrypted file
@@ -35,11 +39,13 @@ A light IPTV player for Windows 10 and 11 (64-bit). The VLC engine is included, 
 ## Privacy
 Links and logins are encrypted on your computer and are sent only to your own provider. Covers and logos come from the image servers named in your playlist; you can turn them off in Settings, **Covers and texts**. Descriptions of programmes come from your TV guide. For those of films, series and episodes, for the names of series whose titles have none, and for the end of your subscription, your own provider is asked with the login you already use there. The answers are kept encrypted, and you can turn descriptions off in the same place. To look for a new version the app asks GitHub for the latest release, without sending anything about you; you can turn that off in Settings, **Updates**. Nothing else is sent anywhere.
 
-If you turn on **Backup and sync**, the watch history, favourites, the words you follow, categories and settings are encrypted with your own password and written to the folder that you choose, or to your Google Drive: one file, `IPanaTV.sync`, and restore points beside it, `IPanaTV before <day>.backup`. The app can reach nothing else in the Drive. Links and logins go along only if you tick that. When you untick it, they are taken out of the file and the restore points too. Nobody can open it without the password, and nobody can bring that back.
+If you turn on **Backup and sync**, the watch history, favourites, what you want to watch next, the words you follow, categories and settings are encrypted with your own password and written to the folder that you choose, or to your Google Drive: one file, `IPanaTV.sync`, and restore points beside it, `IPanaTV before <day>.backup`. The app can reach nothing else in the Drive. Links and logins go along only if you tick that. When you untick it, they are taken out of the file and the restore points too. Nobody can open it without the password, and nobody can bring that back.
 
 The [privacy policy](PRIVACY.md) has all of this in detail, also for Google Drive.
 
-If you turn on **Look in public film databases** in Settings, the names of titles without a cover or description of their own are sent to [TVmaze](https://www.tvmaze.com), or to [TMDB](https://www.themoviedb.org) if you add your own key. It is off until you do. Your playlist, links, logins and history are never sent. This product uses the TMDB API but is not endorsed or certified by TMDB.
+If you turn on **Look in public film databases** in Settings (on Android TV **Look for missing covers and texts**), the names of titles without a cover or description of their own are sent to [TVmaze](https://www.tvmaze.com), or to [TMDB](https://www.themoviedb.org) if you add your own key. It is off until you do. Your playlist, links, logins and history are never sent. This product uses the TMDB API but is not endorsed or certified by TMDB.
+
+**Age ratings** and **scores** are off too until you turn them on, and each needs a free key of your own. Then the names of films and series that you stay on are sent to [TMDB](https://www.themoviedb.org) for the ratings, and to [OMDb](https://www.omdbapi.com) for the scores at IMDb and Rotten Tomatoes. The country for the ratings comes from the settings of your device, or you choose it. Where you are is never looked up. IPanaTV has nothing to do with any of these services.
 
 ## Install
 Download `IPanaTV-<version>.zip` from the [latest release](https://github.com/mattira-elkjop/IPanaTV/releases/latest), unpack it anywhere and start `IPanaTV.exe`. Keep the `vlc` folder next to it.
@@ -63,6 +69,7 @@ You can check that the file is the one published here: its SHA-256 checksum is s
 | Ctrl+K | Search |
 | Space | Pause |
 | S | Add to or remove from favourites. With an episode it is the whole series |
+| W | Add a film or an episode to Watch next, or take it away |
 | I | Skip the intro, recap or credits, while the button for it is there |
 | ← → elsewhere | Back 10 s, forward 30 s |
 | F or double-click | Full screen |

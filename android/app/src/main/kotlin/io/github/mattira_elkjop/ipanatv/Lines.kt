@@ -111,7 +111,11 @@ class Lines(context: Context, private val height: Float, private val gap: Float 
         return first..minOf(last, count - 1)
     }
 
+    /** It has another width than when it was filled. */
+    var resized = {}
+
     override fun onSizeChanged(w: Int, h: Int, oldW: Int, oldH: Int) {
+        if (w != oldW) post { resized() }
         if (cell > 0) top = goal()
     }
 

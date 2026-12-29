@@ -71,13 +71,20 @@ class MainActivity : Activity(), Around {
 
     private fun start() {
         message("Opening…")
-        later({ Core.start(filesDir.path, Safe::class.java).also { look = coloured(Core.colours()) } }) { there ->
+        later({ Core.start(filesDir.path, Safe::class.java).also { Core.country(country()); look = coloured(Core.colours()) } }) { there ->
             when (there) {
                 0 -> login()
                 1 -> locked { open("Opening the playlist…") { Core.load("") } }
                 else -> message("Android's safe does not answer, so what is saved can't be opened now. Nothing is lost. Close the app and open it again, or restart the device.", false)
             }
         }
+    }
+
+    /** Where the device is, as far as its time zone tells. That needs no permission and asks nobody. */
+    private fun country(): String {
+        val there = try { android.icu.util.TimeZone.getRegion(java.util.TimeZone.getDefault().id) } catch (_: IllegalArgumentException) { "" }
+        // UTC, for example, belongs to the whole world, which is 001.
+        return there.takeIf { it.length == 2 } ?: Locale.getDefault().country
     }
 
     /** Does something slow beside the screen. */
@@ -411,6 +418,8 @@ class MainActivity : Activity(), Around {
         side.press = { chooseSide(it, true) }
         side.hold = { openMenu(null, it) }
         side.edge = { if (it < 0) rail.requestFocus() else now { into() } }
+        // The settings have the whole width, and the lists get theirs only after they were filled.
+        list.resized = { if (covers && settings == null && list.count > 0) fillList(list.count, list.at) }
         list.skip = { settings == null && it in headings }
         list.say = { n -> settings?.getOrNull(n)?.run { "$name $value" } ?: row(n)?.run { "$number $title $beside $end" } ?: "" }
         list.press = { n -> if (settings != null) settings?.getOrNull(n)?.press?.invoke() else row(n)?.let { r -> later({ Core.press(n, r.key) }) { act(it) } } }
@@ -422,7 +431,8 @@ class MainActivity : Activity(), Around {
         about = null
         update({ into() }) { Core.resume() }
         list.requestFocus()
-        background(true)
+        // Before anything is refreshed, because some providers allow one connection only.
+        if (fresh) begin { background(true) } else background(true)
         main.removeCallbacks(lookForUpdate)
         // The app has long opened by then, and a channel has probably started.
         main.postDelayed(lookForUpdate, 10_000)
@@ -430,6 +440,20 @@ class MainActivity : Activity(), Around {
         main.postDelayed(minute, 60_000)
         share(3000)
     }
+
+    /** The lists were not shown yet, so the app may begin with the last channel. */
+    private var fresh = true
+
+    /** Starts the last channel, if the user wants the app to begin with it. */
+    private fun begin(then: () -> Unit = {}) {
+        fresh = false
+        later({ Core.firstChannel() }) {
+            if (it.isNotEmpty() && built && shows && player == null) play(it)
+            then()
+        }
+    }
+    /** What is due when the app opens has to wait for the end of a channel. */
+    private var late = false
 
     /** Keeps the clock right, and looks whether the playlist has become old. Never during playback. */
     private val minute = object : Runnable {
@@ -454,18 +478,20 @@ class MainActivity : Activity(), Around {
 
     /** What is due, one after the other: the playlist, the TV guide, and names of series. */
     private fun background(starting: Boolean) {
-        if (player != null || refreshing) return
+        if (player != null && !starting || refreshing) return
         refreshing = true
+        val first = starting || late
         net.execute {
             // The saved guide comes first: it is there at once.
             if (starting) Core.guide(false)
-            val playlist = Core.due(starting)
+            val playlist = Core.due(first)
             main.post {
                 refreshing = false
                 if (isDestroyed) return@post
                 // With the guide the channels get their programmes beside them.
                 if (starting && settings == null && !watching) update { here } else if (starting) again()
-                if (playlist && player == null) refresh(true) else guideAndNames(starting)
+                late = first && player != null
+                if (playlist && player == null) refresh(true) else guideAndNames(first)
             }
         }
     }
@@ -977,6 +1003,7 @@ class MainActivity : Activity(), Around {
             places[0] == LIVE -> "No channels here."
             sides.getOrNull(l.list[2])?.name == "Favourites" -> "Nothing here any more. The star at the top right adds a title, and so does holding OK on it."
             sides.getOrNull(l.list[2])?.name == "Continue" -> "What you watch is listed here, the latest first."
+            sides.getOrNull(l.list[2])?.name == "Watch next" -> "Nothing here any more. Holding OK on a film or an episode adds it."
             else -> "Nothing here."
         }
         status.invalidate()
@@ -1073,7 +1100,7 @@ class MainActivity : Activity(), Around {
         when (what) {
             LISTS -> update { row }
             PLAY, PLAY_FROM_START -> later({ Core.play(row, what == PLAY_FROM_START) }) { play(it, true) }
-            OPENED -> update({ list.requestFocus() }) { row }
+            OPENED -> update({ list.requestFocus(); if (list.count == 0) askEpisodes() }) { row }
             // Colours reach everything on screen.
             SETTINGS_AGAIN -> {
                 val at = here
@@ -1088,6 +1115,17 @@ class MainActivity : Activity(), Around {
             BACKUP -> saveBackup()
             RESTORE -> findBackup()
         }
+    }
+
+    /** Some providers tell only the names of series in their lists, and the episodes when they are asked. */
+    private fun askEpisodes() = later({ Core.unknown() }) { needed ->
+        if (!needed || !built) return@later
+        empty.text = "Asking your provider for the episodes…"
+        // Not after the TV guide, which can take minutes.
+        Thread {
+            val fetched = Core.fetchEpisodes()
+            main.post { if (!isDestroyed && built && !watching && settings == null) { val at = here; update { Core.filled(fetched).let { if (it < 0) at else it } } } }
+        }.start()
     }
 
     /** The arrows move a category until another key is pressed. */
@@ -1580,6 +1618,7 @@ class MainActivity : Activity(), Around {
         }
         asked = 0
         hint?.let { root.removeView(it) }
+        fresh = true
         moveTaskToBack(true)
     }
 
@@ -1587,6 +1626,10 @@ class MainActivity : Activity(), Around {
         super.onStop()
         rest()
         val view = player
+        // Android keeps an app that was left, often for hours. Coming back to it then begins anew, and
+        // after a channel too. After a short look elsewhere everything is as it was.
+        if (view?.play?.live == true) fresh = true
+        left = SystemClock.elapsedRealtime()
         if (view != null) closePlayer(false)
         // What was watched has to be on the disk before Android may end the app. It allows five seconds.
         runCatching { work.submit {}.get(2, TimeUnit.SECONDS) }
@@ -1599,12 +1642,18 @@ class MainActivity : Activity(), Around {
 
     /** The app is on the screen. */
     private var shows = false
+    private var left = 0L
 
     override fun onStart() {
         super.onStart()
         shows = true
+        if (SystemClock.elapsedRealtime() - left > 30 * 60_000) fresh = true
         // What is locked was locked when the app was left.
-        if (built) locked { if (built) update({ if (shut) side.requestFocus() }) { here } else build() }
+        if (built) locked {
+            if (!built) return@locked build()
+            update({ if (shut) side.requestFocus() }) { here }
+            if (fresh && !choosing) begin()
+        }
     }
 
     // How it all looks

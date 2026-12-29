@@ -25,11 +25,15 @@ pub struct Show {
     pub group: usize,
     /// By season and number.
     pub episodes: Vec<Episode>,
+    /// Of a series whose episodes are only told when it is opened: the provider's numbers of it, each with
+    /// when it was changed last, and the title in the playlist that stands for it.
+    pub series: Vec<(u64, i64)>,
+    pub stub: Option<u32>,
 }
 
 impl Show {
     fn new(name: &str, group: usize) -> Self {
-        Self { name: name.into(), base: name.into(), also: vec![], group, episodes: vec![] }
+        Self { name: name.into(), base: name.into(), also: vec![], group, episodes: vec![], series: vec![], stub: None }
     }
     pub fn nameless(&self) -> bool {
         self.base.starts_with(NAMELESS)
@@ -42,8 +46,15 @@ impl Show {
         all.dedup();
         all
     }
-    /// "2 seasons, 16 episodes"
+    /// Nobody has asked yet which episodes there are.
+    pub fn is_unknown(&self) -> bool {
+        self.episodes.is_empty() && !self.series.is_empty()
+    }
+    /// "2 seasons, 16 episodes", or nothing as long as that is not known.
     pub fn size(&self) -> String {
+        if self.is_unknown() {
+            return String::new();
+        }
         let count = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
         format!("{}, {}", count(self.seasons().len(), "season"), count(self.episodes.len(), "episode"))
     }
@@ -491,6 +502,8 @@ pub fn join(shows: &mut Vec<Show>, into: &[usize]) -> Vec<u32> {
         to.also.push(s.base);
         to.also.extend(s.also);
         to.episodes.extend(s.episodes);
+        to.series.extend(s.series);
+        to.stub = to.stub.or(s.stub);
         to.sort();
     }
     new

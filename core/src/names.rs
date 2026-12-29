@@ -36,6 +36,8 @@ pub struct Names {
     /// Series that have been asked about, and episodes that are in none of them.
     asked: BTreeSet<u64>,
     pub missing: BTreeSet<u64>,
+    /// Season and number of episodes whose titles do not tell them for sure, by the provider's number.
+    pub places: BTreeMap<u64, (u16, u16)>,
     /// When the asking began. It begins again after a while.
     since: i64,
 }
@@ -58,6 +60,9 @@ fn key_of(list: &Playlist, account: &str, n: usize) -> String {
 /// Brings the names and joined series into a playlist that is sorted by its titles only. Returns
 /// whether something in `own` has changed.
 pub fn apply(list: &mut Playlist, account: &str, names: &Names, own: &mut [Own]) -> bool {
+    if !names.places.is_empty() {
+        list.put_right(|url| names.places.get(&info::number(&data::key(account, url))?).copied());
+    }
     if names.names.is_empty() && own.is_empty() {
         return false;
     }
@@ -175,7 +180,7 @@ pub fn search(account: &Account, mut names: Names, mut wanted: Vec<Wanted>, know
         if names.since == 0 {
             names.since = now();
         }
-        let has: HashSet<u64> = info::episodes(&answer).filter_map(info::episode_number).collect();
+        let has: HashSet<u64> = info::episodes(&answer).filter_map(|(_, e)| info::episode_number(e)).collect();
         wanted.retain(|(_, ids)| {
             let found = ids.iter().any(|i| has.contains(i));
             if found {

@@ -5,12 +5,14 @@ Last changed: 29 December 2026
 IPanaTV is a media player for Windows and Android TV. It is free and open source, so everything said here can be checked in its [code](https://github.com/mattira-elkjop/IPanaTV). **The people who make it receive no data about you.** There are no accounts, no advertisements, no statistics and no servers of our own.
 
 ## What stays on your device
-Your playlists with their links and logins, watch history, favourites, the words you follow, categories and settings are saved on your device, encrypted. If you delete the app's data, they are gone.
+Your playlists with their links and logins, watch history, favourites, what you want to watch next, the words you follow, categories, settings and your keys for other services are saved on your device, encrypted. If you delete the app's data, they are gone.
 
 ## Whom the app contacts
 - **Your own provider**, and the servers named in your playlist: to fetch the playlist, the TV guide, pictures, descriptions and what you play. Your login goes only to your provider. Like every server on the internet, they see your IP address.
 - **GitHub**: to look for a new version and to download it. Nothing about you or your use is sent along. You can turn the check off in the settings.
-- **TVmaze or TMDB**, on Windows, only if you turn on **Look in public film databases**: they get the names of titles that lack a cover or description. This is off until you turn it on.
+- **TVmaze or TMDB**, only if you let the app look for missing covers and descriptions in public film databases: they get the names of titles that lack a cover or description. This is off until you turn it on.
+- **TMDB**, only if you turn on age ratings: it gets the names of films and series that you stay on, their year or their number there, and your own key for it. The app compares the answer with the country that is set on your device, or that you choose. The country is not sent, and your location is never looked up. This is off until you turn it on.
+- **OMDb**, only if you turn on scores: it gets the same, and the season of an episode, with your own key for it. The scores are those of IMDb and Rotten Tomatoes, which are not contacted. This is off until you turn it on.
 - **Google Drive**, only if you turn on the sync and sign in: see below.
 
 These services handle what they receive by their own privacy policies.
@@ -19,7 +21,7 @@ These services handle what they receive by their own privacy policies.
 Syncing through Google Drive is a choice, and is off until you turn it on. It keeps your watch history the same on your devices.
 
 - **What the app can reach.** It asks Google for one permission only, `drive.file`: files that the app has made itself. It can't see, change or delete any other file of yours. It does not ask for your name, email address or contacts.
-- **What it stores there.** One file, `IPanaTV.sync`, with your watch history, favourites, the words you follow, categories and most settings, and by a number that says nothing else how many of your devices take part. Beside it restore points, `IPanaTV before <day>.backup`: earlier copies of that file, one for each of the last seven days of use, one for each of the last months, and up to three from before you went back to one. Your playlists' links and logins are in these files only if you turn that on yourself. If you turn it off again, files without them take their place, and those that had them are deleted.
+- **What it stores there.** One file, `IPanaTV.sync`, with your watch history, favourites, what you want to watch next, the words you follow, categories and most settings, and by a number that says nothing else how many of your devices take part. Beside it restore points, `IPanaTV before <day>.backup`: earlier copies of that file, one for each of the last seven days of use, one for each of the last months, and up to three from before you went back to one. Your playlists' links and logins, and your keys for TMDB and OMDb, are in these files only if you turn that on yourself. If you turn it off again, files without them take their place, and those that had them are deleted.
 - **How it is protected.** The files are encrypted with your sync password before they leave your device. Neither Google nor we can read them, and nobody can bring the password back.
 - **What it is used for.** Only for showing you the same on your own devices. It is never sold, shared, used for advertising, or given to anyone else.
 - **The access to your Drive** is kept encrypted on your device. It goes nowhere but to Google.

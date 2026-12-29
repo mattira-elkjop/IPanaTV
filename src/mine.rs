@@ -296,7 +296,7 @@ impl App {
             }
         }
         if matches!(d.ask, Ask::Backup | Ask::Sync(_)) {
-            ui.checkbox(&mut d.logins, "Include the playlists with their links and logins").on_hover_text("Then another device needs nothing else. They are encrypted like the rest. Without them, add the playlist on each device yourself: what you watched finds it by itself");
+            ui.checkbox(&mut d.logins, "Include the playlists with their links and logins").on_hover_text("Then another device needs nothing else. They are encrypted like the rest. Your keys for TMDB and OMDb go along too, if you have any. Without them, add the playlist on each device yourself: what you watched finds it by itself");
         }
         match &d.ask {
             Ask::Programme(_) => return self.found_programmes(ui, look, d, acts),
@@ -735,7 +735,7 @@ impl App {
                 ui.add_space(4.0);
             }
             let mut logins = self.sync.logins();
-            if ui.checkbox(&mut logins, "Include the playlists with their links and logins").changed() {
+            if ui.checkbox(&mut logins, "Include the playlists with their links and logins").on_hover_text("Your keys for TMDB and OMDb go along with them, if you have any").changed() {
                 self.sync.set_logins(logins);
             }
             ui.horizontal_wrapped(|ui| {

@@ -1,6 +1,6 @@
 //! Reading playlists and TV guides, and the pure helpers around them.
 use crate::shows::{self, Show};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const VIDEO: [&str; 7] = ["mkv", "mp4", "avi", "m4v", "mov", "mpg", "mpeg"];
 pub const LIVE: &str = "live";
@@ -109,6 +109,26 @@ pub struct Playlist {
     past: HashMap<u32, (Span, Span)>,
     /// Guide address named in the playlist header, if any.
     pub guide_link: String,
+    /// The entries that stand for a whole series.
+    pub stubs: Vec<Stub>,
+}
+
+/// An entry that stands for a series of which the provider's list tells only the name.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Stub {
+    pub item: u32,
+    /// The provider's number of the series, and when it was changed last.
+    pub series: u64,
+    pub changed: i64,
+}
+
+/// How the address of such an entry ends. It is never asked for.
+pub const STUB: &str = "#series=";
+
+/// Reads "...#series=12,1700000000".
+fn stub(item: usize, url: &str) -> Option<Stub> {
+    let (series, changed) = url.split_once(STUB)?.1.split_once(',')?;
+    Some(Stub { item: item as u32, series: series.parse().ok()?, changed: changed.parse().unwrap_or(0) })
 }
 
 impl Playlist {
@@ -136,7 +156,8 @@ impl Playlist {
     }
     /// A cover for a show: the first that any of its episodes has.
     pub fn show_logo(&self, show: usize) -> &str {
-        self.shows[show].episodes.iter().map(|e| self.item(e.item as usize).logo).find(|l| !l.is_empty()).unwrap_or("")
+        let show = &self.shows[show];
+        show.stub.iter().chain(show.episodes.iter().map(|e| &e.item)).map(|n| self.item(*n as usize).logo).find(|l| !l.is_empty()).unwrap_or("")
     }
     pub fn place_by_name(&self, n: usize) -> u32 {
         let places = self.names.get_or_init(|| {
@@ -169,7 +190,73 @@ impl Playlist {
             self.entries[item as usize].show = show;
         }
         self.shows = shows;
+        // What stands for a series is none of its episodes.
+        let stubs: HashSet<u32> = self.stubs.iter().map(|s| s.item).collect();
+        for s in &self.stubs {
+            let show = &mut self.shows[self.entries[s.item as usize].show as usize];
+            show.series.push((s.series, s.changed));
+            show.stub.get_or_insert(s.item);
+        }
+        if !stubs.is_empty() {
+            self.shows.iter_mut().filter(|s| s.stub.is_some()).for_each(|s| s.episodes.retain(|e| !stubs.contains(&e.item)));
+        }
         self.count_shows();
+    }
+
+    /// Adds titles, written as a playlist. The numbers of the others stay. `collect` has to follow.
+    pub fn add(&mut self, text: &str) {
+        let (new, from) = (parse(text), self.text.len() as u32);
+        if new.entries.is_empty() || self.text.len() + text.len() > u32::MAX as usize {
+            return;
+        }
+        self.text.reserve_exact(text.len());
+        self.text.push_str(text);
+        let groups: Vec<u32> = new.groups.into_iter().map(|g| {
+            let at = self.groups.iter().position(|o| o.name == g.name).unwrap_or_else(|| {
+                self.groups.push(Group { counts: [0; 4], ..g });
+                self.groups.len() - 1
+            });
+            at as u32
+        }).collect();
+        let shift = |s: Span| if s.0 == s.1 { (0, 0) } else { (s.0 + from, s.1 + from) };
+        let first = self.entries.len() as u32;
+        self.full.extend(new.full.into_iter().map(|(n, s)| (n + first, shift(s))));
+        self.entries.extend(new.entries.into_iter().map(|e| Entry { title: shift(e.title), url: shift(e.url), guide_id: shift(e.guide_id), logo: shift(e.logo), group: groups[e.group as usize], ..e }));
+        self.names = Default::default();
+    }
+
+    /// Season and number of a title: as they were put right, or as the title tells.
+    pub fn place(&self, n: usize) -> Option<shows::Place> {
+        let told = shows::place(self.item(n).title);
+        let e = self.show_of(n).and_then(|s| self.shows[s].episodes.iter().find(|e| e.item as usize == n));
+        match (e, told) {
+            (Some(e), Some(p)) => Some(shows::Place { season: e.season, number: e.number, ..p }),
+            (Some(e), None) if e.number > 0 => Some(shows::Place { name_end: 0, season: e.season, number: e.number, sure: true }),
+            _ => told,
+        }
+    }
+
+    /// Whether the title itself tells season and number without a doubt.
+    pub fn is_sure(&self, n: usize) -> bool {
+        let part = |s: &Span| &self.text[s.0 as usize..s.1 as usize];
+        shows::place(self.full.get(&(n as u32)).map_or(self.item(n).title, part)).is_some_and(|p| p.sure)
+    }
+
+    /// Gives episodes the season and number that `of` tells by their address.
+    pub fn put_right(&mut self, of: impl Fn(&str) -> Option<(u16, u16)>) {
+        let mut shows = std::mem::take(&mut self.shows);
+        for s in &mut shows {
+            let mut any = false;
+            for e in &mut s.episodes {
+                if let Some(to) = of(self.item(e.item as usize).url).filter(|to| *to != (e.season, e.number)) {
+                    ((e.season, e.number), any) = (to, true);
+                }
+            }
+            if any {
+                s.sort();
+            }
+        }
+        self.shows = shows;
     }
 
     /// Joins shows as `into` tells for each.
@@ -308,6 +395,9 @@ fn parse(text: &str) -> Playlist {
                 if kept > 0 && !(kind.is_empty() && form.is_empty()) {
                     list.past.insert(list.entries.len() as u32, (span(kind), span(form)));
                 }
+            }
+            if section == Section::Series && line.contains(STUB) {
+                list.stubs.extend(stub(list.entries.len(), line));
             }
             list.entries.push(Entry {
                 title: span(title),

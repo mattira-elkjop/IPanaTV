@@ -51,6 +51,8 @@ enum What {
     Expiry(i64),
     /// Of series, from the provider's lists.
     Names(names::Names),
+    /// Those of the series with this name could be fetched, or not.
+    Episodes(String, bool),
 }
 
 enum Act {
@@ -79,6 +81,8 @@ enum Act {
     PlayFile(String),
     /// A title or a series, not an entry of the history.
     Favourite(Row),
+    /// Puts a film or an episode among those to watch next, or takes it out.
+    Next(usize),
     /// These take a number in the playlist, not a row.
     Download(usize),
     Version(usize),
@@ -153,6 +157,14 @@ struct App {
     inbox: mpsc::Receiver<Loaded>,
     outbox: mpsc::Sender<Loaded>,
     loading: [bool; 2],
+    /// They are too old, but something was playing when that was found out.
+    late: [bool; 2],
+    /// The app has just been opened, and may begin with the channel that was watched last.
+    starting: bool,
+    /// The series whose episodes are being fetched, or could not be.
+    fetching: Option<(String, bool)>,
+    /// The open series, once the provider's word on its episodes was compared.
+    compared: Option<usize>,
     /// When the playlist and the TV guide were last asked for.
     tried: [Option<Instant>; 2],
     /// Seconds from the start of the program until the window and until the playlist were there.
@@ -178,6 +190,8 @@ struct App {
     /// What programmes are about, and films and series.
     texts: guide::Reader,
     infos: info::Infos,
+    /// Age ratings and scores.
+    ratings: ipanatv_core::ratings::Ratings,
     /// The title that was chosen last, and since when.
     rested: (String, Instant),
     /// When the open place was saved last, in case the app or the computer ends all of a sudden.
@@ -244,6 +258,16 @@ impl std::ops::DerefMut for App {
     }
 }
 
+/// The country that is chosen in Windows' settings, as "FI". Windows knows it without looking where the
+/// computer is.
+fn country() -> String {
+    let mut name = [0u16; 16];
+    let n = unsafe { windows_sys::Win32::Globalization::GetUserDefaultGeoName(name.as_mut_ptr(), name.len() as i32) };
+    let name = String::from_utf16_lossy(&name[..(n.max(1) - 1) as usize]);
+    // A larger region is a number, such as 001 for the world.
+    if name.len() == 2 { name.to_uppercase() } else { String::new() }
+}
+
 fn modified(path: PathBuf) -> Option<std::time::SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
@@ -292,6 +316,7 @@ impl App {
             over: look::Look::over_video(settings.accent),
             texts: guide::Reader::new(wake()),
             infos: info::Infos::new(wake()),
+            ratings: ipanatv_core::ratings::Ratings::new(wake()),
             rested: (String::new(), Instant::now()),
             noted: Instant::now(),
             here: Default::default(),
@@ -306,6 +331,10 @@ impl App {
             inbox,
             outbox,
             loading: [false; 2],
+            late: [false; 2],
+            starting: true,
+            fetching: None,
+            compared: None,
             tried: [None; 2],
             opened: [None; 2],
             back: None,
@@ -356,6 +385,8 @@ impl App {
             typing: false,
         };
         app.lib.sharing = app.sync.on();
+        app.lib.country = country();
+        app.ctx.set_zoom_factor(app.lib.settings.zoom.clamp(50, 300) as f32 / 100.0);
         app.dress();
         app.activate(&app.settings.active.clone(), false);
         if let Some(problem) = update::last_problem() {
@@ -401,6 +432,7 @@ impl App {
         self.arrange();
         self.update_rows();
         self.loading = [false; 2];
+        (self.late, self.fetching) = ([false; 2], None);
         self.tried = [None; 2];
         if fetch {
             return self.refresh_both();
@@ -455,9 +487,9 @@ impl App {
         if self.playing.is_some() || self.download.is_some() || self.loading != [false; 2] || self.account.link.is_empty() || self.playlists.editing() {
             return;
         }
-        if due(self.tried[0], self.account.playlist_file()) {
+        if std::mem::take(&mut self.late[0]) || due(self.tried[0], self.account.playlist_file()) {
             self.refresh_playlist();
-        } else if due(self.tried[1], self.account.guide_file(0)) && !self.account.guide_links(&self.playlist.guide_link).is_empty() {
+        } else if (std::mem::take(&mut self.late[1]) || due(self.tried[1], self.account.guide_file(0))) && !self.account.guide_links(&self.playlist.guide_link).is_empty() {
             self.refresh_guide();
         }
     }
@@ -476,6 +508,8 @@ impl App {
     fn receive(&mut self) {
         let hours = self.settings.refresh_hours;
         let stale = |f: PathBuf| store::refresh_due(hours, age(f), true);
+        // After the PIN, if there is one.
+        self.begin();
         while let Ok(Loaded { account, saved, what }) = self.inbox.try_recv() {
             // An answer for a playlist that is no longer shown.
             if account != self.account.id {
@@ -491,9 +525,19 @@ impl App {
             }
             if let What::Names(names) = what {
                 self.naming.done();
-                if self.names != names {
-                    self.names = names;
+                if self.lib.meet_names(names) {
                     self.take_playlist(None);
+                }
+                continue;
+            }
+            if let What::Episodes(name, fetched) = what {
+                self.fetching = Some((name, false));
+                if fetched {
+                    self.lib.fill();
+                    self.take_playlist(None);
+                    if let View::Show(n) = self.view && !self.rows.is_empty() {
+                        self.to_next(n);
+                    }
                 }
                 continue;
             }
@@ -505,7 +549,7 @@ impl App {
                     self.guide = guide;
                     self.texts.clear();
                 }),
-                What::Expiry(_) | What::Names(_) => continue,
+                What::Expiry(_) | What::Names(_) | What::Episodes(..) => continue,
             };
             match result {
                 _ if saved => {}
@@ -513,7 +557,10 @@ impl App {
                 Err(e) => self.status = format!("Could not refresh the {name}: {e}. Any earlier copy is kept."),
             }
             if saved && n == 0 {
-                if stale(self.account.playlist_file()) {
+                self.begin();
+                if self.playing.is_some() {
+                    self.late[0] = stale(self.account.playlist_file());
+                } else if stale(self.account.playlist_file()) {
                     self.refresh_playlist();
                 } else if self.account.expires.is_none() {
                     let account = self.account.clone();
@@ -524,9 +571,10 @@ impl App {
                 self.refresh_guide();
             }
             if saved && n == 1 && stale(self.account.guide_file(0)) && !self.account.guide_links(&self.playlist.guide_link).is_empty() {
-                self.refresh_guide();
+                if self.playing.is_some() { self.late[1] = true } else { self.refresh_guide() }
             }
         }
+        self.compare();
         if let Some(d) = &self.download
             && d.progress().state != net::State::Running
         {
@@ -550,6 +598,62 @@ impl App {
             self.play_when_ready = false;
             self.download = Some(d);
         }
+    }
+
+    /// Once after the start: plays the channel that was watched last, if the user wants that.
+    fn begin(&mut self) {
+        if !self.starting || self.playlist.len() == 0 || self.must_unlock() {
+            return;
+        }
+        self.starting = false;
+        if let Some(n) = self.lib.first_channel().filter(|_| self.playing.is_none() && self.page.is_none()) {
+            let row = self.rows.iter().position(|r| *r == Row::Item(n));
+            if row.is_some() {
+                (self.selected, self.scroll_to) = (row, row);
+            }
+            self.play_item(n, Start::Resume);
+        }
+    }
+
+    /// Puts the episodes of the open series where the provider says they belong, once that is known.
+    fn compare(&mut self) {
+        let View::Show(n) = self.view else { return self.compared = None };
+        if self.compared == Some(n) {
+            return;
+        }
+        let Some(info) = self.info_of(Row::Show(n)) else { return };
+        self.compared = Some(n);
+        if let Some(names) = self.lib.put_right(n, &info)
+            && self.lib.meet_names(names)
+        {
+            self.take_playlist(None);
+        }
+    }
+
+    /// Asks for the episodes of the open series, if only its name is known.
+    fn fetch_episodes(&mut self, show: usize) {
+        let Some(ids) = self.lib.unknown(show) else { return };
+        let (account, name) = (self.account.clone(), self.playlist.shows[show].name.clone());
+        if self.fetching.as_ref().is_some_and(|(n, running)| *running && *n == name) {
+            return;
+        }
+        self.fetching = Some((name.clone(), true));
+        self.background([false; 2], move |send| {
+            let fetched = ipanatv_core::episodes::fetch(&account, &ids);
+            send(false, What::Episodes(name, fetched));
+        });
+    }
+
+    /// Chooses the episode to go on with in the open series.
+    fn to_next(&mut self, show: usize) {
+        let next = self.next_up(show).0;
+        self.selected = self.rows.iter().position(|r| Some(*r) == next.map(Row::Item));
+        // With the heading of its season if that is near, or else a little of what comes before it.
+        let top = self.selected.map_or(0, |r| {
+            let heading = self.rows[..r].iter().rposition(|r| matches!(r, Row::Season(_)));
+            heading.filter(|h| r - h < 8).unwrap_or(r.saturating_sub(2))
+        });
+        (self.scroll_to, self.jump) = (None, Some(top));
     }
 
     /// Takes a newer playlist into use, or sorts the episodes of this one into series again.
@@ -713,15 +817,9 @@ impl App {
                 self.back = Some((self.view.clone(), search, self.selected));
                 self.entered = Some(Instant::now());
                 self.view = View::Show(show);
-                let next = self.next_up(show).0;
                 self.update_rows();
-                self.selected = self.rows.iter().position(|r| Some(*r) == next.map(Row::Item));
-                // With the heading of its season if that is near, or else a little of what comes before it.
-                let top = self.selected.map_or(0, |r| {
-                    let heading = self.rows[..r].iter().rposition(|r| matches!(r, Row::Season(_)));
-                    heading.filter(|h| r - h < 8).unwrap_or(r.saturating_sub(2))
-                });
-                (self.scroll_to, self.jump) = (None, Some(top));
+                self.to_next(show);
+                self.fetch_episodes(show);
             }
             Act::Back => self.leave_show(),
             Act::Season(season) => {
@@ -840,6 +938,15 @@ impl App {
                 let row = self.whole(row);
                 let (key, title) = (self.key_of(row), self.title_of(row).to_string());
                 self.toggle_favourite(&key, &title);
+            }
+            Act::Next(n) => {
+                let on = self.lib.toggle_next(n);
+                let row = self.selected;
+                if self.view == View::Next {
+                    self.update_rows();
+                    self.selected = row.and_then(|r| Some(r.min(self.rows.len().checked_sub(1)?)));
+                }
+                self.status = if on { "It is under Watch next until it has been watched to its end." } else { "It is not under Watch next any more." }.into();
             }
             Act::MoveFavourite { row, to } => {
                 let key = |r: usize| self.key_of(self.rows[r]);
@@ -1042,6 +1149,15 @@ impl eframe::App for App {
         }
         self.images.update();
         self.infos.update();
+        if self.ratings.update() && let Some(problem) = self.ratings.problem {
+            self.status = problem.into();
+        }
+        // Also when it was changed with Ctrl and +.
+        let zoom = (self.ctx.zoom_factor() * 100.0).round() as u32;
+        if self.settings.zoom != zoom {
+            self.settings.zoom = zoom;
+            self.unsaved = true;
+        }
         self.save_settings_soon();
         if self.noted.elapsed() > Duration::from_secs(20) && !self.must_unlock() {
             self.noted = Instant::now();

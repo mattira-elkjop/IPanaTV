@@ -1,5 +1,26 @@
 # Changes
 
+## 1.15.0
+
+- **Watch next**: a mark for single films and episodes that you want to see soon, apart from the favourites, which are for whole series. Right-click a title, press W, or use the button beside its description. They have an entry of their own under Movies and Series, in the order you added them
+  - The mark goes by itself when you have watched the title to its end, also in another copy, such as one in 4K, or on another device. It stays when you stop before that
+  - It is shared between your devices like the favourites. Update all of them, as older versions don't show it
+- **Age ratings, if you want them**: Settings, **Covers and texts**. From what age a film or series is suitable stands beside its year and length. It is the rating of the country that Windows is set to, or of one that you choose, and your place is never looked up. If there is none for that country, one from another is shown with its name. They come from TMDB with a free key of your own
+- **Scores from IMDb and Rotten Tomatoes, if you want them**, in the same place: for films and series, and from IMDb for single episodes too. They come from OMDb with a free key of your own. Rotten Tomatoes has few scores for series there, and none for episodes
+- Both are off until you turn them on. Then only the names of titles that you stay on are sent, never your playlist, login or history. Your keys go along to your other devices only together with the playlists' logins
+- **Begin with the channel that was watched last**: Settings, **Playback**. Off by default
+- **The size of texts and everything else**: Settings, **Appearance**, from 80 to 200 %
+- **Xtream logins without a playlist file have their series now.** The provider then tells only their names at first, and the app asks for the episodes when you open one. Those that you have opened are asked for again when they have changed, so that new episodes are marked
+- **Episodes stand where the provider says they belong** when a title leaves its season or number in doubt. That is put right when you open the series
+- When a film or an episode was added is told below its description, if the provider says so
+
+On Android TV also:
+- **Missing covers and descriptions can be looked for in public film databases**, as on Windows: Settings, **From public film databases**. Off by default. With a free key for TMDB films and series are found, without one only series, at TVmaze. A cover that your provider names but that can't be loaded is looked for too
+- Hold OK on a film or an episode for **Add to Watch next**
+- **Begin with the last channel** also counts when you left the app with Back or while a channel played, though Android may have kept it in memory
+- The country for age ratings comes from the time zone that the device is set to, and needs no permission
+- With the sync and its logins, the keys come from your computer, so that you need not type them with the remote control
+
 ## 1.14.0
 
 - **Follow events by the words in their names.** Providers add a channel for a match and take it away afterwards, so a star on it does not last. Now you choose words instead, and every channel that has them is among the favourites of Live, below your favourite channels, for as long as your provider lists it

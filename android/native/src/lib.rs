@@ -1,6 +1,6 @@
 //! The core for the Android app: what `Core.kt` calls, and Android's safe for the key.
 #![cfg(target_os = "android")]
-use ipanatv_core::{accounts::{Account, Kind}, data::{self, Playlist}, drive::Step, media::Details, names::{self, Names}, net, secret::{self, Closed, Keeper}, store, tv::{About, Deed, Offer, Place, Play, Then, Tv}};
+use ipanatv_core::{accounts::{Account, Kind}, data::{self, Playlist}, drive::Step, finder, media::Details, names::{self, Names}, net, secret::{self, Closed, Keeper}, store, tv::{About, Deed, Offer, Place, Play, Then, Tv}};
 use jni::objects::{GlobalRef, JByteArray, JClass, JFloatArray, JLongArray, JObject, JObjectArray, JString, JValue};
 use jni::sys::{jboolean, jbyteArray, jint, jintArray, jlong, jobjectArray, jstring};
 use jni::{JNIEnv, JavaVM};
@@ -276,6 +276,43 @@ export! {
 }
 
 export! {
+    /// The country that the device is in, as "FI", or nothing. Its time zone tells that.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_country(env, code: JString) -> (), or (), {
+        let code = text(&mut env, &code);
+        with(|tv| tv.lib.country = code);
+    }
+}
+
+export! {
+    /// Whether the provider has to be asked for the episodes of the open series.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_unknown(_env) -> jboolean, or 0, {
+        with(|tv| tv.unknown().is_some()) as jboolean
+    }
+}
+
+export! {
+    /// Asks for them, which takes a while. Whether they could be fetched.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_fetchEpisodes(_env) -> jboolean, or 0, {
+        let Some((account, ids)) = with(|tv| Some((tv.lib.account.clone(), tv.unknown()?))) else { return 0 };
+        ipanatv_core::episodes::fetch(&account, &ids) as jboolean
+    }
+}
+
+export! {
+    /// Shows them. Returns the row to choose, or -1 if another list is open.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_filled(_env, fetched: jboolean) -> jint, or -1, {
+        with(|tv| tv.fill(fetched != 0)).map_or(-1, |r| r as jint)
+    }
+}
+
+export! {
+    /// The channel to begin with, if the user wants that, or nothing.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_firstChannel(env) -> jstring, or NOTHING, {
+        play(&env, |tv| tv.first_channel())
+    }
+}
+
+export! {
     /// Lets go of what was fetched, to have the memory for a film. It is saved: `load` shows it later.
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_drop(_env) -> (), or (), {
         *locked(&NEWER) = None;
@@ -376,9 +413,8 @@ export! {
         let row = quickly(|tv| {
             let l = tv.line(row_from(n))?;
             let part = l.part.map_or(String::new(), |p| ((p * 1000.0) as i32).to_string());
-            let logo = l.logo.as_deref().unwrap_or("");
-            let logo = if tv.may_load(logo) { logo } else { "" };
-            Some(fields([&tv.key_at(row_from(n)), &l.number, &l.title, &l.sub, &l.end, l.text.as_deref().unwrap_or(""), &part, yes(l.star == Some(true)), yes(l.new), yes(l.logo.is_some()), logo, yes(l.done), &l.badge]))
+            let logo = l.logo.as_deref().map_or(String::new(), |own| tv.picture(row_from(n), own));
+            Some(fields([&tv.key_at(row_from(n)), &l.number, &l.title, &l.sub, &l.end, l.text.as_deref().unwrap_or(""), &part, yes(l.star == Some(true)), yes(l.new), yes(l.logo.is_some()), &logo, yes(l.done), &l.badge]))
         });
         match row {
             Some(row) => give(&env, &row.unwrap_or_default()),
@@ -874,6 +910,21 @@ export! {
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_image(env, url: JString) -> jbyteArray, or NOTHING, {
         let url = text(&mut env, &url);
         let bytes = net::image(&url).unwrap_or_default();
+        env.byte_array_from_slice(&bytes).map_or(NOTHING, |b| b.into_raw())
+    }
+}
+
+export! {
+    /// A cover from a public film database, of what `Tv::picture` says to look for. A single byte if there
+    /// surely is none, and nothing if it could not be asked. This waits for the servers.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_find(env, what: JString) -> jbyteArray, or NOTHING, {
+        let what = finder::About::from_text(&text(&mut env, &what));
+        let Some((about, key)) = what.zip(with(|tv| tv.finds())) else { return NOTHING };
+        let bytes = match finder::find(&about, &key) {
+            Ok(Some(link)) => net::image(&link).unwrap_or_default(),
+            Ok(None) => vec![0],
+            Err(_) => vec![],
+        };
         env.byte_array_from_slice(&bytes).map_or(NOTHING, |b| b.into_raw())
     }
 }

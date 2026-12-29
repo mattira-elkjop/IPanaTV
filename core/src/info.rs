@@ -27,6 +27,14 @@ pub struct Info {
     pub length: u32,
     /// Of a series, by the provider's number of the episode.
     pub episodes: HashMap<u64, Episode>,
+    /// The age rating as the provider tells it, without the country it is from.
+    pub age: String,
+    /// The number at TMDB, or 0.
+    pub tmdb: u64,
+    /// When the provider added it, or its newest episode.
+    pub added: i64,
+    /// The `MADE` it was read with. An older answer may lack something.
+    made: u32,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]
@@ -35,7 +43,12 @@ pub struct Episode {
     pub name: String,
     pub plot: String,
     pub length: u32,
+    pub season: u16,
+    pub number: u16,
+    pub added: i64,
 }
+
+const MADE: u32 = 1;
 
 /// What to ask about. Everything in it is already known to the provider.
 #[derive(Clone)]
@@ -53,6 +66,8 @@ pub enum What {
     Film(u64),
     /// Its name, and the number of its last episode in the playlist.
     Series(String, u64),
+    /// The numbers that the provider's list has for the series, and that of its last episode or 0.
+    Known(Vec<u64>, u64),
 }
 
 /// The provider's number of a title, from its key: "5" in "account/movie/5".
@@ -78,6 +93,16 @@ fn seconds(info: &Value) -> u32 {
     found.filter(|s| *s < 100_000).unwrap_or(0) as u32
 }
 
+/// Servers disagree on whether numbers are written as text.
+fn whole(v: &Value) -> Option<u64> {
+    v.as_u64().or(v.as_str().and_then(|s| s.trim().parse().ok()))
+}
+
+/// Seconds since 1970, if it is such a time and no date.
+fn time(v: &Value) -> i64 {
+    whole(v).filter(|t| (946_684_800..32_503_680_000).contains(t)).unwrap_or(0) as i64
+}
+
 fn read(info: &Value) -> Info {
     let first = |names: &[&str], max: usize| names.iter().map(|n| text(&info[*n], max)).find(|t| !t.is_empty()).unwrap_or_default();
     let date = first(&["releasedate", "releaseDate", "release_date", "year"], 40);
@@ -90,24 +115,34 @@ fn read(info: &Value) -> Info {
         cast: first(&["cast", "actors"], 240),
         length: seconds(info),
         episodes: HashMap::new(),
+        age: first(&["mpaa_rating", "age"], 12),
+        tmdb: ["tmdb_id", "tmdb"].iter().find_map(|n| whole(&info[*n])).unwrap_or(0),
+        added: 0,
+        made: MADE,
     }
 }
 
 pub fn read_film(json: &[u8]) -> Option<Info> {
     let v: Value = serde_json::from_slice(json).ok()?;
     // An empty answer is a list instead of a table. That is an answer too.
-    v.get("info").map(read)
+    v.get("info").map(read).map(|i| Info { added: time(&v["movie_data"]["added"]), ..i })
 }
 
-/// The episodes in an answer about a series.
-pub fn episodes(answer: &Value) -> impl Iterator<Item = &Value> {
+/// The episodes in an answer about a series, each with the season it stands under, if that is told.
+pub fn episodes(answer: &Value) -> impl Iterator<Item = (Option<u16>, &Value)> {
     // By season in a table, or a list of seasons.
-    let seasons: Vec<&Value> = match &answer["episodes"] {
-        Value::Object(o) => o.values().collect(),
-        Value::Array(a) => a.iter().collect(),
+    let seasons: Vec<(Option<u16>, &Value)> = match &answer["episodes"] {
+        Value::Object(o) => o.iter().map(|(s, v)| (s.parse().ok(), v)).collect(),
+        Value::Array(a) => a.iter().map(|v| (None, v)).collect(),
         _ => vec![],
     };
-    seasons.into_iter().filter_map(Value::as_array).flatten()
+    seasons.into_iter().filter_map(|(s, v)| Some((s, v.as_array()?))).flat_map(|(s, v)| v.iter().map(move |e| (s, e)))
+}
+
+/// Season and number of an episode in it, 0 if it has no number.
+pub fn place(under: Option<u16>, e: &Value) -> (u16, u16) {
+    let number = |v: &Value| whole(v).and_then(|n| u16::try_from(n).ok()).filter(|n| *n < shows::WHOLE);
+    (number(&e["season"]).or(under).unwrap_or(1), number(&e["episode_num"]).unwrap_or(0))
 }
 
 /// The provider's number of an episode in it.
@@ -118,7 +153,7 @@ pub fn episode_number(e: &Value) -> Option<u64> {
 pub fn read_series(json: &[u8]) -> Option<Info> {
     let v: Value = serde_json::from_slice(json).ok()?;
     let mut out = read(v.get("info")?);
-    for e in episodes(&v) {
+    for (under, e) in episodes(&v) {
         let Some(id) = episode_number(e) else { continue };
         let title = text(&e["title"], 200);
         let mut found = read(&e["info"]);
@@ -126,7 +161,9 @@ pub fn read_series(json: &[u8]) -> Option<Info> {
         if found.plot == out.plot {
             found.plot.clear();
         }
-        out.episodes.insert(id, Episode { name: shows::episode_name(&title).to_string(), plot: found.plot, length: found.length });
+        let ((season, number), added) = (place(under, e), time(&e["added"]));
+        out.added = out.added.max(added);
+        out.episodes.insert(id, Episode { name: shows::episode_name(&title).to_string(), plot: found.plot, length: found.length, season, number, added });
     }
     Some(out)
 }
@@ -153,7 +190,7 @@ fn folder() -> PathBuf {
     store::folder().join("info")
 }
 
-fn file(key: &str) -> PathBuf {
+pub fn file(key: &str) -> PathBuf {
     folder().join(format!("{:016x}", data::hash(key)))
 }
 
@@ -227,10 +264,10 @@ impl Asker {
     /// None if it could not be found out now.
     fn ask(&mut self, ask: &Ask, quiet: bool, key: Option<&str>) -> Option<Info> {
         let mut info = match &ask.what {
-            _ if self.account.status_link().is_none() => Info::default(),
+            _ if self.account.status_link().is_none() => Info { made: MADE, ..Default::default() },
             What::Film(id) => read_film(&self.fetch(&format!("get_vod_info&vod_id={id}"))?)?,
             What::Series(name, last) => {
-                let mut found = Info::default();
+                let mut found = Info { made: MADE, ..Default::default() };
                 for id in self.series(name, quiet)? {
                     let Some(info) = self.fetch(&format!("get_series_info&series_id={id}")).and_then(|j| read_series(&j)) else { continue };
                     // Two series can have the same name. The right one has the episode.
@@ -241,6 +278,7 @@ impl Asker {
                 }
                 found
             }
+            What::Known(series, _) => series.iter().take(4).find_map(|id| read_series(&self.fetch(&format!("get_series_info&series_id={id}"))?))?,
         };
         if info.plot.is_empty()
             && let (Some(about), Some(key)) = (&ask.about, key)
@@ -256,7 +294,11 @@ impl Asker {
 /// Whether a saved answer is good enough. An empty one is asked again after a while, and so is that
 /// of a series that has gone on.
 fn fresh(info: &Info, ask: &Ask, path: &std::path::Path) -> bool {
+    if info.made < MADE {
+        return false;
+    }
     match &ask.what {
+        What::Known(_, last) if *last > 0 && !info.episodes.contains_key(last) => !older(path, 2),
         What::Series(_, last) if !info.episodes.contains_key(last) => !older(path, 2),
         _ => !info.plot.is_empty() || !older(path, 14),
     }

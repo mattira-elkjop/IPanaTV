@@ -160,9 +160,16 @@ fn picks_of(id: &str, p: &Picks) -> BTreeMap<String, String> {
 }
 
 const FOLLOW: &str = "follow/";
+/// What to watch next, since version 1.15.0.
+const NEXT: &str = "next/";
+/// The user's keys for public film databases. Not a matter of the playlist, but settings have no place of
+/// their own that earlier versions would leave alone.
+const KEY: &str = "key/";
 
-fn later_of(p: &Picks) -> BTreeMap<String, String> {
-    p.follows.iter().map(|f| (format!("{FOLLOW}{}\n{}", f.words.join(" "), f.group), json(f))).collect()
+fn later_of(id: &str, p: &Picks) -> BTreeMap<String, String> {
+    let own = format!("{id}/");
+    let next = p.next.iter().filter_map(|f| Some((format!("{NEXT}{}", f.key.strip_prefix(&own)?), json(&(&f.title, f.added)))));
+    p.follows.iter().map(|f| (format!("{FOLLOW}{}\n{}", f.words.join(" "), f.group), json(f))).chain(next).collect()
 }
 
 /// Puts the cells into what the user has arranged here.
@@ -339,8 +346,12 @@ impl Bundle {
             }
             let first = if list.cells.is_empty() { BEFORE } else { time };
             // The same for favourites and categories: then nothing counts as taken away.
-            let (picks, later, shared) = lib.picks.0.get(id).map(|p| (picks_of(id, p), later_of(p), p.shared)).unwrap_or_default();
-            changed |= note_all(&mut list.later, later, first, |k| shared && k.starts_with(FOLLOW));
+            let (picks, later, shared) = lib.picks.0.get(id).map(|p| (picks_of(id, p), later_of(id, p), p.shared)).unwrap_or_default();
+            let knows = lib.picks.0.get(id).is_some_and(|p| p.knows > 0);
+            changed |= note_all(&mut list.later, later, first, |k| shared && (k.starts_with(FOLLOW) || knows && k.starts_with(NEXT)));
+            // They are logins of a kind, so they go along only with those. One that is missing here says nothing.
+            let keys = [("tmdb", &lib.settings.tmdb_key), ("omdb", &lib.settings.omdb_key)].into_iter().filter(|(_, v)| logins && !v.trim().is_empty());
+            changed |= note_all(&mut list.later, keys.map(|(k, v)| (format!("{KEY}{k}"), json(&v.trim()))).collect(), time, |_| false);
             changed |= note_all(&mut list.cells, picks, first, |k| shared && !k.starts_with("seen/"));
             let own = format!("{id}/");
             for e in &lib.history.entries {
@@ -380,8 +391,12 @@ impl Bundle {
     /// Takes out the logins from before the user decided against them. True if there were any.
     fn drop_logins(&mut self) -> bool {
         let mut any = false;
-        for l in self.lists.values_mut().filter(|l| !l.login.v.is_empty() && l.login.t <= self.no_logins) {
-            (l.login, any) = (Cell { v: String::new(), t: self.no_logins }, true);
+        let keys = self.lists.values_mut().flat_map(|l| {
+            let List { login, later, .. } = l;
+            later.iter_mut().filter(|(k, _)| k.starts_with(KEY)).map(|(_, c)| c).chain([login])
+        });
+        for c in keys.filter(|c| !c.v.is_empty() && c.t <= self.no_logins) {
+            (*c, any) = (Cell { v: String::new(), t: self.no_logins }, true);
         }
         any
     }
@@ -440,6 +455,15 @@ impl Bundle {
                 Err(_) => change.settings = false,
             }
         }
+        for (who, list) in &self.lists {
+            for (name, here) in [("tmdb", &mut lib.settings.tmdb_key), ("omdb", &mut lib.settings.omdb_key)] {
+                let there: Option<String> = list.later.get(&format!("{KEY}{name}")).and_then(|c| read(&c.v));
+                // Without the logins going along, what is typed here is no news for the others and stays.
+                if let Some(key) = there.filter(|k| k != here && (here.is_empty() || add(who))) {
+                    (*here, change.settings) = (key, true);
+                }
+            }
+        }
         if change.settings || change.accounts {
             lib.settings.save();
         }
@@ -458,6 +482,15 @@ impl Bundle {
                 picked = true;
             }
             let own = format!("{}/", a.id);
+            let mut next: Vec<Favourite> = list.later.iter().filter(|(_, c)| !c.v.is_empty()).filter_map(|(k, c)| {
+                let (title, added) = read(&c.v)?;
+                Some(Favourite { key: format!("{own}{}", k.strip_prefix(NEXT)?), title, added })
+            }).collect();
+            next.sort_by_key(|f| f.added);
+            if next != lib.picks.0.get(&a.id).map_or(&[][..], |p| &p.next) {
+                lib.picks.0.entry(a.id.clone()).or_default().next = next;
+                picked = true;
+            }
             let mut here: BTreeMap<String, usize> = lib.history.entries.iter().enumerate().filter_map(|(n, e)| Some((e.key.strip_prefix(&own)?.to_string(), n))).collect();
             let mut dead = HashSet::new();
             for (key, cell) in &list.cells {
@@ -486,6 +519,9 @@ impl Bundle {
         if watched || deleted {
             lib.history.entries.sort_by_key(|e| std::cmp::Reverse(e.last));
             if deleted { lib.save_history_after_delete() } else { lib.save_history() }
+        }
+        for a in lib.settings.accounts.clone() {
+            picked |= lib.tidy_next(&a.id);
         }
         if picked {
             lib.save_picks();
@@ -537,6 +573,12 @@ pub fn as_older(bytes: &[u8], password: &str) -> Vec<u8> {
     let mut b = Bundle::open(password, bytes).unwrap();
     b.lists.values_mut().for_each(|l| l.later.clear());
     b.seal(password).unwrap()
+}
+
+/// What the shared file says.
+#[cfg(test)]
+pub fn text_of(bytes: &[u8], password: &str) -> String {
+    json(&Bundle::open(password, bytes).unwrap())
 }
 
 /// `same` are the playlists that are known to be the same by now.
@@ -831,7 +873,7 @@ impl Sync {
         s.removed.retain(|w| !here.contains(w));
         s.here = here;
         let first = s.bundle.settings.is_empty();
-        let new: Vec<String> = lib.settings.accounts.iter().filter(|a| s.bundle.lists.get(&s.bundle.whose(a)).is_none_or(|l| l.cells.is_empty())).map(|a| a.id.clone()).collect();
+        let new: Vec<String> = lib.settings.accounts.iter().filter(|a| s.bundle.lists.get(&s.bundle.whose(a)).is_none_or(|l| l.cells.is_empty() && l.later.is_empty())).map(|a| a.id.clone()).collect();
         let joined = !apart.is_empty();
         s.unsent |= s.bundle.note(lib, s.logins);
         if joined {
@@ -1007,7 +1049,8 @@ fn known(lib: &mut Library, settings: bool, picks: impl Fn(&str) -> bool) {
     let mut changed = false;
     for a in lib.settings.accounts.iter().filter(|a| picks(&a.id)) {
         let p = lib.picks.0.entry(a.id.clone()).or_default();
-        changed |= !std::mem::replace(&mut p.shared, true);
+        changed |= !std::mem::replace(&mut p.shared, true) || p.knows == 0;
+        p.knows = 1;
     }
     if changed {
         lib.save_picks();

@@ -24,6 +24,10 @@ object Core {
     external fun guide(fetch: Boolean): String
     external fun findNames(): Boolean
     external fun named(key: String): Int
+    external fun country(code: String)
+    external fun unknown(): Boolean
+    external fun fetchEpisodes(): Boolean
+    external fun filled(fetched: Boolean): Int
 
     // Places, what stands beside the list, and the list
     external fun places(): IntArray
@@ -56,6 +60,7 @@ object Core {
     // Playing
     external fun play(row: Int, begin: Boolean): String
     external fun ready(): String
+    external fun firstChannel(): String
     external fun playChannel(key: String): String
     external fun replayAt(key: String, at: Long, to: Long): String
     external fun number(n: Int): String
@@ -93,6 +98,7 @@ object Core {
     external fun star(row: Int, key: String): Int
     external fun tell(note: String)
     external fun image(url: String): ByteArray?
+    external fun find(what: String): ByteArray?
     external fun nameOf(url: String): String
 }
 

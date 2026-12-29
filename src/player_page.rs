@@ -245,7 +245,12 @@ impl App {
             // The list on screen changes its order.
             self.keep_selection(|app| app.lib.record(entry));
         } else {
+            let waiting = self.lib.waiting.len();
             self.lib.record(entry);
+            if self.view == View::Next && self.lib.waiting.len() != waiting {
+                self.keep_selection(|_| ());
+                self.selected = self.selected.filter(|r| *r < self.rows.len());
+            }
         }
     }
 

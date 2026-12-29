@@ -2,6 +2,7 @@
 use crate::look::{self, ACCENTS, Rgb, THEMES, bold, plain};
 use crate::playlists::Window;
 use crate::{App, store, update};
+use ipanatv_core::ratings;
 use eframe::egui::{self, Align, Color32, Label, Layout, RichText, Sense, Stroke, StrokeKind, TextEdit, Ui, pos2, vec2};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -148,6 +149,18 @@ impl App {
                 }
             });
         }
+        title(ui, &look, "Size of texts and everything else");
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            // Also what Ctrl and + have set in between.
+            let now = (self.ctx.zoom_factor() * 100.0).round() as u32;
+            for z in store::ZOOMS {
+                if look::chip(ui, &look, &format!("{z} %"), now == z).clicked() {
+                    self.ctx.set_zoom_factor(z as f32 / 100.0);
+                }
+            }
+        });
+        note(ui, "On top of the size that is set in Windows. Ctrl and + or − change it too, and Ctrl and 0 go back to 100 %.");
         title(ui, &look, "Accent");
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
@@ -214,6 +227,9 @@ impl App {
             });
         }
         note(ui, "Less starts sooner and changes channels faster: 1 s suits a fast and steady connection, and 0.5 s may stop now and then. More rides out short slow moments, but not a provider that is always too slow. It applies from the next title you play.");
+        title(ui, &look, "When the app opens");
+        ui.checkbox(&mut self.settings.start_last, "Begin with the channel that was watched last");
+        note(ui, "It plays as soon as the playlist is there, after the PIN if the app asks for one.");
         title(ui, &look, "Series");
         ui.checkbox(&mut self.settings.next_episode, "Play the next episode by itself");
         title(ui, &look, "Intros, recaps and credits");
@@ -232,6 +248,7 @@ impl App {
         if look::small_button(ui, &look, "Forget saved descriptions").clicked() {
             crate::info::forget();
             self.infos.clear();
+            self.ratings.clear();
             self.status = "The saved descriptions of films and series are gone.".into();
         }
         title(ui, &look, "When your provider has none");
@@ -243,6 +260,40 @@ impl App {
                 ui.add(TextEdit::singleline(&mut self.settings.tmdb_key).password(true).hint_text("only series are found without it").desired_width(240.0));
             });
             note(ui, "Series come from TVmaze (tvmaze.com) without a key. Films need a free key of your own from themoviedb.org, which is then used for series too. This product uses the TMDB API but is not endorsed or certified by TMDB.");
+        }
+        title(ui, &look, "Age ratings");
+        ui.checkbox(&mut self.settings.ages, "Show from what age films and series are suitable");
+        note(ui, "Off unless you turn it on. When you stay on a title, its name is sent to TMDB, and nothing else about you or your playlist. Episodes have the rating of their series.");
+        if self.settings.ages {
+            ui.horizontal(|ui| {
+                look::label(ui, "Your TMDB API key", Some(150.0), 30.0);
+                ui.add(TextEdit::singleline(&mut self.settings.tmdb_key).password(true).hint_text("free, from themoviedb.org").desired_width(240.0));
+            });
+            ui.horizontal(|ui| {
+                look::label(ui, "Country", Some(150.0), 30.0);
+                let own = if self.lib.country.is_empty() { "As in Windows".to_string() } else { format!("As in Windows: {}", ratings::country(&self.lib.country)) };
+                let region = &mut self.lib.settings.region;
+                egui::ComboBox::from_id_salt("region").width(240.0).selected_text(if region.is_empty() { own.clone() } else { ratings::country(region).to_string() }).show_ui(ui, |ui| {
+                    ui.selectable_value(region, String::new(), own);
+                    for (code, name) in ratings::COUNTRIES {
+                        ui.selectable_value(region, code.into(), name);
+                    }
+                });
+            });
+            note(ui, "Windows' own setting for the country is enough, and the app never asks where the computer is. A title without a rating there shows that of another country, by name. This product uses the TMDB API but is not endorsed or certified by TMDB.");
+        }
+        title(ui, &look, "Scores");
+        ui.checkbox(&mut self.settings.scores, "Show the scores at IMDb and Rotten Tomatoes");
+        note(ui, "Off unless you turn it on. They come from OMDb, which is sent the names of titles that you stay on. Rotten Tomatoes has a score for most films there, but for few series, and for no single episodes.");
+        if self.settings.scores {
+            ui.horizontal(|ui| {
+                look::label(ui, "Your OMDb API key", Some(150.0), 30.0);
+                ui.add(TextEdit::singleline(&mut self.settings.omdb_key).password(true).hint_text("free, from omdbapi.com").desired_width(240.0));
+            });
+            note(ui, "The free key comes by e-mail and is enough for 1,000 questions a day. Each title is asked about once in two weeks at most. The app has nothing to do with OMDb, IMDb or Rotten Tomatoes.");
+        }
+        if let Some(problem) = self.ratings.problem.filter(|_| self.settings.ages || self.settings.scores) {
+            ui.label(RichText::new(problem).color(look.accent_line));
         }
     }
 
@@ -303,7 +354,7 @@ impl App {
         }
         title(ui, &look, "Keys");
         for (key, what) in [
-            ("Enter", "Plays the chosen title, or opens a series"), ("Arrows", "Move in the lists"), ("Ctrl+K", "Search"), ("S", "Favourite"),
+            ("Enter", "Plays the chosen title, or opens a series"), ("Arrows", "Move in the lists"), ("Ctrl+K", "Search"), ("S", "Favourite"), ("W", "Watch next"),
             ("Backspace", "Back from a series"), ("F", "Full screen"), ("Space", "Pause"), ("← →", "10 seconds back, 30 forward"),
             ("Page Up, Page Down", "Previous and next channel"), ("L", "The last channel"), ("1 2 3 …", "The channel with that number in the list"), ("I", "Skips the intro, recap or credits"), ("Esc", "Leaves full screen, or stops"),
             ("In full screen: Enter", "The list over the picture"), ("In full screen: ↑ ↓", "Volume"),

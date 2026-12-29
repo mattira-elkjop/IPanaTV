@@ -5,22 +5,14 @@ Everything must keep to the rules in `CLAUDE.md`: private, light, and with nothi
 
 ## Everyday use
 - **Reminders while the app is closed**: now they come only while it is open
-- **Import the watch history from another app's backup file**: resume points, watched titles and favourites, matched to the playlist by the provider's number in the address, then by title. First find out from a real backup what it holds. It contains the login, so never commit one. An import only adds: what this app knows already stays
 - **More for the events that are followed** (following itself is built): a notice when a new one appears, which can only come when the playlist is refreshed, and sorting them by the time in their names, if providers write it in a way that can be read
-- **"Watch next" on an episode**: a mark for single episodes and films, apart from the favourites, which are for whole series. The mark goes away by itself when the title has been watched to its end, and stays when it was stopped before that
 - **Mini player**: a small video window that stays on top
 - **Recording**, at once or on a schedule: planned for a coming version, see [the plan](#plan-for-recording)
-- **Start with the last channel**, as a choice
 - **Pause and rewind live TV** from a buffer on disk, as a choice. Normally a channel goes on at the live moment after a pause
 - **Several channels at once**: needs as many connections as channels, which many providers do not allow
 
-## Channels and playlists
-- **More from the provider's own series lists** (Xtream). The list of all series has only their names. The episodes are asked for one series at a time, so sorting everything by it would take thousands of requests. It is used for series without a name now. It could also put a series right when it is opened, give an Xtream login its series when the provider has no playlist file (there are none then), and tell real dates of adding
-- **The size of the text on Windows**: the TV app has a setting for the size of everything
-
 ## Only if asked for
 These would send something to an outside service, or fit a TV better than a computer:
-- Subtitles from OpenSubtitles (sends the title, and needs an account)
 - Watch history in Trakt (sends everything that is watched)
 - Matching the screen's refresh rate to the video
 - Stalker portals, an external player, and changing the User-Agent
@@ -76,7 +68,6 @@ In this order:
 3. **TV screens** for a remote control, then the phone layout. In steps, with a version to try after each:
    - Built: lists and covers, series with all seasons, the menu when OK is held, favourites, watch history, resuming, search, TV guide, descriptions, sorting and filters, names for series without one, settings with the size of everything, categories sorted by the app or by hand, and updates inside the app. The player has the choice of sound and subtitles, skip intro, next episode, sleep timer and the list of channels over the picture
    - Next: decide after longer use whether VLC is worth its size, name and join series by hand, and the phone layout
-   - The key as a secret in GitHub Actions, so that releases hold the APK: needs the owner, who alone can add secrets
 4. **Moving history and favourites** between devices with the backup file (built)
 
 Keeping the two apps in step:

@@ -49,6 +49,33 @@ impl App {
         }
     }
 
+    /// Age ratings and scores, for the line below the title. They are asked for once the user has stayed
+    /// on it for a moment, and once the provider has told which title it is.
+    fn rated(&mut self, row: Row, info: Option<&Info>) -> String {
+        let look = self.lib.look();
+        if !look.ages && !look.scores {
+            return String::new();
+        }
+        let empty = Info::default();
+        let Some((ask, place)) = self.lib.rating_of(row, info.unwrap_or(&empty)) else { return String::new() };
+        let asks = self.settings.descriptions && self.account.status_link().is_some();
+        let told = info.is_some() || !asks || self.rested.1.elapsed() > Duration::from_secs(4);
+        // A series that was just chosen counts from when it was. Without descriptions nothing notes that.
+        let key = self.info_key(match row {
+            Row::Item(n) => self.playlist.show_of(n).map_or(row, Row::Show),
+            row => row,
+        });
+        if self.rested.0 != key {
+            self.rested = (key, Instant::now());
+        }
+        let rested = self.rested.1.elapsed() >= REST;
+        let (found, waits) = self.ratings.get(&ask, &look, rested && told);
+        if !waits && !(rested && told) {
+            self.ctx.request_repaint_after(REST);
+        }
+        found.unwrap_or_default().facts(&look, self.lib.region(), place, info.map_or("", |i| &i.age)).join("  ·  ")
+    }
+
     pub(crate) fn about(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
         let look = self.look;
         let row = self.selected.and_then(|r| Some(self.item_at(r).map_or(*self.rows.get(r)?, Row::Item))).filter(|r| !r.is_heading());
@@ -202,6 +229,7 @@ impl App {
         self.rest_on(Row::Item(n));
         let look = self.look;
         let known = self.info_of(Row::Item(n));
+        let rated = self.rated(Row::Item(n), known.as_deref());
         let asked = known.is_some();
         let info = known.unwrap_or_default();
         let i = self.playlist.item(n);
@@ -211,7 +239,7 @@ impl App {
         let show = self.playlist.show_of(n);
         let episode = number(&key).and_then(|id| info.episodes.get(&id)).cloned().unwrap_or_default();
         // An episode is named after itself, below the name of its series.
-        let place = shows::place(&title).filter(|_| show.is_some());
+        let place = show.and_then(|_| self.playlist.place(n)).filter(|p| p.number != shows::WHOLE);
         let (name, above) = match (show, &place) {
             (Some(s), Some(p)) => {
                 let own = if episode.name.is_empty() { shows::episode_name(&title) } else { &episode.name };
@@ -223,7 +251,7 @@ impl App {
         };
         let long = past.as_ref().map(|e| (e.length / 1000) as u32).filter(|s| *s > 0).unwrap_or(if show.is_some() { episode.length } else { info.length });
         let year = crate::order::year(&title).map(|y| y.to_string()).unwrap_or(info.year.clone());
-        let mut facts = vec![year, info.genre.clone(), if long > 0 { browse::length(long) } else { String::new() }, data::quality(&title)];
+        let mut facts = vec![year, rated, info.genre.clone(), if long > 0 { browse::length(long) } else { String::new() }, data::quality(&title)];
         facts.retain(|f| !f.is_empty());
         self.cover_and(ui, Row::Item(n), &logo, &title, |app, ui| {
             if let Some(above) = above {
@@ -248,6 +276,7 @@ impl App {
         self.choices(ui, n, acts);
         ui.add_space(4.0);
         ui.weak(format!("Category: {group}"));
+        added(ui, if show.is_some() { episode.added } else { info.added });
     }
 
     fn plot(&self, ui: &mut Ui, plot: &str, info: &Info, asked: bool, series: bool) {
@@ -271,6 +300,7 @@ impl App {
         self.rest_on(Row::Show(n));
         let look = self.look;
         let known = self.info_of(Row::Show(n));
+        let rated = self.rated(Row::Show(n), known.as_deref());
         let asked = known.is_some();
         let info = known.unwrap_or_default();
         let (next, started) = self.next_up(n);
@@ -278,7 +308,7 @@ impl App {
         let show = &self.playlist.shows[n];
         let (name, size, group) = (show.name.clone(), show.size(), self.playlist.groups[show.group].name.clone());
         let logo = self.playlist.show_logo(n).to_string();
-        let mut facts = vec![info.year.clone(), info.genre.clone(), size];
+        let mut facts = vec![info.year.clone(), rated, info.genre.clone(), size];
         facts.retain(|f| !f.is_empty());
         self.cover_and(ui, Row::Show(n), &logo, &name, |app, ui| {
             ui.add(Label::new(RichText::new(&name).font(bold(18.0)).color(look.text)).wrap());
@@ -301,7 +331,7 @@ impl App {
                 let mut play = false;
                 if let Some(next) = next {
                     let title = app.playlist.item(next).title;
-                    let text = shows::place(title).map_or("Play".to_string(), |p| shows::place_text(p.season, p.number));
+                    let text = app.playlist.place(next).map_or("Play".to_string(), |p| shows::place_text(p.season, p.number));
                     if look::button(ui, &look, Some(Icon::Play), &text, on).on_hover_text(title).clicked() {
                         play = true;
                     }
@@ -318,6 +348,7 @@ impl App {
         self.plot(ui, &info.plot, &info, asked, true);
         ui.add_space(4.0);
         ui.weak(format!("Category: {group}"));
+        added(ui, info.added);
     }
 
     fn star(&self, ui: &mut Ui, pick: Row, acts: &mut Vec<Act>) {
@@ -398,10 +429,14 @@ impl App {
         if item.is_live() {
             return;
         }
+        ui.add_space(4.0);
         let check = self.speed.as_ref().filter(|c| c.key == key);
         let running = self.speed.as_ref().is_some_and(|c| c.result.lock().unwrap().is_none());
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
+            if look::chip(ui, &look, "Watch next", self.is_next(n)).on_hover_text("Puts it under Watch next, until it has been watched to its end (W)").clicked() {
+                acts.push(Act::Next(n));
+            }
             let free = !running && self.playing.is_none() && self.download.is_none();
             let button = ui.add_enabled_ui(free, |ui| look::small_button(ui, &look, "Check speed")).inner;
             let button = button.on_hover_text("Whether your connection is fast enough for this title. Takes 8 seconds");
@@ -425,6 +460,14 @@ impl App {
                 }
             }
         });
+    }
+}
+
+/// When the provider added a title, if it tells that.
+fn added(ui: &mut Ui, time: i64) {
+    let day = crate::library::added(time);
+    if !day.is_empty() {
+        ui.weak(format!("Added: {day}"));
     }
 }
 

@@ -42,6 +42,17 @@ impl About {
         let from = if key.is_empty() { "tvmaze" } else { "tmdb" };
         format!("find:{from}:{}:{}:{}", if self.series { "tv" } else { "film" }, shows::plain(&self.name), self.year.unwrap_or(0))
     }
+    /// As text for an app that isn't written in Rust, and back. The answer depends on which service is
+    /// asked, so that is in it too. The key is not.
+    pub fn text(&self, key: &str) -> String {
+        let from = if key.is_empty() { "tvmaze" } else { "tmdb" };
+        format!("{from}\t{}\t{}\t{}", if self.series { "tv" } else { "film" }, self.year.unwrap_or(0), self.name)
+    }
+    pub fn from_text(text: &str) -> Option<About> {
+        let mut f = text.splitn(4, '\t').skip(1);
+        let (kind, year, name) = (f.next()?, f.next()?.parse().ok()?, f.next()?);
+        (!name.is_empty()).then(|| About { series: kind == "tv", name: name.into(), year: Some(year).filter(|y| *y > 0) })
+    }
     /// Without a key only series can be found.
     pub fn possible(&self, key: &str) -> bool {
         self.series || !key.is_empty()
@@ -49,7 +60,7 @@ impl About {
 }
 
 /// Whether what was found is what was meant. A wrong cover is worse than none.
-fn same(about: &About, names: [&Value; 2], date: &Value) -> bool {
+pub fn same(about: &About, names: [&Value; 2], date: &Value) -> bool {
     let year: Option<u16> = date.as_str().and_then(|d| d.get(..4)?.parse().ok());
     let near = match (about.year, year) {
         (Some(a), Some(b)) => a.abs_diff(b) <= 1,
@@ -65,11 +76,17 @@ pub enum Want {
     Cover,
     /// What it is about.
     Plot,
+    /// What TMDB calls it.
+    Number,
 }
 
 pub fn read_tvmaze(json: &[u8], about: &About, want: Want) -> Option<String> {
     let v: Value = serde_json::from_slice(json).ok()?;
-    let of = |s: &Value| if want == Want::Cover { s["image"]["medium"].as_str().map(str::to_string) } else { s["summary"].as_str().map(without_tags) };
+    let of = |s: &Value| match want {
+        Want::Cover => s["image"]["medium"].as_str().map(str::to_string),
+        Want::Plot => s["summary"].as_str().map(without_tags),
+        Want::Number => None,
+    };
     v.as_array()?.iter().map(|r| &r["show"]).filter(|s| same(about, [&s["name"], &Value::Null], &s["premiered"])).find_map(of)
 }
 
@@ -85,6 +102,7 @@ pub fn read_tmdb(json: &[u8], about: &About, want: Want) -> Option<String> {
     let of = |r: &Value| match want {
         Want::Cover => r["poster_path"].as_str().map(|p| format!("https://image.tmdb.org/t/p/w342{p}")),
         Want::Plot => r["overview"].as_str().filter(|t| !t.is_empty()).map(str::to_string),
+        Want::Number => r["id"].as_u64().map(|n| n.to_string()),
     };
     v["results"].as_array()?.iter().filter(|r| same(about, names.map(|n| &r[n]), &r[date])).find_map(of)
 }
@@ -92,6 +110,11 @@ pub fn read_tmdb(json: &[u8], about: &About, want: Want) -> Option<String> {
 /// The address of a cover, or `None` if there is none. An error says nothing about that.
 pub fn find(about: &About, key: &str) -> Result<Option<String>, String> {
     ask(about, key, Want::Cover)
+}
+
+/// The number at TMDB, for which there has to be a key.
+pub fn find_number(about: &About, key: &str) -> Result<Option<u64>, String> {
+    Ok(ask(about, key, Want::Number)?.and_then(|n| n.parse().ok()))
 }
 
 pub fn find_plot(about: &About, key: &str) -> Result<Option<String>, String> {
