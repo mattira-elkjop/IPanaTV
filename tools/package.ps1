@@ -17,6 +17,10 @@ try {
     New-Item -ItemType Directory $folder | Out-Null
     Copy-Item (Join-Path $out 'release\ipanatv.exe') (Join-Path $folder 'IPanaTV.exe')
     Copy-Item LICENSE (Join-Path $folder 'LICENSE.txt')
+    # The licences of all the libraries inside.
+    $for = if ($Target) { $Target } else { [regex]::Match((& rustc -vV | Out-String), 'host: (\S+)').Groups[1].Value }
+    & cargo run -q --locked --target $for -p ipanatv-core --example licences -- $for ipanatv (Join-Path $folder 'LICENCES.txt')
+    if ($LASTEXITCODE) { throw 'The licences could not be collected.' }
     & (Join-Path $PSScriptRoot 'get-vlc.ps1') -To $folder -From $Vlc
     $zip = Join-Path $root "dist\IPanaTV-$version.zip"
     Compress-Archive $folder $zip -Force

@@ -3,6 +3,9 @@
 # the Rust targets. Usage: native.sh [armeabi-v7a arm64-v8a x86 x86_64]
 set -e
 cd "$(dirname "$0")"
+mkdir -p app/src/main/assets
+cargo run -q --locked -p ipanatv-core --example licences -- aarch64-linux-android ipanatv-android app/src/main/assets/licences.txt \
+  "libVLC 3.7.8 of the VLC media player, https://code.videolan.org/videolan/libvlc-android" ../tools/LGPL-2.1.txt "Media3, AndroidX, Kotlin and Guava" Apache-2.0
 bin="$(ls -d "$ANDROID_HOME"/ndk/29.*/toolchains/llvm/prebuilt/*/bin | tail -1)"
 for abi in ${@:-armeabi-v7a arm64-v8a}; do
   case $abi in

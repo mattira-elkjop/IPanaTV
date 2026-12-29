@@ -18,3 +18,4 @@
 *.jks
 *.p12
 *.keystore
+/android/app/src/main/assets/licences.txt
