@@ -2236,6 +2236,18 @@ fn a_drive_between_devices() {
     synced(&mut b, &mut pc);
     synced(&mut a, &mut tv);
     assert_eq!((position(&tv, "series/1"), position(&pc, "movie/7"), files.lock().unwrap().len()), (Some(200_000), Some(100_000), 1));
+    // On a TV the whole way, by its questions. No playlist goes along unless the user turns that on.
+    let mut third = crate::tv::Tv::default();
+    third.lib = device("third");
+    third.ask_sync();
+    assert!(third.answer("short", 0).is_err());
+    assert_eq!(third.answer("a good password", 0), Ok(crate::tv::Then::SignIn));
+    while !matches!(third.signing(), Some(Step::Done(_))) {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(third.sync.on() && !third.sync.logins());
+    synced(&mut third.sync, &mut third.lib);
+    assert_eq!((third.sync.problem(), position(&third.lib, "series/1")), ("", Some(200_000)));
     // Two devices that began at the same moment have made two files: one is left, with all of it.
     let copy = files.lock().unwrap()[0].1.clone();
     files.lock().unwrap().insert(0, ("early".into(), copy));

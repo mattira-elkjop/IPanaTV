@@ -307,7 +307,7 @@ fn question(asked: &Asked) -> Question {
         Asked::Rename(_) => ("New name of the category", "", false, false),
         Asked::Channel(_) => ("Find the channel in the TV guide", "", false, false),
         Asked::Programme => ("Search the TV guide", "Looks in all channels that you can see.", false, false),
-        Asked::Sync => ("A password for syncing", "At least 8 characters, and the same on all your devices. Everything is encrypted with it before it leaves this device, so Google can't read it. Nobody can bring it back if you forget it. The playlists' logins go along, encrypted too. You can turn that off afterwards.", false, false),
+        Asked::Sync => ("A password for syncing", "At least 8 characters, and the same on all your devices. Everything is encrypted with it before it leaves this device, so Google can't read it. Nobody can bring it back if you forget it. Your playlists' links and logins stay on this device, unless you turn that on afterwards.", false, false),
         Asked::Anew => ("A new password for syncing", "What is in the Drive is replaced with what this device knows. Enter the new password on your other devices too: they then add what only they know.", false, false),
         Asked::Backup => ("A password for the backup", "At least 8 characters. The file has your playlists with their logins, favourites, categories and watch history, encrypted with this password. Nobody can bring it back if you forget it.", false, false),
         Asked::Restore => ("The password of the backup", "", false, true),
@@ -1052,7 +1052,7 @@ impl Tv {
         if let Step::Done(_) = step {
             let password = if self.password.is_empty() { None } else { Some(std::mem::take(&mut self.password)) };
             if let Some(password) = password
-                && let Err(e) = self.sync.turn_on(&mut self.lib, sync::Place::Drive, &password, true)
+                && let Err(e) = self.sync.turn_on(&mut self.lib, sync::Place::Drive, &password, false)
             {
                 return Some(Step::Failed(e));
             }
@@ -1162,7 +1162,7 @@ impl Tv {
                 Then::Settings
             }
             Asked::Sync if self.sync.signed_in() => {
-                let logins = self.sync.logins() || !self.sync.on();
+                let logins = self.sync.on() && self.sync.logins();
                 self.sync.turn_on(&mut self.lib, sync::Place::Drive, text, logins)?;
                 Then::Settings
             }

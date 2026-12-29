@@ -49,7 +49,9 @@ impl Dialog {
             Ask::Programme(words) => std::mem::take(words),
             _ => String::new(),
         };
-        Self { ask, text, problem: String::new(), logins: true, ready: false, found: Default::default() }
+        // A backup stays with the user. Where devices share, no playlist goes along unasked.
+        let logins = !matches!(ask, Ask::Sync(_));
+        Self { ask, text, problem: String::new(), logins, ready: false, found: Default::default() }
     }
 }
 
@@ -122,7 +124,10 @@ fn day(at: i64, time: i64) -> String {
 
 impl App {
     pub(crate) fn ask(&mut self, ask: Ask) {
-        self.asking = Some(Dialog::new(ask));
+        let known = matches!(ask, Ask::Sync(_)) && self.sync.on() && self.sync.logins();
+        let mut dialog = Dialog::new(ask);
+        dialog.logins |= known;
+        self.asking = Some(dialog);
     }
 
     /// The part of the right-click menu about a channel, and about the user's own categories.
@@ -272,7 +277,7 @@ impl App {
             }
         }
         if matches!(d.ask, Ask::Backup | Ask::Sync(_)) {
-            ui.checkbox(&mut d.logins, "Include the playlists with their links and logins").on_hover_text("Then another device needs nothing else. They are encrypted like the rest");
+            ui.checkbox(&mut d.logins, "Include the playlists with their links and logins").on_hover_text("Then another device needs nothing else. They are encrypted like the rest. Without them, add the playlist on each device yourself: what you watched finds it by itself");
         }
         match &d.ask {
             Ask::Programme(_) => return self.found_programmes(ui, look, d, acts),
