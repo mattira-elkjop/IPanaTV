@@ -1,4 +1,4 @@
-//! The app's own hidden folder in the user's Google Drive, reached with a sign-in by code: the code is
+//! The app's own file in the user's Google Drive, reached with a sign-in by code: the code is
 //! entered on any phone or computer. Google allows this way only for the app's own files, so nothing
 //! else in the Drive can be seen. The access is kept encrypted on the device and nowhere else.
 use crate::accounts::escape;
@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 /// Without one there is no sign-in. Google calls the other one a secret too, but it is in every app.
 const ID: Option<&str> = option_env!("IPANATV_GOOGLE_ID");
 const SECRET: Option<&str> = option_env!("IPANATV_GOOGLE_SECRET");
-const SCOPE: &str = "https://www.googleapis.com/auth/drive.appdata";
+/// Only files that the app has made itself. Google refuses its hidden folder (`drive.appdata`) for this
+/// way of signing in, although it lists it as allowed.
+const SCOPE: &str = "https://www.googleapis.com/auth/drive.file";
 const NAME: &str = crate::sync::FILE;
 
 /// The servers for signing in and for the files. A build for trying it can name another one.
@@ -152,9 +154,10 @@ impl Drive {
         }
     }
 
-    /// The app's files there, the oldest first. Two devices may have begun at the same moment.
+    /// The app's files there, the oldest first. A mark that only the app sees tells them, so they can be
+    /// renamed and moved. Two devices may have begun at the same moment.
     pub fn files(&self) -> Result<Vec<String>, String> {
-        let query = format!("spaces=appDataFolder&orderBy=createdTime&pageSize=20&fields=files(id)&q={}", escape(&format!("name='{NAME}' and trashed=false")));
+        let query = format!("spaces=drive&orderBy=createdTime&pageSize=20&fields=files(id)&q={}", escape("appProperties has { key='kind' and value='sync' } and trashed=false"));
         let v: Value = serde_json::from_slice(&self.ask("GET", &format!("/drive/v3/files?{query}"), "", &[])?).map_err(|_| "Google Drive gave an unexpected answer")?;
         let list = v["files"].as_array().ok_or("Google Drive gave an unexpected answer")?;
         Ok(list.iter().map(|f| text(f, "id")).filter(|id| !id.is_empty()).collect())
@@ -170,7 +173,7 @@ impl Drive {
         if let Some(id) = id {
             return self.ask("PATCH", &format!("/upload/drive/v3/files/{}?uploadType=media", escape(id)), "application/octet-stream", bytes).map(drop);
         }
-        let about = format!("{{\"name\":\"{NAME}\",\"parents\":[\"appDataFolder\"]}}");
+        let about = format!("{{\"name\":\"{NAME}\",\"description\":\"Keeps IPanaTV the same on your devices. It is encrypted with your sync password.\",\"appProperties\":{{\"kind\":\"sync\"}}}}");
         let head = format!("--{EDGE}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{about}\r\n--{EDGE}\r\nContent-Type: application/octet-stream\r\n\r\n");
         let body = [head.as_bytes(), bytes, format!("\r\n--{EDGE}--\r\n").as_bytes()].concat();
         self.ask("POST", "/upload/drive/v3/files?uploadType=multipart", &format!("multipart/related; boundary={EDGE}"), &body).map(drop)

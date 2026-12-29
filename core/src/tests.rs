@@ -2150,7 +2150,7 @@ fn devices_share_what_was_done(dir: &std::path::Path) {
     assert!(!a.on() && !tv.sharing && folder.join(FILE).exists() && !tv.history.entries.is_empty());
 }
 
-/// A made-up Google with one user's hidden folder: signing in, and files by their id.
+/// A made-up Google with one user's files of the app: signing in, and files by their id.
 fn google() -> (String, Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", l.local_addr().unwrap());
@@ -2175,7 +2175,7 @@ fn google() -> (String, Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>) {
             let id = path.split('?').next().unwrap().rsplit('/').next().unwrap().to_string();
             let mut files = kept.lock().unwrap();
             let (code, answer): (u16, Vec<u8>) = match (method, path) {
-                (_, "/device/code") if text.contains("client_id=test-id") && text.contains("drive.appdata") => (200, br#"{"device_code":"d","user_code":"ABCD-EFGH","verification_url":"https://www.google.com/device","expires_in":60,"interval":1}"#.to_vec()),
+                (_, "/device/code") if text.contains("client_id=test-id") && text.contains("drive.file") => (200, br#"{"device_code":"d","user_code":"ABCD-EFGH","verification_url":"https://www.google.com/device","expires_in":60,"interval":1}"#.to_vec()),
                 (_, "/token") if text.contains("device_code=d") => {
                     asked += 1;
                     if asked < 2 { (428, br#"{"error":"authorization_pending"}"#.to_vec()) } else { (200, br#"{"access_token":"for-now","refresh_token":"lasting"}"#.to_vec()) }
@@ -2183,9 +2183,9 @@ fn google() -> (String, Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>) {
                 (_, "/token") if text.contains("refresh_token=lasting") => (200, br#"{"access_token":"for-now"}"#.to_vec()),
                 (_, "/token") => (400, br#"{"error":"invalid_grant"}"#.to_vec()),
                 _ if !signed => (401, vec![]),
-                ("GET", p) if p.contains("spaces=appDataFolder") => (200, format!("{{\"files\":[{}]}}", files.iter().map(|f| format!("{{\"id\":\"{}\"}}", f.0)).collect::<Vec<_>>().join(",")).into_bytes()),
+                ("GET", p) if p.contains("spaces=drive") && p.contains("appProperties") => (200, format!("{{\"files\":[{}]}}", files.iter().map(|f| format!("{{\"id\":\"{}\"}}", f.0)).collect::<Vec<_>>().join(",")).into_bytes()),
                 ("GET", _) => files.iter().find(|f| f.0 == id).map_or((404, vec![]), |f| (200, f.1.clone())),
-                ("POST", _) if text.contains("\"parents\":[\"appDataFolder\"]") => {
+                ("POST", _) if text.contains("\"appProperties\":{\"kind\":\"sync\"}") => {
                     made += 1;
                     let mark = b"application/octet-stream\r\n\r\n";
                     let from = body.windows(mark.len()).position(|w| w == mark).unwrap() + mark.len();

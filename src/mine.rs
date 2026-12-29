@@ -450,7 +450,7 @@ impl App {
                     if look::small_button(ui, &look, "Copy the code").clicked() {
                         ui.ctx().copy_text(code.clone());
                     }
-                    ui.add(Label::new(RichText::new("IPanaTV can then only use a hidden folder of its own in your Drive. It sees none of your files, and your account stays on this computer.").weak()).wrap());
+                    ui.add(Label::new(RichText::new("IPanaTV then keeps one encrypted file in your Drive, IPanaTV.sync. It sees none of your other files, and your account stays on this computer.").weak()).wrap());
                 }
                 Step::Done(_) => {}
             }

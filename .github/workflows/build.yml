@@ -58,7 +58,7 @@ jobs:
         run: |
           if [ -z "$ID" ]; then echo "Without Google Drive"; exit 0; fi
           ask() { curl -sS --retry 3 --max-time 30 "https://oauth2.googleapis.com/$1" "${@:2}"; }
-          begun=$(ask device/code --data-urlencode "client_id=$ID" -d scope=https://www.googleapis.com/auth/drive.appdata)
+          begun=$(ask device/code --data-urlencode "client_id=$ID" -d scope=https://www.googleapis.com/auth/drive.file)
           device=$(jq -r '.device_code // empty' <<< "$begun")
           if [ -z "$device" ]; then echo "Google refuses the ID: $(jq -r '.error, .error_description' <<< "$begun")"; exit 1; fi
           echo "::add-mask::$device"

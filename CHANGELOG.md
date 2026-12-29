@@ -2,7 +2,7 @@
 
 ## 1.9.1
 
-- **Sync through Google Drive**: your watch history, favourites, categories and most settings are the same on your computers and your TV. Turn it on in Settings, **Backup and sync**, enter the code that it shows on any phone or computer, and use the same password on every device. The app can reach only a hidden folder of its own in your Drive, and everything is encrypted with your password before it goes there. Your playlists' links and logins stay out of it unless you tick that
+- **Sync through Google Drive**: your watch history, favourites, categories and most settings are the same on your computers and your TV. Turn it on in Settings, **Backup and sync**, enter the code that it shows on any phone or computer, and use the same password on every device. The app keeps one file in your Drive, `IPanaTV.sync`, and can reach nothing else there. It is encrypted with your password before it leaves the device. Your playlists' links and logins stay out of it unless you tick that
 - Turning the sync off on one device leaves your other devices signed in
 - A [privacy policy](https://github.com/mattira-elkjop/IPanaTV/blob/main/PRIVACY.md) that tells what goes where
 - The app for Android TV is on this page too, as `IPanaTV-TV-1.9.1.apk`. It is still a trial

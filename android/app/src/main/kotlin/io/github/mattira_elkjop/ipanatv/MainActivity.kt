@@ -641,7 +641,7 @@ class MainActivity : Activity(), Around {
         fun look(): Unit = later({ if (text.isAttachedToWindow) fields(Core.signing()) else { Core.stopSigning(); listOf("") } }) { f ->
             if (!text.isAttachedToWindow) return@later
             when (f[0]) {
-                "code" -> text.text = "On your phone or PC, open\n\n${f[2]}\n\nand enter\n\n${f[1]}\n\nIPanaTV can only see its own hidden folder in your Google Drive, nothing else there. This page closes by itself when it is done."
+                "code" -> text.text = "On your phone or PC, open\n\n${f[2]}\n\nand enter\n\n${f[1]}\n\nIPanaTV then keeps one encrypted file in your Google Drive, and sees nothing else there. This page closes by itself when it is done."
                 "failed" -> { text.text = "Google did not let IPanaTV in: ${f[1]}\n\nPress Back, and try again."; return@later }
                 "done" -> { closeMenu(); openSettings(list.at); share(0); return@later }
             }
