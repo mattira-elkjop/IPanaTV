@@ -4,16 +4,9 @@ Ideas for IPanaTV that are not built yet. Roughly in the suggested order within 
 Everything must keep to the rules in `CLAUDE.md`: private, light, and with nothing else to install.
 
 ## Everyday use
-- **Playback speed, and picture shape or zoom**
-- **Sound and subtitle delay**, when they are out of step with the picture
-- **Backup in the user's own Google Drive**, to share the watch history, favourites and settings between phone, PC and TV. It uses the encrypted backup file below, and builds on the same merging: entries of all devices are joined, so that none overwrites another's
-  - Off by default. Encrypted with a password of the user's before it leaves the device, and without the playlist login unless the user ticks it
-  - The access to Google is kept only on the device, encrypted like everything else, and never in the repository or in what is released. The app asks for its own hidden folder in the Drive only, not for the user's files. The repository would have no more than the app's public ID at Google, which tells nothing about any user; those who build their own version need their own
-  - Devices without Google services sign in with a code on another device, or use the backup file
+- **Google Drive for real**: the sync through the user's own Drive is built, and tried against a made-up server only. It needs an ID that the owner makes at Google (type "TVs and Limited Input devices", access `drive.appdata` only), given to GitHub Actions as the secrets `GOOGLE_ID` and `GOOGLE_SECRET`. While the project's status at Google is "Testing", a sign-in ends after 7 days
+- **Reminders while the app is closed**: now they come only while it is open
 - **Import the watch history from another app's backup file**: resume points, watched titles and favourites, matched to the playlist by the provider's number in the address, then by title. First find out from a real backup what it holds. It contains the login, so never commit one. An import only adds: what this app knows already stays
-- **Skip intro, further**: recaps ("previously on") and end credits. Those have no sound in common between episodes, so only chapter marks could tell
-- **Search the TV guide** across all channels, with an optional reminder
-- **Catch-up**: play programmes that have already aired. First check that the provider keeps recordings (`tv_archive` / `catchup`)
 - **Mini player**: a small video window that stays on top
 - **Recording**, at once or on a schedule: planned for a coming version, see [the plan](#plan-for-recording)
 - **Start with the last channel**, as a choice
@@ -22,13 +15,6 @@ Everything must keep to the rules in `CLAUDE.md`: private, light, and with nothi
 
 ## Channels and playlists
 - **More from the provider's own series lists** (Xtream). The list of all series has only their names. The episodes are asked for one series at a time, so sorting everything by it would take thousands of requests. It is used for series without a name now. It could also put a series right when it is opened, give an Xtream login its series when the provider has no playlist file (there are none then), and tell real dates of adding
-- **Tidy channel names**: leave out beginnings such as "SE:" and endings such as "| FHD"
-- **Own categories**, and copying channels into them
-- **TV guide per channel**: choose the right one by hand, and shift its times if they are off
-- **Volume per channel**, for those that are louder than others
-- **Numbers for channels**, to type one and go there
-- **Hide new categories** that the provider adds
-- **Stream details**: resolution, frames per second and speed
 - **The size of the text on Windows**: the TV app has a setting for the size of everything
 
 ## Only if asked for
@@ -37,12 +23,6 @@ These would send something to an outside service, or fit a TV better than a comp
 - Watch history in Trakt (sends everything that is watched)
 - Matching the screen's refresh rate to the video
 - Stalker portals, an external player, and changing the User-Agent
-
-## Privacy and moving to another computer
-- **Backup file with a password**: playlists, favourites, categories and watch history
-- **PIN lock** for chosen categories or the whole app
-- **Private mode**: watch without adding to the history
-- **Licences of the Rust libraries** in the package, as one file
 
 ## Plan for recording
 Asked for by the owner: a recording that has been started or scheduled must happen, whatever the device's own settings for sleep, automatic switching off and saving power are.
@@ -96,7 +76,7 @@ In this order:
    - Built: lists and covers, series with all seasons, the menu when OK is held, favourites, watch history, resuming, search, TV guide, descriptions, sorting and filters, names for series without one, settings with the size of everything, categories sorted by the app or by hand, and updates inside the app. The player has the choice of sound and subtitles, skip intro, next episode, sleep timer and the list of channels over the picture
    - Next: decide after longer use whether VLC is worth its size, name and join series by hand, and the phone layout
    - The key as a secret in GitHub Actions, so that releases hold the APK: needs the owner, who alone can add secrets
-4. **Moving history and favourites** between devices with the backup file above
+4. **Moving history and favourites** between devices with the backup file (built)
 
 Keeping the two apps in step:
 - Decisions belong in the core: what plays next, where to resume, sorting, filters, history. The front ends only draw and pass on what was pressed
@@ -161,4 +141,4 @@ Getting it to people, which is the hardest part:
 - On a TV and a phone, films and series are browsed without a small video beside them, and play in full screen. Memory is the tight part there, and many providers allow only one connection
 - The app draws its own icons (`icons.rs`) and works out its colours from two (`look.rs`), so both can be taken along. The text font is still the one of Windows
 - It has to be quick on a slow TV: only the rows on screen are drawn, nothing moves by itself, covers are kept small, and descriptions stay on the disk
-- Moving history and favourites between devices without a server of our own: see the backup file above
+- Moving history and favourites between devices without a server of our own: see the backup file

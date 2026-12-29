@@ -1,7 +1,23 @@
 # Changes
 
-## Next version
+## 1.9.0
 
+- **Backup file with a password** (Settings, **Backup and sync**): playlists, favourites, categories, watch history and settings in one encrypted file. Restoring only adds: what this computer knows already is never lost
+- **The same on all devices**: share the watch history, favourites, categories and most settings through a folder that a program of yours keeps the same on several computers, such as OneDrive or Syncthing. Everything is encrypted with your password before it leaves the app. It is off until you turn it on, and your playlists' links and logins stay out of it unless you tick that. Google Drive is prepared too, but needs an ID from Google that this version does not have yet
+- **Move the times of the TV guide** when programmes come too early or too late: for all channels in Settings, **Channels and guide**, or for one category or channel with a right click. The rule that is closest to the channel counts
+- **Choose a channel's TV guide by hand**, when the playlist names the wrong one or none: right-click the channel
+- **Search the TV guide** across all channels, with **Remind me** for what is to come. A reminder comes a minute before, while the app is open
+- **Watch what has been on already**, if your provider keeps it: right-click a channel or a programme in the TV guide. It resumes like a film
+- **Playback speed, picture shape and sound delay**, in the player's menu for sound and subtitles
+- **What the stream is**: resolution, frames per second, sound and speed, in the same menu
+- **Channels by their number**: type it. In full screen it changes the channel
+- **Short channel names** without "SE:" and "FHD", as a choice
+- **Categories of your own**: right-click a title and choose **Put into my categories**. It stays in its own category too
+- **Volume per channel**, for those that are louder than others
+- **Hide new categories** that the provider adds, as a choice
+- **PIN lock** for chosen categories or the whole app, and **private mode**, which writes nothing into the watch history
+- **Skip recaps and end credits** too, where the file marks them as chapters. After the credits comes the next episode
+- `LICENCES.txt` has the licences of all the libraries inside
 - **Sort the categories**: A to Z, Z to A, most titles first, as in the playlist, or your own order. Press **Edit** above the categories. When you move a category yourself, the order becomes your own, and it stays when the playlist is refreshed
 - When the category you are in is gone after a refresh, all titles are shown instead of an empty list
 - The rounded length "1 h 0 min" is written "1 h"

@@ -14,10 +14,16 @@ A light IPTV player for Windows 10 and 11 (64-bit). The VLC engine is included, 
 - Mark episodes, seasons or whole series as watched
 - A quiet mark when a series you have watched goes on with new episodes
 - A button that skips the intro of a series, learned from its sound while you watch
+- Skips recaps and end credits too, where the file marks them
+- Search across the whole TV guide, with reminders, and programmes that have been on already if your provider keeps them
+- The times of the TV guide moved for all channels, a category or one channel, and its channel chosen by hand
+- Playback speed, picture shape, and sound and subtitles moved in time
 - Sleep timer
 - Sorting by name, what was added last, year and what you watched last
 - The video plays beside the lists, or in full screen with the list over it
-- Favourites, and categories in your own order or hidden
+- Favourites, categories of your own, and the provider's in your own order or hidden
+- A PIN for chosen categories or the whole app, and a private mode without history
+- An encrypted backup file, and the same history and favourites on several devices through a folder that you share between them
 - Speed check, other versions of a title, and downloads that start playing as soon as they can be watched without stops
 - Continue watching: films and episodes resume where you stopped, live channels are always live
 - Subtitles and audio tracks, also from your own subtitle files
@@ -25,6 +31,8 @@ A light IPTV player for Windows 10 and 11 (64-bit). The VLC engine is included, 
 
 ## Privacy
 Links and logins are encrypted on your computer and are sent only to your own provider. Covers and logos come from the image servers named in your playlist; you can turn them off in Settings, **Covers and texts**. Descriptions of programmes come from your TV guide. For those of films, series and episodes, for the names of series whose titles have none, and for the end of your subscription, your own provider is asked with the login you already use there. The answers are kept encrypted, and you can turn descriptions off in the same place. To look for a new version the app asks GitHub for the latest release, without sending anything about you; you can turn that off in Settings, **Updates**. Nothing else is sent anywhere.
+
+If you turn on **Backup and sync**, the watch history, favourites, categories and settings are encrypted with your own password and written to the folder that you choose. Links and logins go along only if you tick that. Nobody can open it without the password, and nobody can bring that back.
 
 If you turn on **Look in public film databases** in Settings, the names of titles without a cover or description of their own are sent to [TVmaze](https://www.tvmaze.com), or to [TMDB](https://www.themoviedb.org) if you add your own key. It is off until you do. Your playlist, links, logins and history are never sent. This product uses the TMDB API but is not endorsed or certified by TMDB.
 
@@ -48,13 +56,14 @@ You can check that the file is the one published here: its SHA-256 checksum is s
 | Ctrl+K | Search |
 | Space | Pause |
 | S | Add to or remove from favourites |
-| I | Skip the intro, while the button for it is there |
+| I | Skip the intro, recap or credits, while the button for it is there |
 | ← → elsewhere | Back 10 s, forward 30 s |
 | F or double-click | Full screen |
 | ↑ ↓ in full screen | Volume |
 | Enter in full screen | The list over the picture |
 | Page Up, Page Down | Previous and next channel |
 | L | Back to the last channel, and again to return |
+| 0–9 | Go to the channel with that number |
 | Esc | One step back: close a menu or the settings, leave full screen, stop |
 | Backspace | Leave a series |
 
@@ -63,5 +72,7 @@ See [what has changed](CHANGELOG.md) and [what may come](BACKLOG.md).
 ## Build
 Install [Rust](https://rustup.rs), then run `tools\package.ps1`.
 
+To sync through Google Drive, a build needs an ID of its own from Google, in the environment variables `IPANATV_GOOGLE_ID` and `IPANATV_GOOGLE_SECRET`. Without them the app leaves that choice out.
+
 ## Licence
-IPanaTV is open source under the [MIT licence](LICENSE): anyone may use, change and share it, also in a version of their own, as long as the licence text stays with it. Its Rust libraries, listed in `Cargo.lock`, have licences of their own that allow the same. [VLC](https://www.videolan.org/vlc/) by VideoLAN is included unchanged and keeps its own licence, in `vlc\COPYING.txt`.
+IPanaTV is open source under the [MIT licence](LICENSE): anyone may use, change and share it, also in a version of their own, as long as the licence text stays with it. Its Rust libraries, listed in `Cargo.lock`, have licences of their own that allow the same; they are in `LICENCES.txt` beside the app. [VLC](https://www.videolan.org/vlc/) by VideoLAN is included unchanged and keeps its own licence, in `vlc\COPYING.txt`.
