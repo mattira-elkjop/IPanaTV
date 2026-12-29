@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.RectF
+import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Handler
 import android.os.HandlerThread
@@ -21,6 +22,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
@@ -28,8 +30,11 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.text.Cue
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -49,7 +54,9 @@ import java.nio.ByteOrder
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
+import kotlin.math.log10
 
 /** A sound or subtitle track. `language` is what is remembered: it stays the same between streams, unlike the rest. */
 class Track(val id: String, val name: String, val language: String, val on: Boolean)
@@ -59,6 +66,15 @@ class Wish(val audio: String?, val subtitle: String?)
 
 /** How loud it is, by time in milliseconds. */
 class Levels(val times: LongArray, val peaks: FloatArray)
+
+/** The picture's shape on the screen. */
+enum class Shape(val title: String) { OWN("As it is"), FILL("Fill, cut at the edges"), STRETCH("Stretch to the edges"), WIDE("16:9"), OLD("4:3") }
+
+/** How the user wants it played. Delays in milliseconds: more is later. Media3 has none. */
+class Tune(val rate: Float, val volume: Int, val shape: Shape, val sound: Long, val text: Long)
+
+/** What a stream consists of. The speed is in bytes per second. */
+class Parts(val video: String, val width: Int, val height: Int, val frames: Float, val audio: String, val channels: Int, val speed: Long, val lost: Int)
 
 /** Plays one stream. All of it is called on the screen's thread, and none of it may wait for the
  *  provider there: Android closes an app that does not answer the remote. */
@@ -113,8 +129,16 @@ abstract class Engine(val name: String) {
     open fun levels() = Levels(LongArray(0), FloatArray(0))
     abstract fun seek(to: Long)
 
+    abstract fun tune(to: Tune)
+    /** Null while nothing is known. */
+    abstract val parts: Parts?
+
     /** What picture and sound are like, and pictures that came too late. */
-    abstract fun about(): String
+    fun about(): String {
+        val p = parts ?: return ""
+        val lost = if (p.lost > 0) "${p.lost} pictures lost" else ""
+        return listOf(Core.describe(p.video, p.width, p.height, p.frames, p.audio, p.channels, p.speed), lost).filter { it.isNotEmpty() }.joinToString("  ·  ")
+    }
     abstract fun size(width: Int, height: Int)
 
     /** Ends it, and says when its connection is closed. The view has to stay until then. */
@@ -133,7 +157,7 @@ abstract class Engine(val name: String) {
 }
 
 /** VLC can wait for the network in nearly every call, so each has a thread of its own. */
-class Vlc(context: Context, view: SurfaceView, link: String, from: Long, ahead: Int, private val wish: Wish) : Engine("VLC") {
+class Vlc(context: Context, view: SurfaceView, link: String, from: Long, ahead: Int, private val wish: Wish, @Volatile private var tune: Tune) : Engine("VLC") {
     private val app = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val thread = HandlerThread("vlc").apply { start() }
@@ -145,7 +169,8 @@ class Vlc(context: Context, view: SurfaceView, link: String, from: Long, ahead: 
     @Volatile
     private var stopped = false
     @Volatile
-    private var told = ""
+    override var parts: Parts? = null
+        private set
     @Volatile
     private var size = 0 to 0
     @Volatile
@@ -188,7 +213,13 @@ class Vlc(context: Context, view: SurfaceView, link: String, from: Long, ahead: 
                 if (stopped) return@post
                 p.vlcVout.setVideoView(view)
                 if (size.first > 0) p.vlcVout.setWindowSize(size.first, size.second)
-                p.vlcVout.attachViews()
+                // A picture that the decoder draws itself fills the view, which then needs its shape.
+                p.vlcVout.attachViews { _, w, h, seenW, seenH, num, den ->
+                    main.post {
+                        shape = if (w * h == 0 || seenH == 0) 0f else seenW * (if (num > 0 && den > 0) num / den.toFloat() else 1f) / seenH
+                        reshaped()
+                    }
+                }
                 own.post { if (!stopped) p.play() }
                 own.post(look)
             }
@@ -206,18 +237,58 @@ class Vlc(context: Context, view: SurfaceView, link: String, from: Long, ahead: 
                 val v = p.currentVideoTrack
                 if (s != null && s.displayedPictures > 0 || time > from + 1000 && p.videoTracksCount == 0) picture()
                 val sound = (0 until media.trackCount).firstNotNullOfOrNull { media.getTrack(it) as? IMedia.AudioTrack }
-                told = listOfNotNull(
-                    v?.takeIf { it.width > 0 }?.let { "${it.width}×${it.height} ${it.codec}" },
-                    sound?.let { "${it.codec} ${sound(it.channels)}" },
-                    s?.lostPictures?.takeIf { it > 0 }?.let { "$it pictures lost" },
-                ).joinToString(", ")
+                parts = Parts(letters(v?.fourcc), v?.width ?: 0, v?.height ?: 0, v?.takeIf { it.frameRateDen > 0 }?.let { it.frameRateNum / it.frameRateDen.toFloat() } ?: 0f,
+                    letters(sound?.fourcc), sound?.channels ?: 0, ((s?.inputBitrate ?: 0f) * 1e6f).toLong(), s?.lostPictures ?: 0)
                 media.release()
                 tracks(p)
+                if (first > 0) tuned(p, v)
             }
             if (first > 0 && time > 0) position = time
             if (p.length > 0) length = p.length
             own.postDelayed(this, if (first == 0L) 50 else 400)
         }
+    }
+
+    private fun letters(code: Int?) = if (code == null || code == 0) "" else (0..3).map { (code shr 8 * it and 255).toChar() }.joinToString("")
+
+    // What was asked of VLC last. It can only be asked once it plays, and need not be asked again.
+    private var rate = 1f
+    private var volume = 100
+    private var delays = 0L to 0L
+    private var form: Pair<String?, Float> = null to 0f
+
+    private fun tuned(p: MediaPlayer, v: IMedia.VideoTrack?) {
+        val t = tune
+        if (rate != t.rate) p.rate = t.rate.also { rate = it }
+        if (volume != t.volume) p.volume = t.volume.also { volume = it }
+        if (delays != t.sound to t.text) {
+            delays = t.sound to t.text
+            p.audioDelay = t.sound * 1000
+            p.spuDelay = t.text * 1000
+        }
+        val (w, h) = size
+        val now = when {
+            // The view has the shape already.
+            shape > 0 || w == 0 -> null to 0f
+            t.shape == Shape.STRETCH -> "$w:$h" to 0f
+            t.shape == Shape.WIDE -> "16:9" to 0f
+            t.shape == Shape.OLD -> "4:3" to 0f
+            t.shape == Shape.FILL && v != null && v.width > 0 && v.height > 0 -> {
+                val wide = v.width * if (v.sarNum > 0 && v.sarDen > 0) v.sarNum / v.sarDen.toFloat() else 1f
+                null to maxOf(w / wide, h / v.height.toFloat())
+            }
+            else -> null to 0f
+        }
+        if (form != now) {
+            form = now
+            p.aspectRatio = now.first
+            p.scale = now.second
+        }
+    }
+
+    override fun tune(to: Tune) {
+        tune = to
+        own.post { player?.let { if (!stopped && first > 0) tuned(it, it.currentVideoTrack) } }
     }
 
     /** "Track 2 - [Finnish]" is Finnish. */
@@ -253,8 +324,6 @@ class Vlc(context: Context, view: SurfaceView, link: String, from: Long, ahead: 
     override fun seek(to: Long) {
         own.post { player?.let { if (!stopped) it.time = to } }
     }
-
-    override fun about() = told
 
     override fun size(width: Int, height: Int) {
         size = width to height
@@ -320,16 +389,25 @@ class Vlc(context: Context, view: SurfaceView, link: String, from: Long, ahead: 
 
 /** Android's own decoders, by Google's Media3: starts soonest, and picture and sound go to the TV as they are. */
 @OptIn(UnstableApi::class)
-class Media3(context: Context, view: SurfaceView, words: Words, link: String, from: Long, ahead: Int, private val wish: Wish) : Engine("Media3") {
+class Media3(context: Context, view: SurfaceView, words: Words, link: String, from: Long, ahead: Int, private val wish: Wish, private var tune: Tune) : Engine("Media3") {
     private val player: ExoPlayer
     private var silent = false
     private var ready = 0L
     private var meter: Meter? = null
     private var wished = false
+    /** What has come from the provider, and the place that it begins at. */
+    private val bytes = AtomicLong()
+    private var base = from
+    private var louder: LoudnessEnhancer? = null
 
     init {
         // Some providers send on to a secure address, or back.
-        val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
+        val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).setTransferListener(object : TransferListener {
+            override fun onTransferInitializing(source: DataSource, spec: DataSpec, network: Boolean) {}
+            override fun onTransferStart(source: DataSource, spec: DataSpec, network: Boolean) {}
+            override fun onBytesTransferred(source: DataSource, spec: DataSpec, network: Boolean, count: Int) { bytes.addAndGet(count.toLong()) }
+            override fun onTransferEnd(source: DataSource, spec: DataSpec, network: Boolean) {}
+        })
         // Channels often have no whole picture to begin with, only ones that build up.
         val formats = DefaultExtractorsFactory().setTsExtractorFlags(DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES)
         val parts = object : DefaultRenderersFactory(context) {
@@ -356,6 +434,13 @@ class Media3(context: Context, view: SurfaceView, words: Words, link: String, fr
                 if (state == Player.STATE_READY && !player.currentTracks.containsType(C.TRACK_TYPE_VIDEO)) picture()
             }
 
+            override fun onAudioSessionIdChanged(id: Int) = tune(tune)
+
+            override fun onPlaybackParametersChanged(now: PlaybackParameters) {
+                // Sound that goes to a receiver as it is can't be made faster.
+                if (now.speed != tune.rate) refuses = true
+            }
+
             override fun onCues(cues: CueGroup) = words.show(cues.cues)
 
             override fun onTracksChanged(tracks: Tracks) {
@@ -377,6 +462,26 @@ class Media3(context: Context, view: SurfaceView, words: Words, link: String, fr
         player.setMediaItem(MediaItem.fromUri(link), from)
         player.prepare()
         player.play()
+        tune(tune)
+    }
+
+    /** It can't play at the speed that was asked for. */
+    var refuses = false
+        private set
+
+    override fun tune(to: Tune) {
+        tune = to
+        if (player.playbackParameters.speed != to.rate) player.setPlaybackSpeed(to.rate)
+        player.volume = minOf(1f, to.volume / 100f)
+        louder?.release()
+        louder = null
+        // Above what the stream has. Some devices have no such effect.
+        if (to.volume > 100 && player.audioSessionId != C.AUDIO_SESSION_ID_UNSET) runCatching {
+            louder = LoudnessEnhancer(player.audioSessionId).apply {
+                setTargetGain((2000 * log10(to.volume / 100f)).toInt())
+                enabled = true
+            }
+        }
     }
 
     /** What was chosen last is chosen again, as soon as the tracks are known. */
@@ -433,22 +538,27 @@ class Media3(context: Context, view: SurfaceView, words: Words, link: String, fr
         player.playWhenReady = !on
     }
 
-    override fun seek(to: Long) = player.seekTo(to)
-
-    override fun about(): String {
-        val v = player.videoFormat
-        val a = player.audioFormat
-        val lost = player.videoDecoderCounters?.droppedBufferCount ?: 0
-        return listOfNotNull(
-            v?.takeIf { it.width > 0 }?.let { "${it.width}×${it.height} ${it.sampleMimeType?.substringAfter('/')}" },
-            a?.let { "${it.sampleMimeType?.substringAfter('/')} ${sound(it.channelCount)}" },
-            if (lost > 0) "$lost pictures lost" else null,
-        ).joinToString(", ")
+    override fun seek(to: Long) {
+        bytes.set(0)
+        base = to
+        player.seekTo(to)
     }
+
+    override val parts: Parts?
+        get() {
+            val v = player.videoFormat
+            val a = player.audioFormat
+            if (v == null && a == null) return null
+            // How much a second of it takes, as far as it was fetched.
+            val fetched = player.bufferedPosition - base
+            return Parts(v?.sampleMimeType ?: "", v?.width ?: 0, v?.height ?: 0, v?.frameRate?.takeIf { it > 0 } ?: 0f, a?.sampleMimeType ?: "", a?.channelCount ?: 0,
+                if (fetched > 3000) bytes.get() * 1000 / fetched else 0, player.videoDecoderCounters?.droppedBufferCount ?: 0)
+        }
 
     override fun size(width: Int, height: Int) {}
 
     override fun stop(done: () -> Unit) {
+        louder?.release()
         player.release()
         done()
     }

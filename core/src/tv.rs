@@ -1182,6 +1182,7 @@ impl Tv {
             }
         };
         self.asked = None;
+        self.sync.soon();
         Ok(then)
     }
 
@@ -1641,6 +1642,7 @@ impl Tv {
             }
         }
         self.update();
+        self.sync.soon();
         let last = self.lib.rows.len().saturating_sub(1);
         Then::Lists(to.or_else(|| self.row_of(&key)).unwrap_or(row).min(last))
     }
@@ -1730,6 +1732,7 @@ impl Tv {
             _ => return,
         }
         s.save();
+        self.sync.soon();
     }
 
     /// Pressing a setting: turns it over, or shows a menu if it can be more than two things.

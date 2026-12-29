@@ -40,8 +40,10 @@ interface Around {
     /** Remembers a language for the sound or the subtitles. */
     fun prefer(subtitles: Boolean, language: String)
     fun onNow(play: Play, then: (About) -> Unit)
-    /** Where a skip of the intro leads now, or -1, and whether to show that by itself. */
-    fun heard(position: Long, busy: Boolean, levels: Levels, chapters: Array<String>, then: (Long, Boolean) -> Unit)
+    /** Whether something can be skipped now. */
+    fun heard(position: Long, busy: Boolean, levels: Levels, chapters: Array<String>, then: (Skip?) -> Unit)
+    /** Another address for a programme of the past, for this place in it, and where that begins. */
+    fun replayAt(play: Play, at: Long, to: Long, then: (String, Long) -> Unit)
     /** The player is to be closed. `over` tells that it came to its end. */
     fun close(over: Boolean)
 }
@@ -64,6 +66,12 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
     private var engine: Engine? = null
     private var surface: SurfaceView? = null
     private var vlc = false
+    private var link = ""
+    /** Where in a programme of the past the address begins. */
+    private var base = 0L
+    private var volume = 100
+    /** How much later the sound and the subtitles come. */
+    private var delays = 0L to 0L
     /** Engines whose connection is not closed yet, and what to do when they are. */
     private var ending = listOf<Engine>()
     private var then: (() -> Unit)? = null
@@ -99,9 +107,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
     /** The buttons below the title, and which one is chosen: -1 while the keys move in the film. */
     private var buttons = listOf<Pair<String, () -> Unit>>()
     private var button = -1
-    /** Where a skip of the intro leads, or -1, and whether that is new. */
-    private var skip = -1L
-    private var skipNew = false
+    private var skip: Skip? = null
     private var listened = 0L
     /** When the next episode starts or the player closes, after the end of this one. */
     private var after = 0L
@@ -136,8 +142,12 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         this.ahead = if (p.live) ahead else 2000
         wish = Wish(p.audio, p.subtitle)
         button = -1
-        skip = -1
+        skip = null
         after = 0
+        link = p.link
+        base = p.from ?: 0
+        volume = p.volume
+        delays = 0L to 0L
         now = null
         asked = 0
         position = p.start
@@ -166,9 +176,9 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             val view = SurfaceView(context)
             addView(view, 0, LayoutParams(MATCH_PARENT, MATCH_PARENT, Gravity.CENTER))
             surface = view
-            val from = if (p.live) 0 else position
+            val from = if (p.live || p.past) 0 else position
             words.show(listOf())
-            val e = if (vlc) Vlc(context, view, p.link, from, ahead, wish) else Media3(context, view, words, p.link, from, ahead, wish)
+            val e = if (vlc) Vlc(context, view, link, from, ahead, wish, tune()) else Media3(context, view, words, link, from, ahead, wish, tune())
             engine = e
             e.reshaped = { fit() }
             fit()
@@ -177,6 +187,38 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         if (ending.isEmpty() && before == null) next() else main.postDelayed({ if (mine == turn) next() }, 3000)
         main.removeCallbacks(tick)
         main.post(tick)
+    }
+
+    /** Opens it again where it is. A programme of the past needs another address for that. */
+    private fun reopen(to: Long = position) {
+        val p = play ?: return
+        if (!p.past) return begin()
+        // Nothing else may begin it meanwhile.
+        again = now() + 20_000
+        around.replayAt(p, position, to) { url, from ->
+            if (play !== p) return@replayAt
+            if (url.isNotEmpty()) {
+                link = url
+                base = from
+            }
+            position = base
+            target = -1
+            begin()
+        }
+    }
+
+    private fun tune() = Tune(if (play?.live != false) 1f else rate, volume, shape, delays.first, delays.second)
+
+    private fun tuned() {
+        engine?.tune(tune())
+        fit()
+        show()
+    }
+
+    /** The volume of this channel was changed. */
+    fun loud(percent: Int) {
+        volume = percent
+        tuned()
     }
 
     private fun next() {
@@ -190,16 +232,21 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         val e = engine ?: return
         if (width == 0) return
         e.size(width, height)
-        val s = e.shape
+        val s = when (shape) {
+            Shape.WIDE -> 16 / 9f
+            Shape.OLD -> 4 / 3f
+            else -> e.shape
+        }
         val view = surface ?: return
         val (w, h) = when {
-            s <= 0f -> MATCH_PARENT to MATCH_PARENT
-            s > width / height.toFloat() -> width to (width / s).toInt()
+            // Then the engine does it.
+            e.shape <= 0f || shape == Shape.STRETCH -> MATCH_PARENT to MATCH_PARENT
+            (s > width / height.toFloat()) != (shape == Shape.FILL) -> width to (width / s).toInt()
             else -> (height * s).toInt() to height
         }
         if (view.layoutParams.width != w || view.layoutParams.height != h) {
             view.layoutParams = LayoutParams(w, h, Gravity.CENTER)
-            words.layoutParams = LayoutParams(w, h, Gravity.CENTER)
+            words.layoutParams = LayoutParams(minOf(w, width), minOf(h, height), Gravity.CENTER)
         }
     }
 
@@ -260,7 +307,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             after = 0
             return if (p.follow && alone < ALONE) { alone++; around.beside(p, true) } else around.close(true)
         }
-        if (again in 1..time) return begin()
+        if (again in 1..time) return reopen()
         if (p.live && time - asked > 30_000) {
             asked = time
             around.onNow(p) { if (play === p) { now = it.takeIf { it.title.isNotEmpty() }; bar.invalidate() } }
@@ -276,29 +323,28 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         }
         // What Media3 can't play, VLC often can.
         val lost = e is Media3 && (e.lacking || e.blind || e.first == 0L && e.problem.isNotEmpty())
-        if (lost && !vlc) {
+        if ((lost || e is Media3 && e.refuses) && !vlc && again == 0L) {
             vlc = true
-            return begin()
+            return reopen()
         }
         if (e.problem.isNotEmpty() || e.ended) return broken(p, e)
         if (e.first == 0L) return
         if (good == 0L) good = time
         if (target < 0 && !paused && time - good > 30_000) tries = 0
-        if (e.length > 0 && !p.live) length = e.length
+        if (e.length > 0 && !p.live && !p.past) length = e.length
         // Until a jump has taken effect the engine can still tell the earlier place.
         if (target >= 0 && jumped > 0 && (kotlin.math.abs(e.position - target) < 5000 || time - jumped > 20_000)) target = -1
-        if (target < 0 && !p.live && e.position > 0) position = e.position
+        if (target < 0 && !p.live && e.position > 0) position = base + e.position
         stuck = if (e.waiting && !paused) (if (stuck == 0L) time else stuck) else 0
         if (time - saved > 10_000 && !paused) remember()
         if (!p.live && time - listened >= 500) {
             listened = time
             val levels = if (p.listen) e.levels() else Levels(LongArray(0), FloatArray(0))
             val marks = e.chapters
-            if (p.listen || marks.isNotEmpty()) around.heard(position, target >= 0, levels, marks) { to, new ->
+            if (p.listen || marks.isNotEmpty()) around.heard(position, target >= 0, levels, marks) {
                 if (play === p) {
-                    if ((to >= 0) != (skip >= 0) || new != skipNew) bar.invalidate()
-                    skip = to
-                    skipNew = new && to >= 0
+                    if (it?.name != skip?.name || it?.new != skip?.new) bar.invalidate()
+                    skip = it
                 }
             }
         }
@@ -310,7 +356,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         if (!p.live && e.ended && length > 0 && position >= length / 100 * 95) {
             position = length
             remember()
-            skip = -1
+            skip = null
             if (sleepAtEnd || p.next.isEmpty()) return around.close(true)
             // A night's sleep must not mark a whole season as watched.
             after = now() + if (p.follow && alone < ALONE) 8000 else if (p.follow) 600_000 else 20_000
@@ -392,7 +438,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         val p = play ?: return
         val e = engine
         buttons = listOfNotNull(
-            if (skip >= 0) "Skip intro" to { skipIntro() } else null,
+            skip?.let { it.name to { skipIt() } },
             if (p.next.isNotEmpty()) "Next episode" to { around.beside(p, true) } else null,
             if (p.earlier) "Earlier episode" to { around.beside(p, false) } else null,
             if (e != null && e.texts.isNotEmpty()) "Subtitles" to { chooseText() } else null,
@@ -404,12 +450,15 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         show()
     }
 
-    private fun skipIntro() {
-        if (skip < 0) return
+    private fun skipIt() {
+        val s = skip ?: return
+        val p = play ?: return
         button = -1
-        to(skip)
-        skip = -1
-        skipNew = false
+        skip = null
+        if (s.to >= 0) return to(s.to)
+        // Over the credits: this one is watched.
+        if (length > 0) position = length
+        around.beside(p, true)
     }
 
     /** To this place at once. */
@@ -444,6 +493,31 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         around.choose("Subtitles", listOf(Entry("Off", on = all.none { it.on }) { set(null) }) + all.map { t -> Entry(t.name, on = t.on) { set(t) } })
     }
 
+    private fun chooseRate() = around.choose("Speed", RATES.map { r -> Entry(name(r), on = r == rate) { rate = r; tuned() } })
+
+    private fun name(r: Float) = if (r == 1f) "Normal" else "${r.toString().removeSuffix(".0")} ×"
+
+    private fun chooseShape() = around.choose("Picture", Shape.entries.map { s -> Entry(s.title, on = s == shape) { shape = s; tuned() } })
+
+    private fun late(ms: Long) = if (ms == 0L) "as it is" else String.format(Locale.ROOT, "%.1f s %s", kotlin.math.abs(ms) / 1000f, if (ms > 0) "later" else "earlier")
+
+    private fun chooseDelays() = around.choose("Sound and subtitles in time", listOf(
+        Entry("Sound: ${late(delays.first)}", more = true) { chooseDelay("Sound", delays.first) { delays = it to delays.second } },
+        Entry("Subtitles: ${late(delays.second)}", more = true) { chooseDelay("Subtitles", delays.second) { delays = delays.first to it } },
+    ))
+
+    private fun chooseDelay(name: String, now: Long, set: (Long) -> Unit) = around.choose(name, (listOf(0L) + LATE.flatMap { listOf(it, -it) }).map { ms ->
+        Entry(late(ms).replaceFirstChar { it.uppercase() }, on = ms == now) {
+            set(ms)
+            // Only VLC can do that.
+            if (vlc || delays == 0L to 0L) tuned() else {
+                vlc = true
+                tries = 0
+                reopen()
+            }
+        }
+    })
+
     private fun chooseSleep() {
         fun set(ms: Long, end: Boolean) {
             sleep = if (ms > 0) now() + ms else 0
@@ -462,9 +536,12 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         return listOfNotNull(
             if (e != null && e.sounds.size > 1) Entry("Sound: ${e.sounds.firstOrNull { it.on }?.name ?: "none"}", more = true) { chooseSound() } else null,
             if (e != null && e.texts.isNotEmpty()) Entry("Subtitles: ${e.texts.firstOrNull { it.on }?.name ?: "off"}", more = true) { chooseText() } else null,
+            if (!p.live) Entry("Speed: ${name(rate).lowercase()}", more = true) { chooseRate() } else null,
+            Entry("Picture: ${shape.title.substringBefore(',').lowercase()}", more = true) { chooseShape() },
+            if (e != null) Entry("Sound and subtitles in time", more = true) { chooseDelays() } else null,
             Entry("Sleep timer: " + if (sleepAtEnd) "when this ends" else if (sleep > 0) "in ${(sleep - now()) / 60_000 + 1} min" else "off", more = true) { chooseSleep() },
             // Each plays some things that the other can't, or misses a sound or subtitles.
-            if (e != null) Entry("Play it with ${if (vlc) "Media3" else "VLC"} instead") { tries = 0; vlc = !vlc; begin() } else null,
+            if (e != null) Entry("Play it with ${if (vlc) "Media3" else "VLC"} instead") { tries = 0; vlc = !vlc; if (!vlc) delays = 0L to 0L; reopen() } else null,
             if (p.live) Entry("Back to the last channel") { around.lastChannel() } else null,
         )
     }
@@ -479,12 +556,12 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             buttons.getOrNull(button)?.second?.invoke()
             return
         }
-        if (skipNew) return skipIntro()
+        if (skip?.new == true) return skipIt()
         val shown = until > now()
         show()
         if (message.isNotEmpty() && again == 0L) {
             tries = 0
-            return begin()
+            return reopen()
         }
         if (p.live) {
             if (shown) until = 0
@@ -515,7 +592,9 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
     }
 
     private val go = Runnable {
-        if (target >= 0) {
+        if (target >= 0 && play?.past == true) {
+            reopen(target)
+        } else if (target >= 0) {
             position = target
             jumped = now()
             engine?.seek(target)
@@ -550,11 +629,13 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             val high = (if (choosing) 158 else if (p.live && on != null) 142 else 112) * dp
             words.covered = if (shown && after == 0L) high else 0f
             if (after > 0) return end(c, p, time)
-            if (skipNew && button < 0) {
+            val offer = skip
+            if (offer?.new == true && button < 0) {
                 val bottom = height - if (shown) 130 * dp else 40 * dp
-                box.set(width - 250 * dp, bottom - 46 * dp, width - 40 * dp, bottom)
+                val say = "${offer.name}: press OK"
+                box.set(width - 76 * dp - look.width(say, 17f, true), bottom - 46 * dp, width - 40 * dp, bottom)
                 look.fill(c, box, look.accent)
-                look.textMiddle(c, box.centerX(), box.centerY(), "Skip intro: press OK", 17f, look.ink, true)
+                look.textMiddle(c, box.centerX(), box.centerY(), say, 17f, look.ink, true)
             }
             if (!shown) {
                 if (dozing.isNotEmpty()) look.textEnd(c, width - 40 * dp, 40 * dp, dozing, 17f, look.glow, true)
@@ -614,5 +695,10 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         const val WHITE = 0xFFF3F3F4.toInt()
         /** So many episodes start by themselves until somebody touches the remote control. */
         const val ALONE = 3
+        val RATES = listOf(0.75f, 1f, 1.1f, 1.25f, 1.5f, 1.75f, 2f)
+        val LATE = listOf(100L, 200L, 300L, 400L, 500L, 700L, 1000L, 1500L, 2000L, 3000L, 5000L)
+        // These stay from one title to the next, until the app is closed.
+        var rate = 1f
+        var shape = Shape.OWN
     }
 }

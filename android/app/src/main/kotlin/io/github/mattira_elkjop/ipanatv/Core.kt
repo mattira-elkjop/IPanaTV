@@ -2,7 +2,7 @@ package io.github.mattira_elkjop.ipanatv
 
 /**
  * The shared core in Rust, `android/native`, which says more about each. Everything here takes time
- * and belongs on the one thread for it, apart from `row` and `sideAt`, which the screen may ask. So may it `programmes`.
+ * and belongs on the one thread for it, apart from `row`, `sideAt`, `programmes` and `describe`, which the screen may ask.
  */
 object Core {
     init {
@@ -46,19 +46,39 @@ object Core {
     external fun press(row: Int, key: String): IntArray
 
     // The menu
-    external fun menu(row: Int, key: String, side: Int, playing: Boolean): Array<String>
+    external fun menu(row: Int, key: String, side: Int, start: Long, playing: Boolean): Array<String>
     external fun more(): Array<String>
     external fun choose(offer: Int, row: Int): IntArray
 
     // Playing
     external fun play(row: Int, begin: Boolean): String
+    external fun ready(): String
+    external fun playChannel(key: String): String
+    external fun replayAt(key: String, at: Long, to: Long): String
+    external fun number(n: Int): String
+    external fun volume(key: String): Int
+    external fun describe(video: String, width: Int, height: Int, frames: Float, audio: String, channels: Int, speed: Long): String
+    external fun reminder(): String
     external fun step(key: String, forward: Boolean): String
     external fun beside(key: String, forward: Boolean): String
     external fun lastChannel(): String
     external fun prefer(subtitles: Boolean, name: String)
-    external fun heard(position: Long, busy: Boolean, times: LongArray, peaks: FloatArray, chapters: Array<String>): IntArray
+    external fun heard(position: Long, busy: Boolean, times: LongArray, peaks: FloatArray, chapters: Array<String>): String
     external fun record(key: String, title: String, live: Boolean, position: Long, length: Long)
     external fun played(key: String, row: Int): Int
+
+    // What the user has to type, the PIN, and other devices
+    external fun ask(what: Int)
+    external fun question(): String
+    external fun answer(typed: String, row: Int): String
+    external fun mustUnlock(): Boolean
+    external fun lock(): Boolean
+    external fun sync(key: String): IntArray
+    external fun lastCall()
+    external fun signing(): String
+    external fun stopSigning()
+    external fun backup(): ByteArray?
+    external fun restore(bytes: ByteArray, key: String): String
 
     // The rest
     external fun settings(): Array<String>
@@ -80,6 +100,16 @@ const val OPENED = 5
 const val SETTINGS_AGAIN = 6
 const val BEGIN = 7
 const val CARRY = 8
+const val ASK = 9
+const val READY = 10
+const val SIGN_IN = 11
+const val BACKUP = 12
+const val RESTORE = 13
+
+/** What `Core.ask` makes ready to ask for. */
+const val ASK_PIN = 0
+const val ASK_BACKUP = 1
+const val ASK_RESTORE = 2
 
 /** The fields of an answer. */
 fun fields(s: String) = s.split('\u001f')
@@ -128,6 +158,28 @@ class Play(s: String) {
     /** The languages that were chosen last. No subtitles is an empty one, and null no choice. */
     val audio = f[11].ifEmpty { null }?.drop(1)
     val subtitle = f[12].ifEmpty { null }?.drop(1)
+    /** How loud, in percent. */
+    val volume = f[13].toInt()
+    /** For a programme of the past: how far into it the address begins. A jump needs another address. */
+    val from = f[14].toLongOrNull()
+    val past get() = from != null
+}
+
+/** Where a skip leads: -1 is the next episode. */
+class Skip(s: String) {
+    private val f = fields(s)
+    val to = f[0].toLong()
+    val new = f[1].isNotEmpty()
+    val name = f[2]
+}
+
+/** Something that the user has to type. */
+class Question(s: String) {
+    private val f = fields(s)
+    val title = f[0]
+    val text = f[1]
+    val digits = f[2].isNotEmpty()
+    val secret = f[3].isNotEmpty()
 }
 
 /** What a title is about. */
