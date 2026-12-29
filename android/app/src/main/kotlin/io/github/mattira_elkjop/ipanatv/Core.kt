@@ -111,6 +111,7 @@ const val RESTORE = 13
 const val ASK_PIN = 0
 const val ASK_BACKUP = 1
 const val ASK_RESTORE = 2
+const val ASK_BACKUP_ALL = 3
 
 /** The fields of an answer. */
 fun fields(s: String) = s.split('\u001f')

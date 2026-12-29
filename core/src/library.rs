@@ -1570,3 +1570,12 @@ pub fn count(n: usize) -> String {
     }
     out
 }
+
+/// "1 channel", "1,284 channels"
+pub fn counted(n: usize, one: &str) -> String {
+    match (n, one) {
+        (1, _) => format!("1 {one}"),
+        (_, "series") => format!("{} series", count(n)),
+        _ => format!("{} {one}s", count(n)),
+    }
+}

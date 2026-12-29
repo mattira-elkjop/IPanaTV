@@ -712,11 +712,12 @@ export! {
 }
 
 export! {
-    /// Makes ready to ask for something: 0 the PIN, 1 a password for a backup, 2 the password of a backup.
+    /// Makes ready to ask for something: 0 the PIN, 1 a password for a backup, 2 the password of a backup,
+    /// 3 a password for a backup with the playlists' logins.
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_ask(_env, what: jint) -> (), or (), {
         with(|tv| match what {
             0 => tv.ask_pin(),
-            1 => tv.ask_backup(),
+            1 | 3 => tv.ask_backup(what == 3),
             _ => tv.ask_restore(),
         });
     }
@@ -771,7 +772,7 @@ export! {
         let all = with(|tv| {
             let (what, row) = tv.synced(&key).map_or((0, 0), |(c, row)| (c.lists as i32 + 2 * c.settings as i32 + 4 * c.accounts as i32, row as i32));
             tv.share(|| ());
-            [tv.sync.busy() as i32, what, row]
+            [tv.sync.waits() as i32, what, row]
         });
         numbers(&env, &all)
     }

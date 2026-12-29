@@ -325,6 +325,8 @@ class MainActivity : Activity(), Around {
     private fun railed(on: Boolean) {
         rail.translationX = if (on) 0f else -px(RAIL + 10).toFloat()
         columns.translationX = if (on) px(RAIL).toFloat() else 0f
+        // The text there makes room for the picture, which stays where it is.
+        details.invalidate()
     }
 
     private fun build() {
@@ -386,13 +388,13 @@ class MainActivity : Activity(), Around {
         rail.say = { PLACES[it].second }
         rail.moved = { n -> if (n != SETTINGS) soon { go(n, false) } }
         guide.press = { n ->
-            // The channel that is behind the guide already comes to the front.
+            // The channel that is in the small box already gets the whole screen.
             if (guide.start <= System.currentTimeMillis() / 1000 && plays(n)) toFront()
             else { val start = guide.start; later({ Core.pressProgramme(n, start) }) { act(it) } }
         }
         guide.hold = { openMenu(row(it), -1) }
         guide.edge = { side.requestFocus() }
-        guide.moved = { tellAbout() }
+        guide.moved = { strayed = player != null; status.invalidate(); tellAbout() }
         rail.press = { go(it, true) }
         rail.hold = { openMenu(null, -1) }
         rail.edge = { if (it > 0) if (rail.at == SETTINGS && settings == null) go(SETTINGS, true) else now { when { settings != null -> list.requestFocus(); places[0] == SEARCH && list.count == 0 -> search.requestFocus(); else -> side.requestFocus() } } }
@@ -676,7 +678,7 @@ class MainActivity : Activity(), Around {
         fun look(): Unit = later({ if (text.isAttachedToWindow) fields(Core.signing()) else { Core.stopSigning(); listOf("") } }) { f ->
             if (!text.isAttachedToWindow) return@later
             when (f[0]) {
-                "code" -> text.text = "On your phone or PC, open\n\n${f[2]}\n\nand enter\n\n${f[1]}\n\nIPanaTV then keeps one encrypted file in your Google Drive, and sees nothing else there. This page closes by itself when it is done."
+                "code" -> text.text = "On your phone or PC, open\n\n${f[2]}\n\nand enter\n\n${f[1]}\n\nIPanaTV then keeps its own encrypted files in your Google Drive, and sees nothing else there. This page closes by itself when it is done."
                 "failed" -> { text.text = "Google did not let IPanaTV in: ${f[1]}\n\nPress Back, and try again."; return@later }
                 "done" -> { closeMenu(); openSettings(here); share(0); return@later }
             }
@@ -904,7 +906,10 @@ class MainActivity : Activity(), Around {
         val searching = places[0] == SEARCH && series.isEmpty()
         search.visibility = if (searching) View.VISIBLE else View.GONE
         if (places[0] != SEARCH && search.text.isNotEmpty()) search.setText("")
-        details.visibility = if (said[5].isNotEmpty() && !searching && l.list[0] > 0) View.VISIBLE else View.GONE
+        // The small picture needs its room, whatever the list has to tell.
+        val high = if (guiding || player != null) BOX_HEIGHT + 8 else DETAILS
+        if (details.layoutParams.height != px(high)) details.layoutParams = details.layoutParams.apply { height = px(high) }
+        details.visibility = if (said[5].isNotEmpty() && !searching && l.list[0] > 0) View.VISIBLE else if (player != null) View.INVISIBLE else View.GONE
         heading.text = if (series.isEmpty()) "‹  " + PLACES[places[0]].second.let { if (it == "Live") "Live TV" else it } else "Seasons"
         title.text = series
         title.visibility = if (title.text.isEmpty()) View.GONE else View.VISIBLE
@@ -976,7 +981,7 @@ class MainActivity : Activity(), Around {
 
     private fun go(place: Int, into: Boolean) {
         waiting = null
-        // Only the channels have the picture behind them.
+        // Only the channels have the picture beside them.
         if (player != null && place != LIVE) closePlayer(false, false)
         if (place == SETTINGS) return openSettings()
         settings = null
@@ -1144,7 +1149,7 @@ class MainActivity : Activity(), Around {
                 // Another title takes over the player, so that the earlier one ends first.
                 if (player != null && then[0] == OPENED) closePlayer(false)
                 act(then)
-                // It may have been the volume of the channel behind the guide.
+                // It may have been the volume of the channel in the small box.
                 player?.play?.takeIf { it.live && then[0] == LISTS }?.let { p -> later({ Core.volume(p.key) }) { player?.loud(it) } }
             }
         }
@@ -1200,13 +1205,13 @@ class MainActivity : Activity(), Around {
         later({ Core.settings().map { fields(it) } to Core.status() }) { (all, now) ->
             if (!built) return@later
             // What the bottom line says depends on them too.
-            said = said.toMutableList().also { it[2] = now[2] }
+            said = said.toMutableList().also { it[1] = now[1]; it[2] = now[2] }
             val new = updates.found
             settings = listOfNotNull(new?.let { Line("Install IPanaTV ${it.name}", updates.note) { updates.install() } }) +
                 all.mapIndexed { n, f -> if (f.size < 2) Line(f[0], heading = true) else Line(f[0], f[1]) { change(n, f[0]) } } +
                 listOfNotNull(
-                    Line("Save a backup…") { askFor(ASK_BACKUP) },
-                    Line("Restore a backup…") { held = null; askFor(ASK_RESTORE) },
+                    Line("Save it all to a file…") { showMenu("Save it all to a file", listOf(Entry("Without the playlists' links and logins") { closeMenu(); askFor(ASK_BACKUP) }, Entry("With the playlists' links and logins") { closeMenu(); askFor(ASK_BACKUP_ALL) }), listOf()) },
+                    Line("Bring it back from a file…") { held = null; askFor(ASK_RESTORE) },
                     Line("The playlist now", heading = true),
                     Line("Refresh playlist and TV guide now") { refresh(asked = true) },
                     Line("Change or add a playlist") { login(can = true) },
@@ -1231,7 +1236,7 @@ class MainActivity : Activity(), Around {
 
     private fun change(n: Int, name: String) {
         later({ Core.change(n) to Core.colours() }) { (then, _) ->
-            if (then[0] == SETTINGS_AGAIN) { openSettings(here); share(5000) } else handle(then, name, here)
+            if (then[0] == SETTINGS_AGAIN) { openSettings(here); share(700) } else handle(then, name, here)
         }
     }
 
@@ -1262,26 +1267,40 @@ class MainActivity : Activity(), Around {
 
     private var player: PlayerView? = null
     private var leaving: PlayerView? = null
-    /** The player has the screen, and is not behind the lists. */
-    private val watching get() = player?.behind == false
-    /** What the player behind the lists has to say. */
+    /** The player has the screen, and is not in the small box. */
+    private val watching get() = player?.small == false
+    /** What the player in the small box has to say. */
     private var telling = ""
+    /** The user has gone to other channels since the picture went into the small box, so that Back
+     *  leads to what plays. */
+    private var strayed = false
 
-    /** Whether this row is the channel that plays behind the guide. */
+    /** Whether this row is the channel that plays in the small box. */
     private fun plays(n: Int) = player?.play?.let { it.key == row(n)?.key } ?: false
 
-    /** The lists come over the picture, which goes on behind them. */
+    /** The small box is at the top right, and the whole screen is what a player has otherwise. */
+    private fun place(view: PlayerView, small: Boolean) {
+        view.small = small
+        view.layoutParams = if (!small) FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)
+        else FrameLayout.LayoutParams(px(BOX_WIDTH), px(BOX_HEIGHT), Gravity.TOP or Gravity.END).apply { setMargins(0, px(12), px(20), 0) }
+        view.bringToFront()
+        strayed = false
+        details.invalidate()
+        guide.invalidate()
+        status.invalidate()
+    }
+
+    /** The lists come back, and the picture goes on in the small box. */
     private fun toBack() {
         val view = player ?: return
         val at = view.play?.row ?: -1
-        view.behind = true
         images.rest(false)
         closeMenu()
-        lists.bringToFront()
-        sheer(true)
+        place(view, true)
         // The category may have been another one since.
         if (at in 0 until guide.count && plays(at)) guide.choose(at)
         guide.toNow()
+        strayed = false
         guide.requestFocus()
         again()
     }
@@ -1289,18 +1308,8 @@ class MainActivity : Activity(), Around {
     private fun toFront() {
         val view = player ?: return
         images.rest(true)
-        view.behind = false
-        view.bringToFront()
+        place(view, false)
         view.requestFocus()
-    }
-
-    /** Lets what plays be seen through the lists. What is there to read stays easy to read. */
-    private fun sheer(on: Boolean) {
-        lists.setBackgroundColor(if (on) (look.bg and 0xFFFFFF) or 0xA8000000.toInt() else look.bg)
-        details.setBackgroundColor(if (on) (look.bg and 0xFFFFFF) or 0xEC000000.toInt() else 0)
-        guide.over = on
-        side.invalidate()
-        status.invalidate()
     }
 
     /** `chosen` tells that it was chosen in the list or the guide that is shown. */
@@ -1308,9 +1317,9 @@ class MainActivity : Activity(), Around {
         if (!built) return
         if (answer.isEmpty()) return update { here }
         val p = Play(answer)
-        // From the guide it starts behind that, and OK once more brings it to the front.
-        val behind = chosen && guiding && p.live && !watching
-        images.rest(!behind)
+        // From the guide it starts in the small box, and OK once more gives it the screen.
+        val small = chosen && guiding && p.live && !watching
+        images.rest(!small)
         val view = player ?: PlayerView(this, look, this, leaving).also {
             root.addView(it, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             player = it
@@ -1318,12 +1327,9 @@ class MainActivity : Activity(), Around {
         }
         list.choose(p.row)
         view.open(p, said[4].toInt())
-        if (behind) {
-            view.behind = true
-            lists.bringToFront()
-            sheer(true)
-            guide.invalidate()
-        } else if (view.behind) {
+        if (small) {
+            place(view, true)
+        } else if (view.small) {
             toFront()
         } else if (menu == null) view.requestFocus()
     }
@@ -1421,11 +1427,13 @@ class MainActivity : Activity(), Around {
         player = null
         leaving = view
         closeMenu()
-        if (focus && !view.behind) into()
+        if (focus && !view.small) into()
         telling = ""
+        strayed = false
         // The lists cover the picture until that has ended: VLC must not lose its view before.
         lists.bringToFront()
-        sheer(false)
+        lists.setBackgroundColor(look.bg)
+        details.invalidate()
         view.close()
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val at = here
@@ -1459,7 +1467,7 @@ class MainActivity : Activity(), Around {
             if (event.action == KeyEvent.ACTION_UP) if (list.isFocused) list.hold(list.at) else if (guide.isFocused) guide.hold(guide.at) else if (side.isFocused) side.hold(side.at) else openMenu(null, -1)
             return true
         }
-        if (player?.behind == true && menu == null && event.keyCode == KeyEvent.KEYCODE_MEDIA_STOP) {
+        if (player?.small == true && menu == null && event.keyCode == KeyEvent.KEYCODE_MEDIA_STOP) {
             if (event.action == KeyEvent.ACTION_UP) closePlayer(false)
             return true
         }
@@ -1473,6 +1481,8 @@ class MainActivity : Activity(), Around {
             watching -> back(false)
             !built -> back?.invoke() ?: leave()
             settings != null -> if (rail.isFocused) leave() else rail.requestFocus()
+            // Back to what plays after looking around. Once more leads on, as ever.
+            guide.isFocused && strayed && player != null -> toFront()
             guide.isFocused -> if (!guide.toNow()) side.requestFocus()
             series.isNotEmpty() -> update({ list.requestFocus() }) { Core.leave().coerceAtLeast(0) }
             list.isFocused -> if (places[0] == SEARCH) search.requestFocus() else side.requestFocus()
@@ -1533,15 +1543,12 @@ class MainActivity : Activity(), Around {
         if (n == SETTINGS && updates.found != null || places.getOrNull(n + 1) == 2) look.dot(c, r.right - 20 * dp, r.top + 9 * dp)
     }
 
-    /** For what matters less. Over a picture that would be hard to read. */
-    private val faint get() = if (guide.over) look.text else look.muted
-
     private fun drawSide(c: Canvas, r: RectF, n: Int, on: Boolean) {
         val s = sides.getOrNull(n) ?: return
         if (on) look.fill(c, r, look.raised, 7f)
         if (on && side.isFocused) look.frame(c, r, look.accentLine, if (side.carry != null) 4f else 2f, 7f)
         val y = r.centerY()
-        val taken = look.textEnd(c, r.right - 10 * dp, y, s.note, 13.5f, faint)
+        val taken = look.textEnd(c, r.right - 10 * dp, y, s.note, 13.5f, look.muted)
         look.text(c, r.left + 12 * dp, y, r.width() - 32 * dp - taken, s.name, 16f, look.text, on)
         if (s.news) look.dot(c, r.left + 5 * dp, r.top + 9 * dp)
     }
@@ -1578,13 +1585,14 @@ class MainActivity : Activity(), Around {
         look.text(c, r.left + 62 * dp, y, r.width() - (if (plays) 88 else 68) * dp, row.title, 14.5f, look.text, true)
     }
 
-    private fun drawDetails(c: Canvas, w: Float) {
+    private fun drawDetails(c: Canvas, whole: Float) {
         val a = about ?: return
+        val w = if (player?.small == true) whole - columns.translationX - (BOX_WIDTH + 14) * dp else whole
         val x = 8 * dp
         look.text(c, x, 15 * dp, w - 2 * x, a.title, 20f, look.text, true)
         look.text(c, x, 39 * dp, w - 2 * x, a.facts, 14.5f, look.muted)
         if (a.part >= 0) look.progress(c, x, 52 * dp, w - x, a.part, look.accentLine)
-        look.lines(c, x, (if (a.part >= 0) 60 else 52) * dp, w - 2 * x, a.text, 14.5f, look.text, 2)
+        look.lines(c, x, (if (a.part >= 0) 60 else 52) * dp, w - 2 * x, a.text, 14.5f, look.text, if (guiding) 4 else 2)
     }
 
     private fun drawRow(c: Canvas, r: RectF, n: Int, on: Boolean) = drawRow(c, r, n, on, false)
@@ -1691,10 +1699,10 @@ class MainActivity : Activity(), Around {
         val clock = SimpleDateFormat("HH:mm", Locale.ROOT).format(Date())
         var right = w - 4 * dp
         right -= look.textEnd(c, right, y, clock, 15f, look.text, true) + 20 * dp
-        right -= look.textEnd(c, right, y, said[2], 13.5f, faint) + 20 * dp
+        right -= look.textEnd(c, right, y, said[2], 13.5f, look.muted) + 20 * dp
         val left = 16 * dp
-        val taken = if (settings != null) 0f else look.text(c, left, y, right - left, said[0], 13.5f, faint) + 20 * dp
-        look.text(c, left + taken, y, right - left - taken, telling.ifEmpty { said[1] }.ifEmpty { if (fetching.isNotEmpty()) "Refreshing the $fetching…" else "" }, 13.5f, look.text)
+        val taken = if (settings != null) 0f else look.text(c, left, y, right - left, said[0], 13.5f, look.muted) + 20 * dp
+        look.text(c, left + taken, y, right - left - taken, said[1].ifEmpty { if (strayed) "Back returns to ${player?.play?.title}" + (if (telling.isEmpty()) "" else "  ·  $telling") else telling }.ifEmpty { if (fetching.isNotEmpty()) "Refreshing the $fetching…" else "" }, 13.5f, look.text)
     }
 
     private companion object {
@@ -1702,6 +1710,9 @@ class MainActivity : Activity(), Around {
         const val ROW = 56f
         /** The height of what is told about the chosen title. */
         const val DETAILS = 108
+        /** Where a channel plays beside the guide. */
+        const val BOX_WIDTH = 256
+        const val BOX_HEIGHT = 144
         const val FIELD = 1
         const val SAVE = 1
         const val OPEN = 2

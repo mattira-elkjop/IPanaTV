@@ -140,4 +140,4 @@ Getting it to people, which is the hardest part:
 - On a TV and a phone, films and series are browsed without a small video beside them, and play in full screen. Memory is the tight part there, and many providers allow only one connection
 - The app draws its own icons (`icons.rs`) and works out its colours from two (`look.rs`), so both can be taken along. The text font is still the one of Windows
 - It has to be quick on a slow TV: only the rows on screen are drawn, nothing moves by itself, covers are kept small, and descriptions stay on the disk
-- Moving history and favourites between devices without a server of our own: see the backup file
+- Moving history and favourites between devices without a server of our own: see syncing and the backup file

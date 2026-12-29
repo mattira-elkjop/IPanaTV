@@ -94,7 +94,8 @@ enum Asked {
     Sync,
     /// A new password, because the old one is forgotten.
     Anew,
-    Backup,
+    /// With the playlists' logins, or without.
+    Backup(bool),
     Restore,
 }
 
@@ -220,6 +221,10 @@ pub enum Deed {
     Go(usize),
     SyncNow,
     SyncLogins(bool),
+    /// The playlist of another device that is the one in use here.
+    SyncSame(String),
+    /// Goes back to this earlier copy.
+    SyncBack(String, bool),
     SignIn,
     SyncOff,
     /// Asks for something to be typed.
@@ -296,6 +301,8 @@ pub struct Tv {
     /// The episode that plays has one after it.
     goes_on: bool,
     pub sync: Sync,
+    /// Whether the file that is being saved has the playlists' logins.
+    logins: bool,
     /// Typed for the sync or a backup, until that is done.
     password: String,
 }
@@ -328,8 +335,9 @@ fn question(asked: &Asked) -> Question {
         Asked::Programme => ("Search the TV guide", "Looks in all channels that you can see.", false, false),
         Asked::Sync => ("A password for syncing", "At least 8 characters, and the same on all your devices. Everything is encrypted with it before it leaves this device, so Google can't read it. Nobody can bring it back if you forget it. Your playlists' links and logins stay on this device, unless you turn that on afterwards.", false, false),
         Asked::Anew => ("A new password for syncing", "What is in the Drive is replaced with what this device knows. Enter the new password on your other devices too: they then add what only they know.", false, false),
-        Asked::Backup => ("A password for the backup", "At least 8 characters. The file has your playlists with their logins, favourites, categories and watch history, encrypted with this password. Nobody can bring it back if you forget it.", false, false),
-        Asked::Restore => ("The password of the backup", "", false, true),
+        Asked::Backup(true) => ("A password for the file", "At least 8 characters. The file has your playlists with their logins, favourites, categories and watch history, encrypted with this password. Nobody can bring it back if you forget it.", false, false),
+        Asked::Backup(false) => ("A password for the file", "At least 8 characters. The file has your favourites, categories and watch history, but no playlists and logins, encrypted with this password. Nobody can bring it back if you forget it.", false, false),
+        Asked::Restore => ("The password of the file", "", false, true),
     };
     Question { title, text, digits, secret }
 }
@@ -1091,6 +1099,9 @@ impl Tv {
     /// Takes in what other devices have done. `key` is the title that is chosen now.
     pub fn synced(&mut self, key: &str) -> Option<(Change, usize)> {
         let change = self.sync.take(&mut self.lib);
+        if let Some(told) = self.sync.told() {
+            self.note = told;
+        }
         change.any().then(|| (change, self.changed(key)))
     }
 
@@ -1132,7 +1143,7 @@ impl Tv {
 
     /// Everything as a file, after the password was asked for.
     pub fn backup(&mut self) -> Result<Vec<u8>, String> {
-        sync::backup(&self.lib, &std::mem::take(&mut self.password), true)
+        sync::backup(&self.lib, &std::mem::take(&mut self.password), self.logins)
     }
 
     /// Brings a backup in. Returns whether a playlist came with it.
@@ -1150,8 +1161,9 @@ impl Tv {
 
     // --- questions ---
 
-    pub fn ask_backup(&mut self) {
-        self.asked = Some(Asked::Backup);
+    /// `logins` includes the playlists with theirs.
+    pub fn ask_backup(&mut self, logins: bool) {
+        self.asked = Some(Asked::Backup(logins));
     }
     pub fn ask_restore(&mut self) {
         self.asked = Some(Asked::Restore);
@@ -1239,7 +1251,7 @@ impl Tv {
                 self.sync.turn_on(&mut self.lib, sync::Place::Drive, text, logins)?;
                 Then::Settings
             }
-            Asked::Sync | Asked::Backup | Asked::Restore => {
+            Asked::Sync | Asked::Backup(_) | Asked::Restore => {
                 if text.chars().count() < sync::SHORTEST && asked != Asked::Restore {
                     return Err(format!("The password needs at least {} characters", sync::SHORTEST));
                 }
@@ -1249,7 +1261,10 @@ impl Tv {
                         self.sync.sign_in(|| ());
                         Then::SignIn
                     }
-                    Asked::Backup => Then::Backup,
+                    Asked::Backup(logins) => {
+                        self.logins = logins;
+                        Then::Backup
+                    }
                     _ => Then::Restore,
                 }
             }
@@ -1704,6 +1719,17 @@ impl Tv {
                 self.sync.start(&mut self.lib, || ());
                 return Then::Settings;
             }
+            Deed::SyncSame(who) => {
+                self.sync.is_the_same(&mut self.lib, &who);
+                self.changed("");
+                self.note = "The playlists are joined. The other device follows when it syncs".into();
+                return Then::Settings;
+            }
+            Deed::SyncBack(id, exact) => {
+                self.sync.go_back(&mut self.lib, &id, exact, || ());
+                self.note = "Fetching the earlier copy…".into();
+                return Then::Settings;
+            }
             Deed::SyncLogins(on) => {
                 self.sync.set_logins(on);
                 return Then::Settings;
@@ -1846,8 +1872,22 @@ impl Tv {
                 if self.sync.problem() == drive::SIGN_IN {
                     self.offers.push(Offer { name: "Sign in again".into(), what: Deed::SignIn });
                 }
+                // First of all, because without it nothing arrives.
+                let strangers: Vec<Offer> = self.sync.strangers(&self.lib).iter().map(|s| {
+                    let sure = vec![Offer { name: format!("{} watched there, {} of them in this one", crate::library::counted(s.watched, "title"), crate::library::count(s.known)), what: Deed::Nothing }, Offer { name: "They are the same: join them for good".into(), what: Deed::SyncSame(s.who.clone()) }, Offer { name: "They are not the same".into(), what: Deed::Nothing }];
+                    Offer { name: format!("“{}” of another device was not recognised", s.name), what: Deed::More(sure) }
+                }).collect();
+                self.offers.splice(0..0, strangers);
                 let logins = self.sync.logins();
                 self.offers.push(Offer { name: format!("{}Include the playlists' logins", if logins { "✓  " } else { "" }), what: Deed::SyncLogins(!logins) });
+                let earlier = self.sync.earlier();
+                if !earlier.is_empty() {
+                    let all = earlier.into_iter().map(|(name, id)| {
+                        let how = vec![Offer { name: "Bring back what is missing".into(), what: Deed::SyncBack(id.clone(), false) }, Offer { name: "Make everything as it was then".into(), what: Deed::SyncBack(id, true) }];
+                        Offer { name, what: Deed::More(how) }
+                    }).collect();
+                    self.offers.push(Offer { name: "Restore points".into(), what: Deed::More(all) });
+                }
                 self.offers.push(ask("Enter the password again…", Asked::Sync));
                 self.offers.push(ask("Password forgotten: begin anew…", Asked::Anew));
                 self.offers.push(Offer { name: "Turn it off on this device".into(), what: Deed::SyncOff });

@@ -28,6 +28,17 @@ pub struct Account {
     pub expires: Option<i64>,
 }
 
+/// Undoes `escape`. What is no code stays as it is.
+fn unescape(text: &str) -> String {
+    let (b, mut out, mut n) = (text.as_bytes(), vec![], 0);
+    while n < b.len() {
+        let code = if b[n] == b'%' { b.get(n + 1..n + 3).and_then(|h| std::str::from_utf8(h).ok()).filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit())).and_then(|h| u8::from_str_radix(h, 16).ok()) } else { None };
+        out.push(code.unwrap_or(b[n]));
+        n += if code.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8(out).unwrap_or_else(|_| text.into())
+}
+
 pub fn escape(text: &str) -> String {
     text.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
@@ -143,8 +154,16 @@ impl Account {
     /// The server and the username.
     fn subscriber(&self) -> Option<(String, String)> {
         let link = self.status_link()?;
-        let name = link.split_once("username=")?.1.split('&').next()?.to_string();
-        Some((data::host(&link).to_lowercase(), name))
+        let name = link.split_once("username=")?.1.split('&').next()?;
+        // A name with an @ or a space in it is written in several ways.
+        Some((data::host(&link).to_lowercase(), escape(&unescape(name))))
+    }
+    /// As `who` told it before 1.12.0, if that was something else.
+    pub fn old_who(&self) -> Option<String> {
+        let link = self.status_link()?;
+        let name = link.split_once("username=")?.1.split('&').next()?;
+        let old = crate::secret::sha256(format!("{}\n{name}", data::host(&link).to_lowercase()).as_bytes())?;
+        (old != self.who()).then_some(old)
     }
     /// Recognises the same subscription on another device without telling what it is.
     pub fn who(&self) -> String {

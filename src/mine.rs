@@ -450,7 +450,7 @@ impl App {
                     if look::small_button(ui, &look, "Copy the code").clicked() {
                         ui.ctx().copy_text(code.clone());
                     }
-                    ui.add(Label::new(RichText::new("IPanaTV then keeps one encrypted file in your Drive, IPanaTV.sync. It sees none of your other files, and your account stays on this computer.").weak()).wrap());
+                    ui.add(Label::new(RichText::new("IPanaTV then keeps encrypted files in your Drive, IPanaTV.sync and its restore points. It sees none of your other files, and your account stays on this computer.").weak()).wrap());
                 }
                 Step::Done(_) => {}
             }
@@ -467,6 +467,9 @@ impl App {
     /// Shares with the other devices when it is time, and takes in what they did.
     pub(crate) fn keep_in_step(&mut self) {
         let change = self.sync.take(&mut self.lib);
+        if let Some(told) = self.sync.told() {
+            self.status = format!("{told}.");
+        }
         self.take_change(change);
         if self.sync.due() {
             let ctx = self.ctx.clone();
@@ -646,23 +649,21 @@ impl App {
 
     pub(crate) fn devices_page(&mut self, ui: &mut Ui) {
         let look = self.look;
-        crate::settings::title(ui, &look, "Backup");
-        ui.horizontal(|ui| {
-            if look::small_button(ui, &look, "Save a backup…").clicked() {
-                self.ask(Ask::Backup);
-            }
-            if look::small_button(ui, &look, "Restore a backup…").clicked() {
-                self.ask(Ask::Restore);
-            }
-        });
-        crate::settings::note(ui, "A file with your favourites, categories, watch history and settings, encrypted with a password of yours. Use it for another device too, such as the TV.");
-        crate::settings::title(ui, &look, "The same on all devices");
+        crate::settings::title(ui, &look, "Kept safe, and the same on all devices");
         if self.sync.on() {
             let place = match self.sync.place() {
                 Place::Folder(f) => format!("Through the folder {}", f.display()),
                 _ => "Through Google Drive".into(),
             };
             ui.add(Label::new(format!("{place}. {}.", self.sync.status())).wrap());
+            for s in self.sync.strangers(&self.lib).to_vec() {
+                ui.add(Label::new(RichText::new(format!("{}.", s.text())).color(look.accent_line)).wrap());
+                if look::small_button(ui, &look, "It is the playlist open here: join them").on_hover_text("What was watched and arranged in either is then in both, for good").clicked() {
+                    let change = self.sync.is_the_same(&mut self.lib, &s.who);
+                    self.take_change(change);
+                }
+                ui.add_space(4.0);
+            }
             let mut logins = self.sync.logins();
             if ui.checkbox(&mut logins, "Include the playlists with their links and logins").changed() {
                 self.sync.set_logins(logins);
@@ -686,7 +687,37 @@ impl App {
                     self.sync.turn_off(&mut self.lib);
                 }
             });
+            let earlier = self.sync.earlier();
+            if !earlier.is_empty() {
+                let slot = egui::Id::unique("restore point");
+                let chosen: String = ui.data(|d| d.get_temp(slot)).unwrap_or_default();
+                crate::settings::title(ui, &look, "Restore points");
+                ui.horizontal_wrapped(|ui| {
+                    for (name, id) in &earlier {
+                        if look::small_button(ui, &look, name).clicked() {
+                            ui.data_mut(|d| d.insert_temp(slot, id.clone()));
+                        }
+                    }
+                });
+                if let Some((name, id)) = earlier.iter().find(|e| e.1 == chosen) {
+                    ui.add(Label::new(RichText::new(format!("{name}, on all your devices:")).color(look.accent_line)).wrap());
+                    ui.horizontal_wrapped(|ui| {
+                        let missing = look::small_button(ui, &look, "Bring back what is missing").on_hover_text("What was deleted since comes back. What you watched since stays as it is").clicked();
+                        let exact = look::small_button(ui, &look, "Make everything as it was then").on_hover_text("Resume points, watched marks, favourites, categories and settings too. How it is now is kept first, so that you can undo it").clicked();
+                        if missing || exact {
+                            let ctx = self.ctx.clone();
+                            self.sync.go_back(&mut self.lib, id, exact, move || ctx.request_repaint());
+                        }
+                        if missing || exact || look::small_button(ui, &look, "Cancel").clicked() {
+                            ui.data_mut(|d| d.insert_temp(slot, String::new()));
+                        }
+                    });
+                }
+            }
         } else {
+            if self.sync.signed_in() {
+                ui.add(Label::new(RichText::new("Signed in to Google, but nothing is shared yet: press “Through Google Drive…” and enter the password for syncing.").color(look.accent_line)).wrap());
+            }
             ui.horizontal(|ui| {
                 if look::small_button(ui, &look, "Through a folder…").clicked()
                     && let Some(folder) = pick_folder(self.window)
@@ -703,6 +734,17 @@ impl App {
                 }
             });
         }
-        crate::settings::note(ui, "Shares the watch history, favourites, categories and most settings. A folder is one that a program of yours, such as OneDrive or Syncthing, keeps the same on several computers. Everything is encrypted with your password before it is written there, and nothing goes anywhere else. Devices can be used in any order, also without a connection: the latest of each counts, and what only one of them knows is never lost.");
+        crate::settings::note(ui, "This is your backup too: a restore point from before each of the last seven days of use, and one for each of the last months, are kept beside it, in case somebody deletes something or watches on in your place.");
+        crate::settings::note(ui, "Shares the watch history, favourites, categories and most settings. A folder is one that a program of yours, such as OneDrive or Syncthing, keeps the same on several computers. Everything is encrypted with your password before it is written there, and nothing goes anywhere else. It needs the same Google account and the same password on every device. Devices can be used in any order, also without a connection: the latest of each counts, and what only one of them knows is never lost.");
+        crate::settings::title(ui, &look, "Without syncing");
+        ui.horizontal(|ui| {
+            if look::small_button(ui, &look, "Save it all to a file…").clicked() {
+                self.ask(Ask::Backup);
+            }
+            if look::small_button(ui, &look, "Bring it back from a file…").clicked() {
+                self.ask(Ask::Restore);
+            }
+        });
+        crate::settings::note(ui, "The same things in one encrypted file, to keep where you like.");
     }
 }

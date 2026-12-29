@@ -221,11 +221,4 @@ pub fn label(ui: &mut Ui, text: &str, width: Option<f32>, height: f32) {
     ui.painter().galley(pos2(rect.left(), rect.center().y - g.size().y / 2.0), g, Color32::PLACEHOLDER);
 }
 
-/// "1 channel", "1,284 channels"
-pub fn counted(n: usize, one: &str) -> String {
-    match (n, one) {
-        (1, _) => format!("1 {one}"),
-        (_, "series") => format!("{} series", count(n)),
-        _ => format!("{} {one}s", count(n)),
-    }
-}
+pub use ipanatv_core::library::counted;

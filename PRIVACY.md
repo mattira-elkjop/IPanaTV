@@ -19,17 +19,17 @@ These services handle what they receive by their own privacy policies.
 Syncing through Google Drive is a choice, and is off until you turn it on. It keeps your watch history the same on your devices.
 
 - **What the app can reach.** It asks Google for one permission only, `drive.file`: files that the app has made itself. It can't see, change or delete any other file of yours. It does not ask for your name, email address or contacts.
-- **What it stores there.** One file, `IPanaTV.sync`, with your watch history, favourites, categories and most settings. Your playlists' links and logins are in it only if you turn that on yourself.
-- **How it is protected.** The file is encrypted with your sync password before it leaves your device. Neither Google nor we can read it, and nobody can bring the password back.
+- **What it stores there.** One file, `IPanaTV.sync`, with your watch history, favourites, categories and most settings, and by a number that says nothing else how many of your devices take part. Beside it restore points, `IPanaTV before <day>.backup`: earlier copies of that file, one for each of the last seven days of use, one for each of the last months, and up to three from before you went back to one. Your playlists' links and logins are in these files only if you turn that on yourself. If you turn it off again, files without them take their place, and those that had them are deleted.
+- **How it is protected.** The files are encrypted with your sync password before they leave your device. Neither Google nor we can read them, and nobody can bring the password back.
 - **What it is used for.** Only for showing you the same on your own devices. It is never sold, shared, used for advertising, or given to anyone else.
 - **The access to your Drive** is kept encrypted on your device. It goes nowhere but to Google.
 
 ### Stopping and deleting
 - Turning the sync off in the app deletes the access to your Drive from that device. Your other devices go on syncing. To take the access away from all of them, remove IPanaTV at <https://myaccount.google.com/connections>.
-- The file stays in your Drive, for your other devices. You see it there like any other file, and can delete it when you no longer sync.
+- The files stay in your Drive, for your other devices. You see them there like any others, and can delete them when you no longer sync.
 
 ## Backup files and syncing through a folder
-Both are encrypted with your password and are written only to where you choose. A backup has your playlists' links and logins in it, on Windows only if you leave that ticked. If the place you choose belongs to a service such as OneDrive, that service stores the encrypted file.
+Both are encrypted with your password and are written only to where you choose. You choose whether your playlists' links and logins are in a backup file, and in what is synced. A folder that is synced has restore points too. If the place you choose belongs to a service such as OneDrive, that service stores the encrypted file.
 
 ## Changes and questions
 Changes to this policy are made on this page, and its [history](https://github.com/mattira-elkjop/IPanaTV/commits/main/PRIVACY.md) shows them all. Ask questions in the [issues](https://github.com/mattira-elkjop/IPanaTV/issues), which are public, so leave out links and logins.

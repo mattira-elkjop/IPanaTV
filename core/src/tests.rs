@@ -2168,6 +2168,254 @@ fn position(lib: &crate::library::Library, rest: &str) -> Option<i64> {
     lib.history.get(&format!("{}/{rest}", lib.account.id)).map(|e| e.position)
 }
 
+/// The provider has several addresses, or a device has the playlist as a file. Nothing tells then that
+/// it is the same one, so the user does.
+fn one_playlist_with_two_addresses(dir: &std::path::Path) {
+    use crate::sync::{Place, Sync};
+    let link = |l: &str| m3u(l).who();
+    assert_eq!(link("http://a.test/get.php?username=me@x.fi&password=p"), link("https://A.test:8080/get.php?username=me%40x.fi&password=other"));
+    assert_eq!((link("http://a.test/get.php?username=50%&password=p"), m3u("http://a.test/get.php?username=me&password=p").old_who()), (link("http://a.test/get.php?username=50%25&password=p"), None));
+
+    let folder = dir.join("addresses");
+    std::fs::create_dir_all(&folder).unwrap();
+    let now = crate::now();
+    let on = |lib: &mut crate::library::Library| {
+        let mut s = Sync::default();
+        s.turn_on(lib, Place::Folder(folder.clone()), "a good password", false).unwrap();
+        s
+    };
+    for joined_by_tv in [true, false] {
+        let _ = std::fs::remove_file(folder.join(crate::sync::FILE));
+        let (mut tv, mut pc) = (device("tv"), device("pc"));
+        (pc.account.link, pc.account.name) = ("http://other.test".into(), "Mine".into());
+        pc.settings.accounts = vec![pc.account.clone()];
+        let title = |lib: &crate::library::Library, n: usize| lib.playlist.items().nth(n).unwrap().title.to_string();
+        let first = tv.playlist.items().position(|i| i.url.ends_with("/series/u/p/1.mkv")).unwrap();
+        at(&mut tv, "series/1", 300_000, now - 400);
+        tv.history.entries[0].title = title(&tv, first);
+        at(&mut tv, "series/2", 100_000, now - 100);
+        at(&mut pc, "series/1", 600_000, now - 300);
+        at(&mut pc, "series/2", 50_000, now - 500);
+        tv.own_picks().toggle("tv/live/10", "Ten");
+        pc.own_picks().toggle("pc/live/11", "Eleven");
+        let (mut a, mut b) = (on(&mut tv), on(&mut pc));
+        synced(&mut a, &mut tv);
+        assert!(a.status().contains("no other device"), "{}", a.status());
+        synced(&mut b, &mut pc);
+        synced(&mut a, &mut tv);
+        // Nothing came, and it says why.
+        assert_eq!((position(&tv, "series/1"), position(&pc, "series/1")), (Some(300_000), Some(600_000)));
+        assert!(a.status().contains("not recognised") && b.status().contains("not recognised"), "{}", a.status());
+        let strange = b.strangers(&pc).to_vec();
+        assert_eq!((strange.len(), strange[0].name.as_str(), strange[0].watched, strange[0].known), (1, "Home", 2, 1));
+        // Said on one of them, or on both at once.
+        let who = a.strangers(&tv)[0].who.clone();
+        if joined_by_tv {
+            a.is_the_same(&mut tv, &who);
+        } else {
+            b.is_the_same(&mut pc, &strange[0].who);
+            a.is_the_same(&mut tv, &who);
+        }
+        for _ in 0..2 {
+            synced(&mut a, &mut tv);
+            synced(&mut b, &mut pc);
+        }
+        for (s, lib) in [(&mut a, &mut tv), (&mut b, &mut pc)] {
+            assert_eq!((position(lib, "series/1"), position(lib, "series/2")), (Some(600_000), Some(100_000)));
+            assert_eq!(lib.picks.0[&lib.account.id].favourites.len(), 2);
+            assert!(s.strangers(lib).is_empty() && s.status().contains("with 1 other device"), "{}", s.status());
+        }
+        assert_eq!((pc.settings.accounts[0].link.as_str(), tv.settings.accounts[0].link.as_str()), ("http://other.test", "http://h.test"));
+        // From then on as ever, deletions too, and with logins each keeps its own address.
+        a.set_logins(true);
+        b.set_logins(true);
+        tv.forget("tv/series/2");
+        synced(&mut a, &mut tv);
+        synced(&mut b, &mut pc);
+        synced(&mut a, &mut tv);
+        assert_eq!((position(&pc, "series/2"), pc.settings.accounts[0].link.as_str(), tv.settings.accounts[0].link.as_str()), (None, "http://other.test", "http://h.test"));
+        assert_eq!((pc.settings.accounts.len(), tv.settings.accounts.len()), (1, 1));
+        let quiet = std::fs::read(folder.join(crate::sync::FILE)).unwrap();
+        synced(&mut b, &mut pc);
+        synced(&mut a, &mut tv);
+        assert!(std::fs::read(folder.join(crate::sync::FILE)).unwrap() == quiet);
+        // The address of one device becomes that of the other: nothing of what is shared counts as taken away.
+        let mut late = device("late");
+        late.account.link = "http://third.test".into();
+        late.settings.accounts = vec![late.account.clone()];
+        late.own_picks().toggle("late/live/12", "Twelve");
+        let mut c = on(&mut late);
+        synced(&mut c, &mut late);
+        late.account.link = "http://h.test".into();
+        late.settings.accounts = vec![late.account.clone()];
+        synced(&mut c, &mut late);
+        synced(&mut a, &mut tv);
+        assert_eq!((late.picks.0["late"].favourites.len(), tv.picks.0["tv"].favourites.len(), position(&late, "series/1")), (3, 3, Some(600_000)));
+    }
+}
+
+#[test]
+fn restore_points_grow_old() {
+    use crate::drive::Earlier;
+    let start = chrono::NaiveDate::from_ymd_opt(2026, 12, 29).unwrap();
+    let mut all = vec![];
+    for day in 0..400u64 {
+        // Not every day something is watched.
+        if day % 7 == 3 {
+            continue;
+        }
+        let today = start + chrono::Days::new(day);
+        all.insert(0, Earlier { id: day.to_string(), day: today.format("%Y-%m-%d").to_string() });
+        crate::sync::tidy(&mut all);
+        let ages: Vec<u64> = all.iter().map(|e| day - e.id.parse::<u64>().unwrap()).collect();
+        assert!(all.len() <= 11 && ages.windows(2).all(|w| w[0] < w[1]), "{ages:?}");
+        assert!(ages.len() >= (day as usize * 6 / 7).min(7));
+        if day > 40 {
+            assert!(ages.iter().any(|a| (14..=47).contains(a)), "{day}: {ages:?}");
+        }
+        if day > 105 {
+            assert!(ages.iter().any(|a| (74..=107).contains(a)), "{day}: {ages:?}");
+        }
+    }
+}
+
+/// A mistake is shared like everything else, so there is something to go back to.
+/// Logins that went along are gone from everywhere once the user decides against it on any device.
+fn logins_taken_back(dir: &std::path::Path) {
+    use crate::sync::{FILE, Place, Sync};
+    let folder = dir.join("logins");
+    std::fs::create_dir_all(&folder).unwrap();
+    let (mut tv, mut pc, mut a, mut b) = (device("tv"), device("pc"), Sync::default(), Sync::default());
+    a.turn_on(&mut tv, Place::Folder(folder.clone()), "a good password", true).unwrap();
+    synced(&mut a, &mut tv);
+    b.turn_on(&mut pc, Place::Folder(folder.clone()), "a good password", true).unwrap();
+    at(&mut pc, "movie/7", 100_000, crate::now());
+    synced(&mut b, &mut pc);
+    synced(&mut a, &mut tv);
+    let point = a.earlier()[0].1.clone();
+    // What a new device would get with it.
+    let has = |file: &str| {
+        let mut empty = crate::library::Library { part: Section::All, ..Default::default() };
+        crate::sync::restore(&mut empty, "a good password", &std::fs::read(folder.join(file)).unwrap()).unwrap();
+        !empty.settings.accounts.is_empty()
+    };
+    assert!(has(FILE) && has(&point) && a.logins() && b.logins());
+    std::fs::write(folder.join("IPanaTV before 2020-01-01.backup"), b"from another password").unwrap();
+    b.set_logins(false);
+    synced(&mut b, &mut pc);
+    assert_eq!((b.problem(), has(FILE), has(&point), b.earlier().len()), ("", false, false, 1));
+    for _ in 0..2 {
+        synced(&mut a, &mut tv);
+        synced(&mut b, &mut pc);
+        assert!(!has(FILE) && !has(&point) && !a.logins() && !b.logins());
+    }
+    // The playlists themselves stay, and the point can still be gone back to.
+    assert_eq!((tv.settings.accounts.len(), pc.settings.accounts.len(), a.earlier().len()), (1, 1, 1));
+    // It can be turned on again.
+    a.set_logins(true);
+    synced(&mut a, &mut tv);
+    synced(&mut b, &mut pc);
+    assert!(has(FILE) && a.logins() && !b.logins());
+}
+
+fn earlier_copies(dir: &std::path::Path) {
+    use crate::sync::{FILE, Place, Sync};
+    let folder = dir.join("earlier");
+    std::fs::create_dir_all(&folder).unwrap();
+    let now = crate::now();
+    let (mut tv, mut pc, mut a, mut b) = (device("tv"), device("pc"), Sync::default(), Sync::default());
+    at(&mut tv, "movie/7", 100_000, now - 500);
+    at(&mut tv, "series/1", 200_000, now - 400);
+    tv.own_picks().toggle("tv/live/10", "Ten");
+    a.turn_on(&mut tv, Place::Folder(folder.clone()), "a good password", false).unwrap();
+    synced(&mut a, &mut tv);
+    assert!(a.earlier().is_empty(), "nothing was there before");
+    // The user's own files stay, and of the app's the newest seven days.
+    std::fs::write(folder.join("IPanaTV 2020-01-01.backup"), b"mine").unwrap();
+    let old = |day: usize| folder.join(format!("IPanaTV before 2020-01-{day:02}.backup"));
+    (1..=9).for_each(|d| std::fs::write(old(d), b"rubbish").unwrap());
+    b.turn_on(&mut pc, Place::Folder(folder.clone()), "a good password", false).unwrap();
+    synced(&mut b, &mut pc);
+    let all = b.earlier();
+    assert_eq!((all.len(), all[0].1.contains("before 20"), all[1].0.as_str(), all[6].0.as_str()), (7, true, "Before Thu 09 Jan", "Before Sat 04 Jan"));
+    assert!(!old(3).exists() && old(4).exists() && folder.join("IPanaTV 2020-01-01.backup").exists());
+    // Only the first change of a day makes one.
+    let copy = std::fs::read(folder.join(&all[0].1)).unwrap();
+    // Deleted by mistake, and gone everywhere.
+    pc.forget("pc/movie/7");
+    pc.toggle_favourite("pc/live/10", "Ten");
+    at(&mut pc, "series/1", 700_000, now + 1);
+    synced(&mut b, &mut pc);
+    synced(&mut a, &mut tv);
+    assert_eq!((position(&tv, "movie/7"), tv.picks.0["tv"].favourites.len()), (None, 0));
+    assert!(std::fs::read(folder.join(&all[0].1)).unwrap() == copy && a.earlier() == all);
+    let back = |s: &mut Sync, lib: &mut crate::library::Library, id: &str, exact: bool| {
+        s.go_back(lib, id, exact, || ());
+        for _ in 0..3000 {
+            s.take(lib);
+            if let Some(told) = s.told() {
+                return told;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("no end")
+    };
+    // A copy that can't be read changes nothing.
+    assert!(back(&mut a, &mut tv, &all[1].1, false).starts_with("Nothing was changed"));
+    assert!(position(&tv, "movie/7").is_none());
+    assert!(back(&mut a, &mut tv, &all[0].1, false).contains("is back"));
+    for _ in 0..2 {
+        synced(&mut a, &mut tv);
+        synced(&mut b, &mut pc);
+    }
+    for lib in [&tv, &pc] {
+        // What was watched since stays.
+        assert_eq!((position(lib, "movie/7"), position(lib, "series/1"), lib.picks.0[&lib.account.id].favourites.len()), (Some(100_000), Some(700_000), 1));
+    }
+    assert!(back(&mut b, &mut pc, &all[0].1, false).starts_with("Nothing was missing"));
+    assert!(folder.join(FILE).exists());
+
+    // A child watches a film to its end, starts others and changes things: all of it can be undone.
+    at(&mut pc, "movie/7", 990_000, now + 2);
+    at(&mut pc, "series/2", 300_000, now + 3);
+    pc.settings.skip_intro = !pc.settings.skip_intro;
+    pc.own_picks().toggle("pc/live/11", "Eleven");
+    synced(&mut b, &mut pc);
+    synced(&mut a, &mut tv);
+    assert!(tv.history.get("tv/movie/7").unwrap().done && position(&tv, "series/2").is_some());
+    let skip = tv.settings.skip_intro;
+    // One that can't be read changes nothing here either, and keeps nothing.
+    assert!(back(&mut a, &mut tv, &all[1].1, true).starts_with("Nothing was changed"));
+    std::fs::read_dir(&folder).unwrap().flatten().filter(|f| f.file_name().len() > 35).for_each(|f| std::fs::remove_file(f.path()).unwrap());
+    assert!(back(&mut a, &mut tv, &all[0].1, true).contains("as it was"));
+    for _ in 0..2 {
+        synced(&mut a, &mut tv);
+        synced(&mut b, &mut pc);
+    }
+    for lib in [&tv, &pc] {
+        let id = &lib.account.id;
+        assert_eq!((position(lib, "movie/7"), position(lib, "series/1"), position(lib, "series/2")), (Some(100_000), Some(200_000), None));
+        assert!(!lib.history.get(&format!("{id}/movie/7")).unwrap().done && lib.settings.skip_intro != skip && lib.picks.0[id].favourites.len() == 1);
+    }
+    // And that can be undone as well. Watched to the end since then stays so, as ever.
+    let undo = b.earlier().into_iter().find(|e| e.0.contains(':')).unwrap();
+    // They are named after the second.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    assert!(back(&mut b, &mut pc, &undo.1, true).contains("as it was"));
+    synced(&mut b, &mut pc);
+    synced(&mut a, &mut tv);
+    assert_eq!((tv.history.get("tv/movie/7").unwrap().done, position(&tv, "series/2"), b.earlier().iter().filter(|e| e.0.contains(':')).count()), (true, Some(300_000), 2), "{:?}", b.earlier());
+    // What a device did while it was away, and nobody had seen, is not taken away by that.
+    at(&mut pc, "live/13", 0, now + 4);
+    let first = a.earlier().last().unwrap().1.clone();
+    std::fs::write(folder.join(&first), &copy).unwrap();
+    back(&mut a, &mut tv, &first, true);
+    synced(&mut a, &mut tv);
+    synced(&mut b, &mut pc);
+    synced(&mut a, &mut tv);
+    assert!(position(&pc, "live/13").is_some() && position(&tv, "live/13").is_some() && position(&tv, "series/2").is_none());
+}
+
 fn devices_share_what_was_done(dir: &std::path::Path) {
     use crate::sync::{self, FILE, Place, Sync};
     afresh();
@@ -2344,6 +2592,9 @@ fn devices_share_what_was_done(dir: &std::path::Path) {
         assert!(sync::restore(&mut empty, "for the backup", bad).is_err());
     }
     assert!(sync::restore(&mut empty, "not that one", &saved).is_err() && empty.history.entries.is_empty());
+    one_playlist_with_two_addresses(dir);
+    earlier_copies(dir);
+    logins_taken_back(dir);
     // Off again: the file stays for the others.
     a.turn_off(&mut tv);
     assert!(!a.on() && !tv.sharing && folder.join(FILE).exists() && !tv.history.entries.is_empty());
@@ -2382,14 +2633,15 @@ fn google() -> (String, Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>) {
                 (_, "/token") if text.contains("refresh_token=lasting") => (200, br#"{"access_token":"for-now"}"#.to_vec()),
                 (_, "/token") => (400, br#"{"error":"invalid_grant"}"#.to_vec()),
                 _ if !signed => (401, vec![]),
-                ("GET", p) if p.contains("spaces=drive") && p.contains("appProperties") => (200, format!("{{\"files\":[{}]}}", files.iter().map(|f| format!("{{\"id\":\"{}\"}}", f.0)).collect::<Vec<_>>().join(",")).into_bytes()),
+                ("GET", p) if p.contains("spaces=drive") && p.contains("appProperties") => (200, format!("{{\"files\":[{}]}}", files.iter().map(|f| format!("{{\"id\":\"{}\",\"appProperties\":{{\"day\":\"{}\"}}}}", f.0, f.0.strip_prefix("day").unwrap_or(""))).collect::<Vec<_>>().join(",")).into_bytes()),
                 ("GET", _) => files.iter().find(|f| f.0 == id).map_or((404, vec![]), |f| (200, f.1.clone())),
-                ("POST", _) if text.contains("\"appProperties\":{\"kind\":\"sync\"}") => {
+                ("POST", _) if text.contains("\"appProperties\":{\"kind\":") => {
                     made += 1;
                     let mark = b"application/octet-stream\r\n\r\n";
                     let from = body.windows(mark.len()).position(|w| w == mark).unwrap() + mark.len();
                     let end = body.windows(6).rposition(|w| w == b"\r\n--ip").unwrap();
-                    files.push((format!("file{made}"), body[from..end].to_vec()));
+                    let id = text.split_once("\"day\":\"").map_or(format!("file{made}"), |(_, d)| format!("day{}", &d[..10]));
+                    files.push((id, body[from..end].to_vec()));
                     (200, b"{}".to_vec())
                 }
                 ("PATCH", _) => files.iter_mut().find(|f| f.0 == id).map_or((404, vec![]), |f| {
@@ -2419,6 +2671,8 @@ fn a_drive_between_devices() {
         s.sign_in(|| ());
         let mut code = String::new();
         for _ in 0..500 {
+            // Looking whether it is open must not take its end away, or nobody asks for the password.
+            assert!(s.is_signing() && s.is_signing());
             match s.signing() {
                 Some(Step::Done(_)) => return code,
                 Some(Step::Code { code: c, .. }) => code = c,
@@ -2441,7 +2695,7 @@ fn a_drive_between_devices() {
     assert_eq!((a.problem(), files.lock().unwrap().len()), ("", 1));
     synced(&mut b, &mut pc);
     synced(&mut a, &mut tv);
-    assert_eq!((position(&tv, "series/1"), position(&pc, "movie/7"), files.lock().unwrap().len()), (Some(200_000), Some(100_000), 1));
+    assert_eq!((position(&tv, "series/1"), position(&pc, "movie/7"), files.lock().unwrap().iter().filter(|f| f.0.starts_with("file")).count()), (Some(200_000), Some(100_000), 1));
     // On a TV the whole way, by its questions. No playlist goes along unless the user turns that on.
     let mut third = crate::tv::Tv::default();
     third.lib = device("third");
@@ -2460,8 +2714,29 @@ fn a_drive_between_devices() {
     at(&mut tv, "series/2", 300_000, now);
     synced(&mut a, &mut tv);
     synced(&mut b, &mut pc);
-    assert_eq!((files.lock().unwrap().len(), position(&pc, "series/2")), (1, Some(300_000)));
+    assert_eq!((files.lock().unwrap().iter().filter(|f| !f.0.starts_with("day")).count(), position(&pc, "series/2")), (1, Some(300_000)));
     assert!(!files.lock().unwrap()[0].1.windows(4).any(|w| w == b"live"));
+    // Logins that are taken back leave no changed file, of which Google would keep the old contents.
+    b.set_logins(true);
+    synced(&mut b, &mut pc);
+    let ids = || files.lock().unwrap().iter().map(|f| f.0.clone()).collect::<Vec<_>>();
+    let before = ids();
+    b.set_logins(false);
+    synced(&mut b, &mut pc);
+    let after = ids();
+    assert_eq!((b.problem(), after.len(), after.iter().any(|f| f.starts_with("file") && before.contains(f))), ("", before.len(), false));
+    // Restore points in the Drive.
+    let point = b.earlier()[0].1.clone();
+    pc.forget("pc/series/2");
+    b.go_back(&mut pc, &point, false, || ());
+    for _ in 0..500 {
+        b.take(&mut pc);
+        if let Some(told) = b.told() {
+            assert!(!told.starts_with("Nothing was changed"), "{told}");
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     // Opened again it is still on. Without access it says so, and nothing is lost.
     let mut again = Sync::load();
     assert!(again.on() && again.signed_in());

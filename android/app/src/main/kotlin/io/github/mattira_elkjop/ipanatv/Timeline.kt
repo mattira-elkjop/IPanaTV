@@ -32,12 +32,6 @@ class Timeline(context: Context, private val look: Look, private val name: (Canv
     var hold: (Int) -> Unit = {}
     var moved: () -> Unit = {}
     var edge: () -> Unit = {}
-    /** Something plays behind it, so that it is a little transparent. */
-    var over = false
-        set(on) {
-            field = on
-            invalidate()
-        }
 
     /** The time at the left edge, or 0 for now. */
     private var from = 0L
@@ -194,7 +188,7 @@ class Timeline(context: Context, private val look: Look, private val name: (Canv
         look.text(c, 10 * dp, HEAD * dp / 2, names - 20 * dp, today, 15f, look.text, true)
         var t = l
         while (t < end) {
-            look.text(c, x(t) + 4 * dp, HEAD * dp / 2, 80 * dp, at(t), 14f, if (over) look.text else look.muted)
+            look.text(c, x(t) + 4 * dp, HEAD * dp / 2, 80 * dp, at(t), 14f, look.muted)
             t += HALF
         }
         // Whole rows only, with the chosen one always among them and one more in sight.
@@ -205,12 +199,11 @@ class Timeline(context: Context, private val look: Look, private val name: (Canv
             val y = HEAD * dp + (row - top) * step
             val on = row == at
             box.set(0f, y, names - 6 * dp, y + HEIGHT * dp)
-            if (over && !on) look.fill(c, box, through(look.panel), 7f)
             name(c, box, row, on)
             val all = shows(row) ?: continue
             if (all.none { it.start < end }) {
                 box.set(names, y, width.toFloat(), y + HEIGHT * dp)
-                look.fill(c, box, through(look.panel), 6f)
+                look.fill(c, box, look.panel, 6f)
                 look.text(c, names + 10 * dp, box.centerY(), 300 * dp, "Nothing is listed", 14f, look.muted)
                 if (on && isFocused) look.frame(c, box, look.accentLine, 2f, 6f)
                 continue
@@ -221,7 +214,7 @@ class Timeline(context: Context, private val look: Look, private val name: (Canv
                 if (box.width() < 2 * dp) continue
                 val live = p.start <= time && time < p.stop
                 val chosen = on && p.start == start
-                look.fill(c, box, if (chosen) look.raised else through(if (live) look.raised else look.panel), 6f)
+                look.fill(c, box, if (chosen || live) look.raised else look.panel, 6f)
                 if (live) {
                     // Behind the text, so that it can be read.
                     val here = x(time)
@@ -234,8 +227,6 @@ class Timeline(context: Context, private val look: Look, private val name: (Canv
             }
         }
     }
-
-    private fun through(color: Int) = if (over) (color and 0xFFFFFF) or 0xB4000000.toInt() else color
 
     private val red = android.graphics.Paint().apply { color = look.alert }
 

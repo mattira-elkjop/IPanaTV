@@ -127,6 +127,14 @@ fn sign_in(tell: &dyn Fn(Step), stop: &AtomicBool) -> Result<String, String> {
 /// Says that the user has to sign in again.
 pub const SIGN_IN: &str = "Google asks for a new sign-in";
 
+/// A copy of what was shared, from before a day.
+#[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq, Debug)]
+pub struct Earlier {
+    pub id: String,
+    /// Such as 2026-12-29.
+    pub day: String,
+}
+
 /// The user's folder, open for a few minutes.
 pub struct Drive {
     token: String,
@@ -156,11 +164,17 @@ impl Drive {
 
     /// The app's files there, the oldest first. A mark that only the app sees tells them, so they can be
     /// renamed and moved. Two devices may have begun at the same moment.
-    pub fn files(&self) -> Result<Vec<String>, String> {
-        let query = format!("spaces=drive&orderBy=createdTime&pageSize=20&fields=files(id)&q={}", escape("appProperties has { key='kind' and value='sync' } and trashed=false"));
+    /// The second are the earlier copies, each with the day that it is from before.
+    pub fn files(&self) -> Result<(Vec<String>, Vec<Earlier>), String> {
+        let query = format!("spaces=drive&orderBy=createdTime&pageSize=100&fields=files(id,appProperties)&q={}", escape("(appProperties has { key='kind' and value='sync' } or appProperties has { key='kind' and value='earlier' }) and trashed=false"));
         let v: Value = serde_json::from_slice(&self.ask("GET", &format!("/drive/v3/files?{query}"), "", &[])?).map_err(|_| "Google Drive gave an unexpected answer")?;
         let list = v["files"].as_array().ok_or("Google Drive gave an unexpected answer")?;
-        Ok(list.iter().map(|f| text(f, "id")).filter(|id| !id.is_empty()).collect())
+        let (mut files, mut earlier) = (vec![], vec![]);
+        for f in list.iter().filter(|f| !text(f, "id").is_empty()) {
+            let (id, day) = (text(f, "id"), text(&f["appProperties"], "day"));
+            if day.is_empty() { files.push(id) } else { earlier.push(Earlier { id, day }) }
+        }
+        Ok((files, earlier))
     }
 
     pub fn read(&self, id: &str) -> Result<Vec<u8>, String> {
@@ -169,11 +183,19 @@ impl Drive {
 
     /// Writes into this file, or a new one.
     pub fn write(&self, id: Option<&str>, bytes: &[u8]) -> Result<(), String> {
-        const EDGE: &str = "ipanatv-7f3a90c1d5";
         if let Some(id) = id {
             return self.ask("PATCH", &format!("/upload/drive/v3/files/{}?uploadType=media", escape(id)), "application/octet-stream", bytes).map(drop);
         }
-        let about = format!("{{\"name\":\"{NAME}\",\"description\":\"Keeps IPanaTV the same on your devices. It is encrypted with your sync password.\",\"appProperties\":{{\"kind\":\"sync\"}}}}");
+        self.add(&format!("{{\"name\":\"{NAME}\",\"description\":\"Keeps IPanaTV the same on your devices. It is encrypted with your sync password.\",\"appProperties\":{{\"kind\":\"sync\"}}}}"), bytes)
+    }
+
+    /// Keeps an earlier copy.
+    pub fn keep(&self, name: &str, day: &str, bytes: &[u8]) -> Result<(), String> {
+        self.add(&format!("{{\"name\":\"{name}\",\"description\":\"What IPanaTV knew before that day, to go back to. It is encrypted with your sync password.\",\"appProperties\":{{\"kind\":\"earlier\",\"day\":\"{day}\"}}}}"), bytes)
+    }
+
+    fn add(&self, about: &str, bytes: &[u8]) -> Result<(), String> {
+        const EDGE: &str = "ipanatv-7f3a90c1d5";
         let head = format!("--{EDGE}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{about}\r\n--{EDGE}\r\nContent-Type: application/octet-stream\r\n\r\n");
         let body = [head.as_bytes(), bytes, format!("\r\n--{EDGE}--\r\n").as_bytes()].concat();
         self.ask("POST", "/upload/drive/v3/files?uploadType=multipart", &format!("multipart/related; boundary={EDGE}"), &body).map(drop)

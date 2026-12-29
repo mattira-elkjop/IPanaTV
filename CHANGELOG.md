@@ -1,5 +1,19 @@
 # Changes
 
+## 1.12.0
+
+- **Fixed on Windows: after signing in to Google, the app did not ask for the password for syncing**, so that nothing was shared although it seemed to be connected. It asks now, and the page says so when the password is missing
+- **When the sync shows nothing from your other device, it says why**: how many devices take part, and whether the playlist of another one was not recognised as yours. That happens when the provider has several addresses, or one device has the playlist as a file
+- **Join two playlists that are the same** with one press, on either device: Settings, **Backup and sync** on Windows, and **Sync with Google Drive** on the TV. The watch history, favourites and categories of both are then on both, and nothing is lost
+- **The sync is your backup now, with restore points**: one from before each of the last seven days of use, and one for each of the last months, so that there is always one from about a month ago and one from about three once you have used it for that long. Bring back only what is missing, or make everything as it was then, resume points and watched marks too, if somebody watched on in your place. How it was before you went back is kept as well
+- **Logins stay out of it unless you want them in**: when you untick the playlists' logins, they are now taken out of the restore points too, and your other devices stop sharing theirs
+- M3U links whose username has a sign such as @ in it are recognised on the other device
+
+On Android TV also:
+- **The channel plays in a small box at the top right of the guide**, no longer behind it, with the title and description to its left. OK on that channel fills the screen
+- **Back leads to the channel that plays** after you have looked around in the guide. Back once more shows the guide with that channel chosen
+- Saving everything to a file asks whether the playlists' logins shall be in it
+
 ## 1.11.0
 
 - **Continue is where it belongs**: it is the first entry under Movies and under Series, with the watch history of each below it, and no longer a place of its own. Programmes of the past that you left before the end are under Movies

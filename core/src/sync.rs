@@ -6,7 +6,7 @@
 //! devices can meet in any order and as often as they like, and none overwrites what another has done.
 //! A deletion is a cell too: what is merely missing somewhere was lost there, and comes back.
 use crate::accounts::Account;
-use crate::drive::{Drive, SignIn, Step};
+use crate::drive::{Earlier, Drive, SignIn, Step};
 use crate::library::Library;
 use crate::store::{self, Favourite, Folder, Picks, Settings, Watched};
 use crate::{now, secret};
@@ -54,6 +54,33 @@ struct List {
 pub struct Bundle {
     lists: BTreeMap<String, List>,
     settings: Cells,
+    /// Playlists that the user has called the same although nothing in their addresses tells so: the
+    /// one is kept under the other.
+    same: Cells,
+    /// The devices that take part, by a number that says nothing else.
+    devices: Cells,
+    /// When the user last decided that no logins go along. Those from before that are dropped everywhere.
+    no_logins: i64,
+    /// When the user last made everything as it was once. What was watched to the end before that
+    /// may count as not watched again.
+    back: i64,
+}
+
+/// A playlist of another device that is none of those here.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Stranger {
+    pub who: String,
+    pub name: String,
+    /// How many titles were watched there, and how many of those are in the playlist in use here.
+    pub watched: usize,
+    pub known: usize,
+}
+
+impl Stranger {
+    /// What to tell about it.
+    pub fn text(&self) -> String {
+        format!("“{}” from another device is not recognised as a playlist of this one. {} watched there, {} of them in the playlist open here", self.name, crate::library::counted(self.watched, "title"), self.known)
+    }
 }
 
 /// What came in and has changed something here.
@@ -67,6 +94,9 @@ pub struct Change {
 }
 
 impl Change {
+    fn and(self, c: Self) -> Self {
+        Self { lists: self.lists || c.lists, settings: self.settings || c.settings, accounts: self.accounts || c.accounts }
+    }
     pub fn any(self) -> bool {
         self != Self::default()
     }
@@ -177,7 +207,7 @@ fn newer(mine: &Cell, theirs: &Cell) -> Cell {
     if (mine.t, &mine.v) >= (theirs.t, &theirs.v) { mine.clone() } else { theirs.clone() }
 }
 
-fn join_cells(mine: &mut Cells, theirs: &Cells) {
+fn join_cells(mine: &mut Cells, theirs: &Cells, back: i64) {
     for (key, cell) in theirs {
         let Some(own) = mine.get_mut(key) else {
             mine.insert(key.clone(), cell.clone());
@@ -189,14 +219,82 @@ fn join_cells(mine: &mut Cells, theirs: &Cells) {
         let (mut best, both) = (newer(own, cell), !own.v.is_empty() && !cell.v.is_empty());
         // Watched to the end on one device stays so, also if another one is at the beginning again.
         if key.starts_with("seen/") && both && let (Some(a), Some(b), Some(mut e)) = (read::<Watched>(&own.v), read::<Watched>(&cell.v), read::<Watched>(&best.v)) {
-            e.done = a.done || b.done;
+            e.done |= a.done && own.t > back || b.done && cell.t > back;
             best.v = json(&e);
         }
         *own = best;
     }
 }
 
+fn join_list(mine: &mut List, theirs: &List, back: i64) {
+    // Any name will do, if all devices come to the same one.
+    if mine.name.is_empty() || !theirs.name.is_empty() && theirs.name < mine.name {
+        mine.name = theirs.name.clone();
+    }
+    mine.login = newer(&mine.login, &theirs.login);
+    join_cells(&mut mine.cells, &theirs.cells, back);
+}
+
 impl Bundle {
+    /// What a playlist is kept under.
+    fn kept(&self, who: &str) -> String {
+        let mut at = who;
+        // Always to a smaller one, so that it ends.
+        while let Some(c) = self.same.get(at).filter(|c| !c.v.is_empty() && c.v.as_str() < at) {
+            at = &c.v;
+        }
+        at.into()
+    }
+    fn whose(&self, a: &Account) -> String {
+        self.kept(&a.who())
+    }
+
+    fn link(&mut self, one: &str, other: &str) {
+        let (a, b) = (self.kept(one), self.kept(other));
+        if a != b {
+            self.same.insert(a.clone().max(b.clone()), Cell { v: a.min(b), t: now() });
+            self.fold();
+        }
+    }
+
+    /// Puts playlists that are the same into one.
+    fn fold(&mut self) {
+        for who in self.same.keys().cloned().collect::<Vec<_>>() {
+            let to = self.kept(&who);
+            if to != who && let Some(list) = self.lists.remove(&who) {
+                join_list(self.lists.entry(to).or_default(), &list, self.back);
+            }
+        }
+    }
+
+    /// Makes everything as it was in `then`, which the other devices follow as if the user had done it by
+    /// hand. Playlists that came since are left alone.
+    fn go_back(&mut self, mut then: Bundle) {
+        let time = now();
+        then.same = self.same.clone();
+        then.fold();
+        let mut back = time;
+        let mut turn = |mine: &mut Cells, then: &Cells| {
+            for (key, cell) in mine.iter_mut() {
+                let v = then.get(key).map_or("", |c| &c.v);
+                if cell.v != v {
+                    // Also if the clock of the device where it was watched is ahead.
+                    let last = read::<Watched>(&cell.v).map_or(0, |e| e.last);
+                    *cell = Cell { v: v.into(), t: time.max(cell.t + 1).max(last) };
+                    back = back.max(cell.t);
+                }
+            }
+            for (key, c) in then.iter().filter(|(_, c)| !c.v.is_empty()) {
+                mine.entry(key.clone()).or_insert_with(|| Cell { v: c.v.clone(), t: time });
+            }
+        };
+        turn(&mut self.settings, &then.settings);
+        for (who, list) in &then.lists {
+            turn(&mut self.lists.entry(who.clone()).or_default().cells, &list.cells);
+        }
+        self.back = back;
+    }
+
     /// Writes down what has changed on this device since the last time. True if something has.
     pub fn note(&mut self, lib: &Library, logins: bool) -> bool {
         let time = now();
@@ -208,13 +306,16 @@ impl Bundle {
         }
         for account in &lib.settings.accounts {
             let id = &account.id;
-            let list = self.lists.entry(account.who()).or_default();
+            let who = self.whose(account);
+            let list = self.lists.entry(who).or_default();
             if list.name.is_empty() {
                 list.name = account.title().to_string();
             }
-            let login = if logins { json(&Account { id: String::new(), expires: None, ..account.clone() }) } else { list.login.v.clone() };
+            // Joined playlists have an address on each device, and only one can go along.
+            let another = read::<Account>(&list.login.v).is_some_and(|a| a.who() != account.who());
+            let login = if logins && !another { json(&Account { id: String::new(), expires: None, ..account.clone() }) } else { list.login.v.clone() };
             if list.login.v != login {
-                (list.login, changed) = (Cell { v: login, t: time }, true);
+                (list.login, changed) = (Cell { v: login, t: time.max(self.no_logins + 1) }, true);
             }
             let first = if list.cells.is_empty() { BEFORE } else { time };
             // The same for favourites and categories: then nothing counts as taken away.
@@ -243,16 +344,25 @@ impl Bundle {
 
     /// Takes in what another device has written.
     pub fn join(&mut self, other: &Bundle) {
-        join_cells(&mut self.settings, &other.settings);
+        self.back = self.back.max(other.back);
+        self.no_logins = self.no_logins.max(other.no_logins);
+        join_cells(&mut self.settings, &other.settings, 0);
+        join_cells(&mut self.same, &other.same, 0);
+        join_cells(&mut self.devices, &other.devices, 0);
         for (who, theirs) in &other.lists {
-            let mine = self.lists.entry(who.clone()).or_default();
-            // Any will do, if all devices come to the same one.
-            if mine.name.is_empty() || !theirs.name.is_empty() && theirs.name < mine.name {
-                mine.name = theirs.name.clone();
-            }
-            mine.login = newer(&mine.login, &theirs.login);
-            join_cells(&mut mine.cells, &theirs.cells);
+            join_list(self.lists.entry(who.clone()).or_default(), theirs, self.back);
         }
+        self.fold();
+        self.drop_logins();
+    }
+
+    /// Takes out the logins from before the user decided against them. True if there were any.
+    fn drop_logins(&mut self) -> bool {
+        let mut any = false;
+        for l in self.lists.values_mut().filter(|l| !l.login.v.is_empty() && l.login.t <= self.no_logins) {
+            (l.login, any) = (Cell { v: String::new(), t: self.no_logins }, true);
+        }
+        any
     }
 
     /// Call it when something has been shared: from now on it is no longer from before. Also forgets
@@ -273,7 +383,7 @@ impl Bundle {
         let mut change = Change::default();
         for (who, list) in &self.lists {
             let login = || read::<Account>(&list.login.v).filter(|_| add(who));
-            match lib.settings.accounts.iter().position(|a| a.who() == *who) {
+            match lib.settings.accounts.iter().position(|a| self.whose(a) == *who) {
                 None => {
                     // Only what would also be accepted when it is typed.
                     if let Some(mut a) = login().filter(|a| crate::data::is_web_link(&a.link)) {
@@ -286,7 +396,7 @@ impl Bundle {
                     }
                 }
                 Some(n) => {
-                    if let Some(new) = login() {
+                    if let Some(new) = login().filter(|new| new.who() == lib.settings.accounts[n].who()) {
                         let old = &mut lib.settings.accounts[n];
                         let new = Account { id: old.id.clone(), expires: old.expires, ..new };
                         if *old != new {
@@ -314,7 +424,7 @@ impl Bundle {
         }
         let (mut watched, mut deleted, mut picked) = (false, false, false);
         for a in lib.settings.accounts.clone() {
-            let Some(list) = self.lists.get(&a.who()) else { continue };
+            let Some(list) = self.lists.get(&self.whose(&a)) else { continue };
             let alive: BTreeMap<String, String> = list.cells.iter().filter(|(k, c)| !k.starts_with("seen/") && !c.v.is_empty()).map(|(k, c)| (k.clone(), c.v.clone())).collect();
             if alive != lib.picks.0.get(&a.id).map(|p| picks_of(&a.id, p)).unwrap_or_default() {
                 put_picks(&a.id, &list.cells, lib.picks.0.entry(a.id.clone()).or_default());
@@ -391,15 +501,19 @@ pub fn backup(lib: &Library, password: &str, logins: bool) -> Result<Vec<u8>, St
 /// Brings back what is in a backup. It only adds: what has been watched since stays as it is.
 /// Returns what has changed, and the names of playlists that are not here and came without a login.
 pub fn restore(lib: &mut Library, password: &str, bytes: &[u8]) -> Result<(Change, Vec<String>), String> {
-    let mut saved = Bundle::open(password, bytes)?;
-    let mut mine = Bundle::default();
+    bring_in(lib, Bundle::open(password, bytes)?, Cells::new(), true)
+}
+
+/// `same` are the playlists that are known to be the same by now.
+fn bring_in(lib: &mut Library, mut saved: Bundle, same: Cells, logins: bool) -> Result<(Change, Vec<String>), String> {
+    let mut mine = Bundle { same, ..Default::default() };
     mine.note(lib, false);
     // A backup knows nothing of later deletions, and brings none.
     saved.settings.retain(|_, c| !c.v.is_empty());
     saved.lists.values_mut().for_each(|l| l.cells.retain(|_, c| !c.v.is_empty()));
     mine.join(&saved);
-    let change = mine.put(lib, |_| true);
-    let missing = mine.lists.iter().filter(|(who, _)| !lib.settings.accounts.iter().any(|a| a.who() == **who)).map(|(_, l)| l.name.clone()).collect();
+    let change = mine.put(lib, |_| logins);
+    let missing = mine.lists.iter().filter(|(who, _)| !lib.settings.accounts.iter().any(|a| mine.whose(a) == **who)).map(|(_, l)| l.name.clone()).collect();
     Ok((change, missing))
 }
 
@@ -430,16 +544,33 @@ struct State {
     /// Playlists that were here, and those that were removed here and must not come back.
     here: BTreeSet<String>,
     removed: BTreeSet<String>,
+    /// This one among the devices.
+    device: String,
+    /// When it was chosen here whether logins go along.
+    decided: i64,
+    /// Logins have to be taken out of the restore points still.
+    clean: bool,
+    /// What can be gone back to, the newest first.
+    earlier: Vec<Earlier>,
 }
 
 /// Keeps this device in step with the user's others.
 #[derive(Default)]
 pub struct Sync {
     state: State,
-    running: Option<mpsc::Receiver<Result<Bundle, String>>>,
+    running: Option<mpsc::Receiver<Result<(Bundle, Vec<Earlier>), String>>>,
+    /// An earlier copy on its way here, and whether all shall be as it was then.
+    fetching: Option<(mpsc::Receiver<Result<Vec<u8>, String>>, bool)>,
+    /// How going back has ended, until it was told.
+    said: String,
     signing: Option<SignIn>,
     next: Option<Instant>,
     problem: String,
+    /// What came in before the devices have met.
+    came: Change,
+    strangers: Vec<Stranger>,
+    /// What those were worked out from.
+    looked: Option<(usize, i64, String)>,
 }
 
 impl Sync {
@@ -456,19 +587,31 @@ impl Sync {
     pub fn logins(&self) -> bool {
         self.state.logins
     }
-    /// Whether the playlists' logins go along. Without them, those that were shared are taken out.
+    /// Whether the playlists' logins go along. Once that is turned off, those that were shared are taken
+    /// out of the shared file and the restore points, and the other devices stop sharing theirs.
     pub fn set_logins(&mut self, on: bool) {
         let s = &mut self.state;
         s.logins = on;
+        // Always later than the last decision, also within the same second.
+        s.decided = now().max(s.bundle.no_logins + 1);
         if !on {
-            s.bundle.lists.values_mut().filter(|l| !l.login.v.is_empty()).for_each(|l| l.login = Cell { v: String::new(), t: now() });
+            let last = s.bundle.lists.values().map(|l| l.login.t).max().unwrap_or(0);
+            s.bundle.no_logins = s.decided.max(last);
+            s.bundle.drop_logins();
+            s.clean = true;
         }
         s.unsent = true;
+        // An exchange on its way does not know of it yet.
+        self.running = None;
         self.next = Some(Instant::now());
         self.save();
     }
     pub fn busy(&self) -> bool {
         self.running.is_some()
+    }
+    /// Something is on its way that `take` brings in.
+    pub fn waits(&self) -> bool {
+        self.busy() || self.fetching.is_some()
     }
     pub fn problem(&self) -> &str {
         &self.problem
@@ -485,8 +628,55 @@ impl Sync {
             _ if self.busy() => "Syncing…".into(),
             _ if !self.problem.is_empty() => format!("{}. It is tried again later", self.problem),
             _ if self.state.last == 0 => "Not synced yet".into(),
-            _ => format!("Synced {}", crate::when(self.state.last, "%a %d %b, %H:%M")),
+            _ => {
+                let others = self.state.bundle.devices.keys().filter(|d| **d != self.state.device).count();
+                let with = match others {
+                    _ if !self.strangers.is_empty() => "but a playlist of another device was not recognised".into(),
+                    0 => "no other device seen yet".into(),
+                    n => format!("with {}", crate::library::counted(n, "other device")),
+                };
+                format!("Synced {}, {with}", crate::when(self.state.last, "%a %d %b, %H:%M"))
+            }
         }
+    }
+
+    /// Playlists of other devices that are none of those here, so that what was watched in them is
+    /// not shown. With only one playlist everywhere it is most likely the same one.
+    pub fn strangers(&mut self, lib: &Library) -> &[Stranger] {
+        let now = (lib.playlist.len(), self.state.last, lib.account.id.clone());
+        if self.looked.as_ref() != Some(&now) {
+            self.looked = Some(now);
+            let bundle = &self.state.bundle;
+            let here: Vec<String> = lib.settings.accounts.iter().map(|a| bundle.whose(a)).collect();
+            let others = bundle.lists.iter().filter(|(who, l)| self.on() && !here.contains(who) && l.cells.values().any(|c| !c.v.is_empty()));
+            let seen: Vec<(Stranger, BTreeMap<String, String>)> = others.map(|(who, l)| {
+                let seen: BTreeMap<_, _> = l.cells.iter().filter_map(|(k, c)| Some((k.strip_prefix("seen/")?.to_string(), read::<Watched>(&c.v)?.title))).collect();
+                (Stranger { who: who.clone(), name: if l.name.is_empty() { "Playlist".into() } else { l.name.clone() }, watched: seen.len(), known: 0 }, seen)
+            }).collect();
+            self.strangers = seen.into_iter().map(|(mut s, seen)| {
+                let titles: HashSet<&str> = seen.values().map(String::as_str).collect();
+                let same = |i: &crate::data::Item| titles.contains(i.title) && seen.get(&crate::data::key("", i.url)[1..]).is_some_and(|t| t == i.title);
+                s.known = lib.playlist.items().filter(same).count();
+                s
+            }).collect();
+        }
+        &self.strangers
+    }
+
+    /// The user says that this one is the playlist in use here: what was done in either is done in both.
+    pub fn is_the_same(&mut self, lib: &mut Library, who: &str) -> Change {
+        self.note(lib);
+        let own = self.state.bundle.whose(&lib.account);
+        self.state.bundle.link(&own, who);
+        // At once, or else what is missing here would count as taken away.
+        let change = self.state.bundle.put(lib, |_| false);
+        self.state.here = lib.settings.accounts.iter().map(|a| self.state.bundle.whose(a)).collect();
+        known(lib, false, |_| true);
+        self.state.unsent = true;
+        // An exchange on its way does not know of it yet.
+        (self.running, self.next, self.looked) = (None, Some(Instant::now()), None);
+        self.save();
+        change
     }
 
     fn save(&mut self) {
@@ -502,6 +692,12 @@ impl Sync {
     pub fn stop_signing(&mut self) {
         self.signing = None;
     }
+    /// Whether a sign-in is open. Unlike `signing` it leaves its end for the one that acts on it.
+    pub fn is_signing(&self) -> bool {
+        self.signing.is_some()
+    }
+    /// How the sign-in goes. That it is done is told once: only the one that then asks for the
+    /// password may call this.
     pub fn signing(&mut self) -> Option<Step> {
         let step = self.signing.as_ref()?.step();
         if let Step::Done(access) = &step {
@@ -531,6 +727,7 @@ impl Sync {
         }
         let s = &mut self.state;
         (s.place, s.password, s.logins, s.last, s.unsent) = (place, password.into(), logins, 0, true);
+        s.decided = if logins { now() } else { 0 };
         (self.running, self.next) = (None, Some(Instant::now()));
         self.problem.clear();
         lib.sharing = true;
@@ -542,7 +739,8 @@ impl Sync {
     /// The access to a Drive is deleted here, but not given back to Google: the user's other devices
     /// share that permission, and would be signed out too.
     pub fn turn_off(&mut self, lib: &mut Library) {
-        *self = Self::default();
+        let device = std::mem::take(&mut self.state.device);
+        *self = Self { state: State { device, ..Default::default() }, ..Default::default() };
         lib.sharing = false;
         lib.gone.0.clear();
         lib.gone.save();
@@ -574,8 +772,23 @@ impl Sync {
     }
 
     fn note(&mut self, lib: &mut Library) {
-        let here: BTreeSet<String> = lib.settings.accounts.iter().map(Account::who).collect();
         let s = &mut self.state;
+        if s.device.is_empty() {
+            s.device = Account::new(Default::default()).id;
+        }
+        if !s.bundle.devices.contains_key(&s.device) {
+            s.bundle.devices.insert(s.device.clone(), Cell { v: "1".into(), t: now() });
+            s.unsent = true;
+        }
+        for a in &lib.settings.accounts {
+            if let Some(old) = a.old_who().filter(|w| s.bundle.lists.contains_key(w)) {
+                s.bundle.link(&old, &a.who());
+            }
+        }
+        let here: BTreeSet<String> = lib.settings.accounts.iter().map(|a| s.bundle.whose(a)).collect();
+        // What others have shared of a playlist that is new here, or has just been recognised, was not
+        // taken away on this device. So this device's part is written down by itself, and then joined.
+        let apart: Vec<(String, List)> = here.difference(&s.here).filter_map(|w| Some((w.clone(), s.bundle.lists.remove(w)?))).collect();
         // Playlists that were lost with the settings were not removed by anybody.
         if lib.settings.shared {
             s.removed.extend(s.here.difference(&here).cloned());
@@ -583,8 +796,17 @@ impl Sync {
         s.removed.retain(|w| !here.contains(w));
         s.here = here;
         let first = s.bundle.settings.is_empty();
-        let new: Vec<String> = lib.settings.accounts.iter().filter(|a| s.bundle.lists.get(&a.who()).is_none_or(|l| l.cells.is_empty())).map(|a| a.id.clone()).collect();
+        let new: Vec<String> = lib.settings.accounts.iter().filter(|a| s.bundle.lists.get(&s.bundle.whose(a)).is_none_or(|l| l.cells.is_empty())).map(|a| a.id.clone()).collect();
+        let joined = !apart.is_empty();
         s.unsent |= s.bundle.note(lib, s.logins);
+        if joined {
+            for (who, list) in &apart {
+                join_list(s.bundle.lists.entry(who.clone()).or_default(), list, s.bundle.back);
+            }
+            s.unsent = true;
+            let c = s.bundle.put(lib, |_| false);
+            self.came = self.came.and(c);
+        }
         known(lib, first, |id| new.iter().any(|n| n == id));
         if store::save_sync(&self.state) && !lib.gone.0.is_empty() {
             // They are cells now.
@@ -604,38 +826,120 @@ impl Sync {
         self.running = Some(running);
         let s = self.state.clone();
         std::thread::spawn(move || {
-            let _ = send.send(exchange(&s.place, &s.password, &s.access, s.anew, s.bundle));
+            let _ = send.send(exchange(&s.place, &s.password, &s.access, s.anew, s.clean, s.bundle));
             wake();
         });
     }
 
     /// Takes in what has come from the others.
     pub fn take(&mut self, lib: &mut Library) -> Change {
-        let Some(result) = self.running.as_ref().and_then(|r| r.try_recv().ok()) else { return Change::default() };
-        self.finish(lib, result)
+        let back = self.fetching.as_ref().and_then(|(r, exact)| Some((r.try_recv().ok()?, *exact))).map_or(Change::default(), |(b, exact)| self.went_back(lib, exact, b));
+        let Some(result) = self.running.as_ref().and_then(|r| r.try_recv().ok()) else { return back };
+        back.and(self.finish(lib, result))
     }
 
-    fn finish(&mut self, lib: &mut Library, result: Result<Bundle, String>) -> Change {
+    /// The earlier copies: what to call them, and which they are.
+    pub fn earlier(&self) -> Vec<(String, String)> {
+        // Those from before going back have a time too.
+        let name = |day: &str| chrono::NaiveDateTime::parse_from_str(day, STAMP).map(|d| d.format("Before %a %d %b, %H:%M").to_string()).or_else(|_| chrono::NaiveDate::parse_from_str(day, DAY).map(|d| d.format("Before %a %d %b").to_string())).unwrap_or(day.to_string());
+        self.state.earlier.iter().map(|e| (name(&e.day), e.id.clone())).collect()
+    }
+
+    /// Goes back to an earlier copy, on every device: what is missing here comes back, and what was
+    /// watched since stays as it is. With `exact` all is as it was then, resume points and watched marks
+    /// too. How it is now is kept first, so that this can be undone. `take` brings it in when it is there.
+    pub fn go_back(&mut self, lib: &mut Library, id: &str, exact: bool, wake: impl Fn() + Send + 'static) {
+        let Some(id) = self.state.earlier.iter().find(|e| e.id == id).map(|e| e.id.clone()).filter(|_| self.on()) else { return };
+        let (send, fetching) = mpsc::channel();
+        self.fetching = Some((fetching, exact));
+        self.note(lib);
+        let State { place, access, password, bundle, .. } = self.state.clone();
+        std::thread::spawn(move || {
+            let get = || {
+                let stamp = crate::when(now(), STAMP);
+                let name = format!("{EARLIER}{stamp}.backup");
+                let kept = if exact { Some(bundle.seal(&password).ok_or("It could not be encrypted")?) } else { None };
+                match place {
+                    Place::Folder(f) => {
+                        let bytes = store::read(&f.join(&id)).map_err(|_| "The earlier copy could not be read")?;
+                        kept.map_or(Ok(()), |k| store::write(&f.join(name), &k)).map_err(|_| "How it is now could not be kept")?;
+                        Ok(bytes)
+                    }
+                    _ => {
+                        let d = Drive::open(&access)?;
+                        let bytes = d.read(&id)?;
+                        kept.map_or(Ok(()), |k| d.keep(&name, &stamp, &k))?;
+                        Ok(bytes)
+                    }
+                }
+            };
+            let _ = send.send(get());
+            wake();
+        });
+    }
+
+    fn went_back(&mut self, lib: &mut Library, exact: bool, bytes: Result<Vec<u8>, String>) -> Change {
+        self.fetching = None;
+        let saved = match bytes.and_then(|b| Bundle::open(&self.state.password, &b)) {
+            Ok(saved) => saved,
+            Err(e) => {
+                self.said = format!("Nothing was changed. {e}");
+                return Change::default();
+            }
+        };
+        // First what was deleted here, so that what comes back is newer than that.
+        self.note(lib);
+        if exact {
+            self.state.bundle.go_back(saved);
+            let change = self.state.bundle.put(lib, |_| false);
+            known(lib, false, |_| true);
+            (self.state.unsent, self.next) = (true, Some(Instant::now()));
+            self.save();
+            self.said = "Everything is as it was then, and your other devices follow".into();
+            return change;
+        }
+        let change = bring_in(lib, saved, self.state.bundle.same.clone(), self.state.logins).map_or(Change::default(), |r| r.0);
+        self.note(lib);
+        self.next = Some(Instant::now());
+        self.save();
+        self.said = if change.any() { "What was missing is back, and your other devices get it too" } else { "Nothing was missing: everything in that copy is here already" }.into();
+        change
+    }
+
+    /// How going back has ended. It is told once.
+    pub fn told(&mut self) -> Option<String> {
+        Some(std::mem::take(&mut self.said)).filter(|s| !s.is_empty())
+    }
+
+    fn finish(&mut self, lib: &mut Library, result: Result<(Bundle, Vec<Earlier>), String>) -> Change {
         self.running = None;
         match result {
             Err(e) => {
                 self.problem = e;
-                Change::default()
+                std::mem::take(&mut self.came)
             }
-            Ok(theirs) => {
+            Ok((theirs, earlier)) => {
+                self.state.earlier = earlier;
                 self.problem.clear();
                 // What was done here meanwhile is newer.
                 self.state.unsent = false;
                 self.note(lib);
                 self.state.bundle.join(&theirs);
+                self.state.clean = false;
+                if self.state.logins && self.state.decided <= self.state.bundle.no_logins {
+                    // Decided on another device since.
+                    self.state.logins = false;
+                }
                 let s = &self.state;
                 let change = s.bundle.put(lib, |who| s.logins && !s.removed.contains(who));
-                self.state.here = lib.settings.accounts.iter().map(Account::who).collect();
+                self.state.here = lib.settings.accounts.iter().map(|a| self.state.bundle.whose(a)).collect();
                 known(lib, true, |_| true);
                 self.state.last = now();
                 self.state.anew = false;
                 self.save();
-                change
+                self.looked = None;
+                self.strangers(lib);
+                change.and(std::mem::take(&mut self.came))
             }
         }
     }
@@ -677,15 +981,25 @@ fn known(lib: &mut Library, settings: bool, picks: impl Fn(&str) -> bool) {
 
 /// Reads what the others have written, joins it with this device's, and writes that if it is more.
 /// What can't be opened is never overwritten.
-fn exchange(place: &Place, password: &str, access: &str, anew: bool, mut mine: Bundle) -> Result<Bundle, String> {
+fn exchange(place: &Place, password: &str, access: &str, anew: bool, clean: bool, mut mine: Bundle) -> Result<(Bundle, Vec<Earlier>), String> {
     let mut there = vec![];
+    // The shared file as it is now, for an earlier copy.
+    let mut old = None;
     let drive = if *place == Place::Drive { Some(Drive::open(access)?) } else { None };
     let mut names = vec![];
+    let mut earlier;
     match (place, &drive) {
         (Place::Folder(folder), _) => {
+            earlier = earlier_files(folder);
             let own = folder.join(FILE);
             for file in shared_files(folder)?.into_iter().filter(|_| !anew) {
-                let read = store::read(&file).map_err(|_| "The shared file could not be read".to_string()).and_then(|b| Bundle::open(password, &b));
+                let read = store::read(&file).map_err(|_| "The shared file could not be read".to_string()).and_then(|b| {
+                    let open = Bundle::open(password, &b);
+                    if open.is_ok() && file == own {
+                        old = Some(b);
+                    }
+                    open
+                });
                 match read {
                     Ok(b) if file == own => there.insert(0, b),
                     Ok(b) => there.push(b),
@@ -696,9 +1010,11 @@ fn exchange(place: &Place, password: &str, access: &str, anew: bool, mut mine: B
             }
         }
         (_, Some(d)) => {
-            names = d.files()?;
+            (names, earlier) = d.files()?;
             for id in names.iter().filter(|_| !anew) {
-                there.push(Bundle::open(password, &d.read(id)?)?);
+                let bytes = d.read(id)?;
+                there.push(Bundle::open(password, &bytes)?);
+                old.get_or_insert(bytes);
             }
         }
         _ => return Err("There is no place to sync with".into()),
@@ -713,21 +1029,129 @@ fn exchange(place: &Place, password: &str, access: &str, anew: bool, mut mine: B
         Place::Folder(f) => !there.is_empty() && f.join(FILE).is_file(),
         _ => there.len() == 1,
     };
-    if !one || there[0] != mine {
+    if !one || there[0] != mine || clean {
+        // Once a day, before anything of that day is written: what a mistake takes away on every device
+        // can be brought back. Going on without a copy is better than not sharing.
+        let day = crate::when(now(), DAY);
+        if let Some(old) = old.filter(|_| earlier.iter().all(|e| e.day != day)) {
+            let name = format!("{EARLIER}{day}.backup");
+            let _ = match (place, &drive) {
+                (Place::Folder(folder), _) => store::write(&folder.join(name), &old).map_err(|_| String::new()),
+                (_, Some(d)) => d.keep(&name, &day, &old),
+                _ => Ok(()),
+            };
+            earlier = match (place, &drive) {
+                (Place::Folder(folder), _) => earlier_files(folder),
+                (_, Some(d)) => d.files().map_or(earlier, |f| f.1),
+                _ => earlier,
+            };
+            for e in tidy(&mut earlier) {
+                match (place, &drive) {
+                    (Place::Folder(folder), _) => drop(std::fs::remove_file(folder.join(&e.id))),
+                    (_, Some(d)) => drop(d.delete(&e.id)),
+                    _ => {}
+                }
+            }
+        }
+        if clean {
+            // First the restore points, so that it is tried again if that does not work.
+            for e in &earlier {
+                let bytes = match (place, &drive) {
+                    (Place::Folder(folder), _) => store::read(&folder.join(&e.id)).map_err(|_| "A restore point could not be read")?,
+                    (_, Some(d)) => d.read(&e.id)?,
+                    _ => vec![],
+                };
+                let kept = match Bundle::open(password, &bytes) {
+                    Ok(mut b) => {
+                        b.no_logins = mine.no_logins;
+                        if !b.drop_logins() {
+                            continue;
+                        }
+                        Some(b.seal(password).ok_or("It could not be encrypted")?)
+                    }
+                    // From an earlier password: nobody can go back to it, and it may have logins in it.
+                    Err(_) => None,
+                };
+                match (place, &drive, kept) {
+                    (Place::Folder(folder), _, Some(b)) => store::write(&folder.join(&e.id), &b).map_err(|_| "A restore point could not be written")?,
+                    (Place::Folder(folder), ..) => std::fs::remove_file(folder.join(&e.id)).map_err(|_| "A restore point could not be deleted")?,
+                    // A new file, because Google keeps what was in a changed one for a while.
+                    (_, Some(d), kept) => {
+                        if let Some(b) = kept {
+                            d.keep(&format!("{EARLIER}{}.backup", e.day), &e.day, &b)?;
+                        }
+                        d.delete(&e.id)?;
+                    }
+                    _ => {}
+                }
+            }
+            earlier = match (place, &drive) {
+                (Place::Folder(folder), _) => earlier_files(folder),
+                (_, Some(d)) => d.files()?.1,
+                _ => vec![],
+            };
+        }
         let bytes = mine.seal(password).ok_or("It could not be encrypted")?;
         match (place, &drive) {
             (Place::Folder(folder), _) => store::write(&folder.join(FILE), &bytes).map_err(|_| "The shared file could not be written")?,
             (_, Some(d)) => {
-                d.write(names.first().map(String::as_str), &bytes)?;
-                // All that they held is in the first one now.
-                for id in names.iter().skip(1) {
-                    let _ = d.delete(id);
+                let first = names.first().filter(|_| !clean);
+                d.write(first.map(String::as_str), &bytes)?;
+                // All that they held is in that one now.
+                for id in names.iter().filter(|id| Some(*id) != first) {
+                    let gone = d.delete(id);
+                    if clean {
+                        gone?;
+                    }
                 }
             }
             _ => {}
         }
     }
-    Ok(mine)
+    tidy(&mut earlier);
+    Ok((mine, earlier))
+}
+
+/// How many earlier copies are kept: one for each day on which something was shared.
+const KEEP: usize = 7;
+/// Beside those the first one of this month and of so many before it, because a mistake may be noticed
+/// late. So there is always one from about a month ago, and one from about three.
+const MONTHS: i32 = 3;
+/// And how many from before the user went back to one.
+const UNDO: usize = 3;
+const EARLIER: &str = "IPanaTV before ";
+const DAY: &str = "%Y-%m-%d";
+const STAMP: &str = "%Y-%m-%d %H-%M-%S";
+
+/// Puts the newest first, and takes out what is not kept any more.
+pub(crate) fn tidy(all: &mut Vec<Earlier>) -> Vec<Earlier> {
+    use chrono::Datelike;
+    let month = |e: &Earlier| chrono::NaiveDate::parse_from_str(e.day.get(..10).unwrap_or(""), DAY).map_or(0, |d| d.year() * 12 + d.month0() as i32);
+    // The first of a day stays, if two devices made one at the same moment.
+    all.sort_by(|a, b| b.day.cmp(&a.day));
+    let (all_days, undo): (Vec<Earlier>, Vec<Earlier>) = all.drain(..).partition(|e| e.day.len() == 10);
+    let (mut kept, mut gone, mut days) = (vec![], vec![], Vec::<Earlier>::new());
+    for e in all_days {
+        if days.last().is_none_or(|d| d.day != e.day) { days.push(e) } else { gone.push(e) }
+    }
+    let newest = days.first().map_or(0, month);
+    for (n, e) in days.iter().enumerate() {
+        let first = days.get(n + 1).is_none_or(|before| month(before) != month(e));
+        if n < KEEP || first && newest - month(e) <= MONTHS { kept.push(e.clone()) } else { gone.push(e.clone()) }
+    }
+    for (n, e) in undo.into_iter().enumerate() {
+        if n < UNDO { kept.push(e) } else { gone.push(e) }
+    }
+    kept.sort_by(|a, b| b.day.cmp(&a.day));
+    *all = kept;
+    gone
+}
+
+/// Only the app's own: a backup that the user has saved there has another name.
+fn earlier_files(folder: &Path) -> Vec<Earlier> {
+    let day = |name: &str| name.strip_prefix(EARLIER)?.strip_suffix(".backup").filter(|d| chrono::NaiveDate::parse_from_str(d, DAY).is_ok() || chrono::NaiveDateTime::parse_from_str(d, STAMP).is_ok()).map(str::to_string);
+    let names = std::fs::read_dir(folder).into_iter().flatten().flatten().filter_map(|f| f.file_name().into_string().ok());
+    names.filter_map(|id| Some(Earlier { day: day(&id)?, id })).collect()
 }
 
 pub const FILE: &str = "IPanaTV.sync";

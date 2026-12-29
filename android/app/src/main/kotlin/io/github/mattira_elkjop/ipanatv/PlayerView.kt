@@ -34,9 +34,9 @@ interface Around {
     fun beside(play: Play, forward: Boolean)
     /** The channel before this one. */
     fun lastChannel()
-    /** Back from the picture: to the lists, with or without it behind them. */
+    /** Back from the picture: to the lists, with or without it beside them. */
     fun back(over: Boolean)
-    /** What there is to know about the stream while the lists are over it. */
+    /** What there is to know about the stream while it is in the small box. */
     fun says(text: String)
     /** The list over the picture. */
     fun channels()
@@ -64,8 +64,8 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
     private val main = Handler(Looper.getMainLooper())
     private val dp = resources.displayMetrics.density * size
     private val bar = Bar()
-    /** The lists are over the picture. */
-    var behind = false
+    /** The picture is in a small box beside the lists. */
+    var small = false
         set(on) {
             field = on
             // Otherwise the arrows could lead to what can't be seen.
@@ -308,7 +308,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
     private val tick = object : Runnable {
         override fun run() {
             follow()
-            if (behind) around.says(saying()) else bar.invalidate()
+            if (small) around.says(saying()) else bar.invalidate()
             if (play != null) main.postDelayed(this, 200)
         }
     }
