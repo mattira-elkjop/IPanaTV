@@ -179,6 +179,8 @@ struct App {
     infos: info::Infos,
     /// The title that was chosen last, and since when.
     rested: (String, Instant),
+    /// When the open place was saved last, in case the app or the computer ends all of a sudden.
+    noted: Instant,
     /// The key of what is playing, and its number in the playlist.
     here: (String, Option<usize>),
     programme: Option<(String, i64)>,
@@ -290,6 +292,7 @@ impl App {
             texts: guide::Reader::new(wake()),
             infos: info::Infos::new(wake()),
             rested: (String::new(), Instant::now()),
+            noted: Instant::now(),
             here: Default::default(),
             programme: None,
             guide_from: None,
@@ -1035,6 +1038,10 @@ impl eframe::App for App {
         self.images.update();
         self.infos.update();
         self.save_settings_soon();
+        if self.noted.elapsed() > Duration::from_secs(20) && !self.must_unlock() {
+            self.noted = Instant::now();
+            self.note_place();
+        }
         let status = self.playing.is_some().then(|| self.player_status());
         match &status {
             _ if self.must_unlock() => self.locked_page(ui),

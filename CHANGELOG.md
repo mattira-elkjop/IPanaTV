@@ -1,5 +1,10 @@
 # Changes
 
+## 1.13.1
+
+- The place where you left Live, Movies and Series is also kept when the app or the device ends all of a sudden, such as when the TV loses its power
+- On Android TV, the star is not shown in the settings any more
+
 ## 1.13.0
 
 - **Favourites are the first category under Live, Movies and Series**, each with its own, and no longer a place of their own. The category is there once you have a favourite in that part
