@@ -6,7 +6,7 @@
 //! devices can meet in any order and as often as they like, and none overwrites what another has done.
 //! A deletion is a cell too: what is merely missing somewhere was lost there, and comes back.
 use crate::accounts::Account;
-use crate::drive::{self, Drive, SignIn, Step};
+use crate::drive::{Drive, SignIn, Step};
 use crate::library::Library;
 use crate::store::{self, Favourite, Folder, Picks, Settings, Watched};
 use crate::{now, secret};
@@ -537,10 +537,9 @@ impl Sync {
     }
 
     /// Turns it off here. What is in the Drive or folder stays for the other devices.
+    /// The access to a Drive is deleted here, but not given back to Google: the user's other devices
+    /// share that permission, and would be signed out too.
     pub fn turn_off(&mut self, lib: &mut Library) {
-        if self.signed_in() {
-            drive::sign_out(std::mem::take(&mut self.state.access));
-        }
         *self = Self::default();
         lib.sharing = false;
         lib.gone.0.clear();

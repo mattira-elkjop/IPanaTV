@@ -25,7 +25,7 @@ Syncing through Google Drive is a choice, and is off until you turn it on. It ke
 - **The access to your Drive** is kept encrypted on your device. It goes nowhere but to Google.
 
 ### Stopping and deleting
-- Turning the sync off in the app gives the access back to Google. Your other devices may then have to sign in again. You can also remove the access at <https://myaccount.google.com/connections>.
+- Turning the sync off in the app deletes the access to your Drive from that device. Your other devices go on syncing. To take the access away from all of them, remove IPanaTV at <https://myaccount.google.com/connections>.
 - The file stays in your Drive, for your other devices. To delete it, open Google Drive on a computer, then **Settings**, **Manage apps**, and choose **Delete hidden app data** for IPanaTV.
 
 ## Backup files and syncing through a folder

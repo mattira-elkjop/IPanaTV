@@ -181,11 +181,6 @@ impl Drive {
     }
 }
 
-/// Gives the access back to Google, when the user signs out.
-pub fn sign_out(lasting: String) {
-    std::thread::spawn(move || form("/revoke", &[("token", &lasting)]));
-}
-
 #[cfg(test)]
 pub mod tests {
     /// The made-up server of the tests.

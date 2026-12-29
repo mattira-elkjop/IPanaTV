@@ -2182,7 +2182,6 @@ fn google() -> (String, Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>) {
                 }
                 (_, "/token") if text.contains("refresh_token=lasting") => (200, br#"{"access_token":"for-now"}"#.to_vec()),
                 (_, "/token") => (400, br#"{"error":"invalid_grant"}"#.to_vec()),
-                (_, "/revoke") => (200, vec![]),
                 _ if !signed => (401, vec![]),
                 ("GET", p) if p.contains("spaces=appDataFolder") => (200, format!("{{\"files\":[{}]}}", files.iter().map(|f| format!("{{\"id\":\"{}\"}}", f.0)).collect::<Vec<_>>().join(",")).into_bytes()),
                 ("GET", _) => files.iter().find(|f| f.0 == id).map_or((404, vec![]), |f| (200, f.1.clone())),
