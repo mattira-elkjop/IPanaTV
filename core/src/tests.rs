@@ -317,6 +317,10 @@ fn versions_of_a_title() {
     // A title that is nothing but a quality has no copies.
     assert!(data::versions(&l, 6).is_empty());
     assert_eq!(data::versions(&l, 8), [8, 9, 11]);
+    // What needs less than this one, the best of it first.
+    let lighter = |n: usize| data::lighter(&l, "a", &data::key("a", l.item(n).url)).into_iter().map(|c| (c.0, c.1)).collect::<Vec<_>>();
+    assert_eq!(lighter(9), [(data::key("a", l.item(8).url), "HD".to_string()), (data::key("a", l.item(11).url), "Standard".to_string())]);
+    assert!(lighter(11).is_empty() && data::lighter(&l, "a", "a/none").is_empty());
     let mut order = ["F SD", "F 4K", "F", "F FHD", "F HD", "F 4K HEVC", "F ᶠᴴᴰ HEVC"];
     order.sort_by_key(|t| data::weight(t));
     assert_eq!(order, ["F SD", "F", "F HD", "F ᶠᴴᴰ HEVC", "F FHD", "F 4K HEVC", "F 4K"]);
@@ -439,9 +443,112 @@ fn larger_buffers() {
     let s = |live_buffer, film_buffer| store::Settings { live_buffer, film_buffer, ..Default::default() };
     let new = store::Settings::default();
     assert!(new.live_buffer == 2.0 && store::LIVE_BUFFERS.contains(&new.live_buffer) && store::FILM_BUFFERS.contains(&new.film_buffer));
-    assert_eq!((s(10.0, 10.0).larger_buffer(true), s(10.0, 30.0).larger_buffer(false)), (Some(20.0), Some(60.0)));
-    assert_eq!((s(0.5, 10.0).larger_buffer(true), s(1.0, 10.0).larger_buffer(true)), (Some(1.0), Some(2.0)));
-    assert_eq!((s(30.0, 60.0).larger_buffer(true), s(30.0, 60.0).larger_buffer(false)), (None, None));
+    assert_eq!((s(10.0, 10.0).larger_buffer(true, None), s(10.0, 30.0).larger_buffer(false, None)), (Some(20.0), Some(60.0)));
+    assert_eq!((s(0.5, 10.0).larger_buffer(true, None), s(1.0, 10.0).larger_buffer(true, None)), (Some(1.0), Some(2.0)));
+    assert_eq!((s(30.0, 60.0).larger_buffer(true, None), s(30.0, 60.0).larger_buffer(false, None)), (None, None));
+    assert_eq!((s(2.0, 10.0).larger_buffer(true, Some(10.0)), s(2.0, 10.0).larger_buffer(true, Some(30.0))), (Some(20.0), None));
+}
+
+#[test]
+fn help_for_a_channel_that_keeps_stopping() {
+    use media::{Flow, Help};
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    /// A channel that plays and waits in turn, looked at five times a second. Every answer is noted,
+    /// with the second that it came in.
+    struct Tv(Instant, u64, i64, Flow, f32, Vec<(u64, Help)>);
+    impl Tv {
+        fn go(&mut self, seconds: u64, plays: bool) {
+            for _ in 0..seconds * 5 {
+                (self.1, self.2) = (self.1 + 200, self.2 + if plays { 200 } else { 0 });
+                let now = self.0 + Duration::from_millis(self.1);
+                self.3.playing(now, self.2);
+                match self.3.help(now, self.4) {
+                    Help::Nothing => continue,
+                    Help::Larger(b) => {
+                        self.4 = b;
+                        self.3.interrupted(now);
+                        self.5.push((self.1 / 1000, Help::Larger(b)));
+                    }
+                    Help::Lighter => if self.5.last().is_none_or(|l| l.1 != Help::Lighter) { self.5.push((self.1 / 1000, Help::Lighter)) },
+                }
+            }
+        }
+        fn turns(&mut self, n: usize, plays: u64, waits: u64) {
+            for _ in 0..n {
+                self.go(plays, true);
+                self.go(waits, false);
+            }
+        }
+    }
+    let tv = |buffer| Tv(start, 0, 0, Flow::new(start), buffer, vec![]);
+    // Two steps, each at the third stop since the one before, and then no more.
+    let mut t = tv(2.0);
+    t.turns(2, 40, 4);
+    assert!(t.5.is_empty());
+    t.turns(1, 40, 4);
+    assert_eq!(t.5, [(130, Help::Larger(5.0))]);
+    // The stops before it are done with.
+    assert_eq!(t.3.stops(start + Duration::from_millis(t.1)), 0);
+    t.turns(3, 40, 4);
+    assert_eq!(t.5[1].1, Help::Larger(10.0));
+    t.turns(3, 40, 4);
+    assert!(t.5.len() == 3 && t.5[2].1 == Help::Lighter);
+    // Media3 counts from the beginning after it has connected again, so those were broken connections.
+    let mut t = tv(2.0);
+    for _ in 0..6 {
+        t.turns(1, 30, 9);
+        t.2 = 0;
+    }
+    assert!(t.5.is_empty(), "{:?}", t.5);
+    // Stops that are far apart are left alone, and so is one long wait.
+    let mut t = tv(2.0);
+    t.turns(8, 170, 4);
+    t.go(200, false);
+    assert!(t.5.is_empty());
+    // A third of it does not arrive: a larger buffer would only be emptied again.
+    let mut t = tv(2.0);
+    t.turns(3, 12, 6);
+    assert_eq!(t.5.iter().map(|h| h.1).collect::<Vec<_>>(), [Help::Lighter]);
+    // Too small a step is skipped, and there is none beyond the largest.
+    for (buffer, help) in [(0.5, Help::Larger(5.0)), (10.0, Help::Larger(20.0)), (30.0, Help::Lighter)] {
+        let mut t = tv(buffer);
+        t.turns(3, 40, 4);
+        assert_eq!(t.5[0].1, help);
+    }
+    // Lost connections are another matter.
+    let mut t = tv(2.0);
+    for _ in 0..6 {
+        t.turns(1, 40, 4);
+        t.3.lost(start + Duration::from_millis(t.1));
+    }
+    assert!(t.5.is_empty() && t.3.stops(start + Duration::from_millis(t.1)) == 0);
+    // VLC's position stands still although the buffer plays, and leaps: only what ran empty counts.
+    let vlc = |empties: bool| {
+        let (mut flow, mut at, mut got) = (Flow::new(start), 0u64, vec![]);
+        for turn in 0..3u32 {
+            for step in 0..200u64 {
+                at += 200;
+                // For the last five of forty seconds nothing arrives. If it ran empty, it goes on from there.
+                let gone = if empties { 5_000 * turn as i64 } else { 0 };
+                let position = (turn as u64 * 40_000 + step.min(174) * 200) as i64 - gone;
+                flow.playing_vlc(start + Duration::from_millis(at), position, if empties { turn } else { 0 }, 5.0);
+                assert!(!flow.waiting);
+                got.push(flow.help(start + Duration::from_millis(at), 5.0));
+            }
+        }
+        flow.playing_vlc(start + Duration::from_millis(at + 200), 120_000 - if empties { 15_000 } else { 0 }, if empties { 3 } else { 0 }, 5.0);
+        got.push(flow.help(start + Duration::from_millis(at + 200), 5.0));
+        got.retain(|h| *h != Help::Nothing);
+        got
+    };
+    assert_eq!((vlc(false), vlc(true)), (vec![], vec![Help::Larger(10.0)]));
+    // Neither do waits after a pause count.
+    for _ in 0..6 {
+        t.3.interrupted(start + Duration::from_millis(t.1));
+        t.turns(1, 5, 4);
+    }
+    assert!(t.5.is_empty());
 }
 
 #[test]

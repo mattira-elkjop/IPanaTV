@@ -1332,6 +1332,11 @@ impl Tv {
         self.play_key(self.lib.find(key))
     }
 
+    /// Copies of a channel that need less: key and quality.
+    pub fn lighter(&self, key: &str) -> Vec<(String, String)> {
+        data::lighter(&self.lib.playlist, &self.lib.account.id, key).into_iter().map(|(key, name, _)| (key, name)).collect()
+    }
+
     /// The place in the list of the channel with this number, and its name.
     pub fn number(&self, number: usize) -> Option<(usize, String)> {
         let row = number.checked_sub(1)?;

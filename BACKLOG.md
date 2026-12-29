@@ -6,7 +6,6 @@ Everything must keep to the rules in `CLAUDE.md`: private, light, and with nothi
 ## Everyday use
 - **Reminders while the app is closed**: now they come only while it is open
 - **More for the events that are followed** (following itself is built): a notice when a new one appears, which can only come when the playlist is refreshed, and sorting them by the time in their names, if providers write it in a way that can be read
-- **A larger buffer by itself when a channel keeps stopping** (proposed, not decided): only for that channel until it is changed, only when the stream is fast enough on average, and never while it is being recorded. Reopening it costs one more wait, so at most two steps. The TV app first needs the count of stops that Windows has
 - **Mini player**: a small video window that stays on top
 - **Recording on a schedule, to network shares and to cloud drives**: see [the plan](#plan-for-recording). Recording at once to a folder or USB drive is built
 - **Pause and rewind live TV** from a buffer on disk, as a choice. Normally a channel goes on at the live moment after a pause

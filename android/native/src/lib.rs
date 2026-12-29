@@ -1,17 +1,19 @@
 //! The core for the Android app: what `Core.kt` calls, and Android's safe for the key.
 #![cfg(target_os = "android")]
-use ipanatv_core::{accounts::{Account, Kind}, data::{self, Playlist}, drive::Step, finder, media::Details, names::{self, Names}, net, phone::{Kind as Field, Phone}, recorder::Recorder, secret::{self, Closed, Keeper}, store, tv::{self, About, Deed, Offer, Place, Play, Then, Tv}};
+use ipanatv_core::{accounts::{Account, Kind}, data::{self, Playlist}, drive::Step, finder, media::{Details, Flow, Help}, names::{self, Names}, net, phone::{Kind as Field, Phone}, recorder::Recorder, secret::{self, Closed, Keeper}, store, tv::{self, About, Deed, Offer, Place, Play, Then, Tv}};
 use jni::objects::{GlobalRef, JByteArray, JClass, JFloatArray, JLongArray, JObject, JObjectArray, JString, JValue};
 use jni::sys::{jboolean, jbyteArray, jint, jintArray, jlong, jobjectArray, jstring};
 use jni::{JNIEnv, JavaVM};
 use std::sync::{Mutex, MutexGuard, TryLockError, atomic::{AtomicBool, Ordering}};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 static TV: Mutex<Option<Tv>> = Mutex::new(None);
 /// A newer playlist that waits to be shown.
 static NEWER: Mutex<Option<(String, Playlist)>> = Mutex::new(None);
 /// Names of series that were found, and wait for the same.
 static NAMES: Mutex<Option<(String, Names)>> = Mutex::new(None);
+/// How the channel plays that is watched. It has a lock of its own, because the screen asks all the time.
+static FLOW: Mutex<Option<Flow>> = Mutex::new(None);
 /// Something plays, so the search for names has to end.
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -687,6 +689,44 @@ export! {
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_source(env, key: JString, url: JString) -> jstring, or NOTHING, {
         let [key, url] = [key, url].map(|s| text(&mut env, &s));
         give(&env, &with(|tv| tv.source(&key, &url)))
+    }
+}
+
+export! {
+    /// Follows a channel. 0: another one begins. 1: it plays, and is at this position, with so many
+    /// milliseconds fetched ahead. `empty` is how often VLC has run empty, or -1 for Media3. 2: a wait now is not its fault. 3: the connection was lost.
+    /// Returns 0, or how much to fetch ahead from now on, or -1 if only a lighter channel is a help.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_flow(_env, what: jint, position: jlong, ahead: jlong, empty: jint) -> jlong, or 0, {
+        let now = Instant::now();
+        let mut flow = locked(&FLOW);
+        let flow = flow.get_or_insert_with(|| Flow::new(now));
+        match what {
+            0 => *flow = Flow::new(now),
+            1 => {
+                let buffer = ahead as f32 / 1000.0;
+                match u32::try_from(empty) {
+                    Ok(empty) => flow.playing_vlc(now, position, empty, buffer),
+                    Err(_) => flow.playing(now, position),
+                }
+                match flow.help(now, buffer) {
+                    Help::Nothing => {}
+                    Help::Larger(seconds) => return (seconds * 1000.0) as jlong,
+                    Help::Lighter => return -1,
+                }
+            }
+            2 => flow.interrupted(now),
+            _ => flow.lost(now),
+        }
+        0
+    }
+}
+
+export! {
+    /// Copies of a channel that need less: the key and the quality of each.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_lighter(env, key: JString) -> jstring, or NOTHING, {
+        let key = text(&mut env, &key);
+        let all = with(|tv| tv.lighter(&key));
+        give(&env, &all.into_iter().flat_map(|(key, name)| [key, name]).collect::<Vec<_>>().join("\u{1f}"))
     }
 }
 

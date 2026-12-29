@@ -264,10 +264,10 @@ pub const LIVE_BUFFERS: &[f32] = &[0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 30.0];
 pub const FILM_BUFFERS: &[f32] = &[5.0, 10.0, 20.0, 30.0, 60.0];
 
 impl Settings {
-    /// The next larger buffer, unless it is the largest already.
-    pub fn larger_buffer(&self, live: bool) -> Option<f32> {
+    /// The next larger buffer, unless it is the largest already. This stream may have more than the settings say.
+    pub fn larger_buffer(&self, live: bool, own: Option<f32>) -> Option<f32> {
         let (now, all) = if live { (self.live_buffer, LIVE_BUFFERS) } else { (self.film_buffer, FILM_BUFFERS) };
-        all.iter().copied().find(|s| *s > now)
+        all.iter().copied().find(|s| *s > own.unwrap_or(now))
     }
     pub fn load() -> Self {
         let s: Self = load("settings");

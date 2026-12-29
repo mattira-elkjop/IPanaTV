@@ -1,5 +1,6 @@
 //! Whether a film can be watched at the speed the provider sends it: its length, read from the
 //! start of the file, and how long a download must run before watching without stops.
+use crate::store::LIVE_BUFFERS;
 use std::time::{Duration, Instant};
 
 /// How much of a file is needed at most to find its length.
@@ -152,10 +153,31 @@ pub fn verdict(rate: f64, size: u64, length: i64) -> String {
 pub struct Flow {
     /// The last new position, and when it came.
     moved: (i64, Instant),
+    /// When it was last looked at, and the position then.
+    seen: Option<(Instant, i64)>,
+    /// How much longer it has taken than it has played, in milliseconds.
+    behind: i64,
+    /// How often the engine had run empty when it was last looked at.
+    empty: Option<u32>,
     /// How long it has played since the last jump, pause or start.
     played: Duration,
     pub waiting: bool,
-    stops: Vec<Instant>,
+    /// This wait is the last of the stops.
+    counted: bool,
+    /// When it stopped, and what `behind` was then.
+    stops: Vec<(Instant, i64)>,
+    /// How often the buffer of this channel was made larger, and when it was last.
+    enlarged: (u8, Option<Instant>),
+}
+
+/// What can be done for a channel that keeps stopping.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Help {
+    Nothing,
+    /// To fetch so many seconds ahead, until another channel is chosen.
+    Larger(f32),
+    /// Only a stream that needs less.
+    Lighter,
 }
 
 impl Flow {
@@ -163,32 +185,101 @@ impl Flow {
     const SETTLED: Duration = Duration::from_secs(10);
     /// Two stops an hour apart are nothing to warn about.
     const REMEMBERED: Duration = Duration::from_secs(600);
+    /// So many stops within this time are too many.
+    const OFTEN: (usize, Duration) = (3, Duration::from_secs(300));
+    /// Each step costs another wait, so there are not many.
+    const STEPS: u8 = 2;
+    /// A step to less would hardly be noticed.
+    const LEAST: f32 = 5.0;
 
     pub fn new(now: Instant) -> Self {
-        Self { moved: (0, now), played: Duration::ZERO, waiting: false, stops: vec![] }
+        Self { moved: (0, now), seen: None, behind: 0, empty: None, played: Duration::ZERO, waiting: false, counted: false, stops: vec![], enlarged: (0, None) }
     }
     /// The next wait is no fault of the stream.
     pub fn interrupted(&mut self, now: Instant) {
-        (self.moved.1, self.played, self.waiting) = (now, Duration::ZERO, false);
+        (self.moved.1, self.played, self.waiting, self.counted) = (now, Duration::ZERO, false, false);
+        (self.seen, self.empty) = (None, None);
+    }
+    /// The connection was lost. A larger buffer is no help against that, so this wait does not count.
+    pub fn lost(&mut self, now: Instant) {
+        if self.counted {
+            self.stops.pop();
+        }
+        self.interrupted(now);
     }
     /// Call this often while it plays, with the position in milliseconds.
     pub fn playing(&mut self, now: Instant, position: i64) {
+        let before = self.waiting;
+        if self.seen.is_some_and(|s| position + 1000 < s.1) {
+            // Media3 connected again by itself, and counts from the beginning.
+            self.lost(now);
+        }
+        self.look(now, position, Duration::from_secs(2));
+        if !self.waiting {
+            self.counted = false;
+        } else if !before && self.played >= Self::SETTLED {
+            self.stop(now);
+        }
+    }
+    /// The same for VLC. Its position also stands still while nothing arrives but the buffer still
+    /// plays, and leaps afterwards. So only a buffer that has run empty is a stop, and VLC tells
+    /// that once more has come. `buffer` is how many seconds are fetched ahead.
+    pub fn playing_vlc(&mut self, now: Instant, position: i64, empty: u32, buffer: f32) {
+        self.look(now, position, Duration::from_secs_f32(buffer + 2.0));
+        self.counted = false;
+        if self.empty.replace(empty).is_some_and(|e| e != empty) && self.played >= Self::SETTLED {
+            self.stop(now);
+        }
+    }
+    fn stop(&mut self, now: Instant) {
+        self.stops.push((now, self.behind));
+        self.counted = true;
+    }
+    fn look(&mut self, now: Instant, position: i64, patience: Duration) {
+        if let Some((at, before)) = self.seen.replace((now, position)) {
+            let late = (now - at).as_millis() as i64 - (position - before);
+            // Anything else is a clock that was set anew.
+            if late.abs() < 60_000 && position + 1000 >= before {
+                self.behind += late;
+            }
+        }
         let gap = now - self.moved.1;
         if position != self.moved.0 {
             if !self.waiting {
                 self.played += gap;
             }
             (self.moved, self.waiting) = ((position, now), false);
-        } else if !self.waiting && gap > Duration::from_secs(2) {
+        } else if gap > patience {
             self.waiting = true;
-            if self.played >= Self::SETTLED {
-                self.stops.push(now);
-            }
         }
+    }
+    /// The stops of this time, but none from before the buffer was made larger.
+    fn lately(&self, now: Instant, time: Duration) -> impl Iterator<Item = &(Instant, i64)> {
+        self.stops.iter().filter(move |s| now - s.0 < time && self.enlarged.1.is_none_or(|e| s.0 > e))
     }
     /// How often it has stopped lately.
     pub fn stops(&self, now: Instant) -> usize {
-        self.stops.iter().filter(|t| now - **t < Self::REMEMBERED).count()
+        self.lately(now, Self::REMEMBERED).count()
+    }
+    /// Ask this about a channel each time after `playing`, with the seconds that are fetched ahead now.
+    /// There is only an answer when it has just stopped, because then it costs the least to begin anew.
+    pub fn help(&mut self, now: Instant, buffer: f32) -> Help {
+        let lately: Vec<_> = self.lately(now, Self::OFTEN.1).copied().collect();
+        if !self.counted || lately.len() < Self::OFTEN.0 {
+            return Help::Nothing;
+        }
+        // If too little arrives all the time, a buffer of any size runs empty again.
+        let (first, last) = (lately[0], lately[lately.len() - 1]);
+        let missing = (last.1 - first.1) as f64 / 1000.0 / (last.0 - first.0).as_secs_f64();
+        let next = LIVE_BUFFERS.iter().copied().find(|b| *b > buffer && *b >= Self::LEAST);
+        match next {
+            Some(b) if self.enlarged.0 < Self::STEPS && missing < 0.25 => {
+                self.enlarged = (self.enlarged.0 + 1, Some(now));
+                self.counted = false;
+                Help::Larger(b)
+            }
+            _ => Help::Lighter,
+        }
     }
 }
 

@@ -1,5 +1,18 @@
 # Changes
 
+## 1.17.0
+
+- **A channel that keeps stopping gets a larger buffer by itself.** After three stops within five minutes, the app fetches more ahead: 5 seconds in place of the usual 2, and 10 if that is not enough. A line below the picture says so
+  - It lasts until you change the channel or close it. Your own setting stays as it is
+  - If the stream comes in too slowly all the time, more seconds would not help. Then nothing is opened again, and the app offers a lighter version of the channel, if there is one
+  - Broken connections don't count, and a channel that is being recorded is left alone
+- Stops are counted better. Some that the buffer had covered were counted as well
+
+On Android TV also:
+- The larger buffer is new here too. Most channels get it without a new connection
+- **A channel could wait for ever** if the connection broke just while it was waiting for more. Now it connects again
+- Hold OK for a lighter version of a channel that comes in too slowly
+
 ## 1.16.0
 
 - **Recording.** Right-click a channel and choose **Record**, or press the round button while it plays: until the programme ends, for some hours, or until you stop it. **Recordings** has a place of its own at the left

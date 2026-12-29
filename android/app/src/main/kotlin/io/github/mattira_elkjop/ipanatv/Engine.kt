@@ -37,6 +37,8 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.LoadControl
+import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
@@ -102,6 +104,9 @@ abstract class Engine(val name: String) {
     var waiting = false
         protected set
 
+    /** How often it has run empty, if it tells that better than its position does, or else -1. */
+    open val empty = -1
+
     /** Width for height of the picture, or 0 if the engine keeps the shape itself. */
     var shape = 0f
         protected set
@@ -128,6 +133,11 @@ abstract class Engine(val name: String) {
     /** Since the last call, where the engine can tell. */
     open fun levels() = Levels(LongArray(0), FloatArray(0))
     abstract fun seek(to: Long)
+    /** It waits, but nothing has come for so long that nothing will. Ask often. */
+    open val dead = false
+
+    /** Fetches more ahead from now on, or tells that it has to be opened anew for that. */
+    open fun ahead(ms: Int) = false
 
     abstract fun tune(to: Tune)
     /** Null while nothing is known. */
@@ -208,6 +218,9 @@ class Vlc(context: Context, view: SurfaceView, link: String, from: Long, ahead: 
     override var position = from
         private set
     @Volatile
+    override var empty = 0
+        private set
+    @Volatile
     override var length = 0L
         private set
 
@@ -221,7 +234,10 @@ class Vlc(context: Context, view: SurfaceView, link: String, from: Long, ahead: 
                 when (it.type) {
                     MediaPlayer.Event.EncounteredError -> problem = "could not be played"
                     MediaPlayer.Event.EndReached -> ended = true
-                    MediaPlayer.Event.Buffering -> waiting = it.buffering < 100
+                    MediaPlayer.Event.Buffering -> {
+                        if (it.buffering < 100 && !waiting) empty++
+                        waiting = it.buffering < 100
+                    }
                 }
             }
             val media = Media(vlc, Uri.parse(link))
@@ -430,6 +446,7 @@ class Media3(context: Context, view: SurfaceView, words: Words, link: String, fr
     private var wished = false
     /** What has come from the provider, and the place that it begins at. */
     private val bytes = AtomicLong()
+    private val patience = Patience(ahead)
     private var base = from
     private var louder: LoudnessEnhancer? = null
 
@@ -448,8 +465,7 @@ class Media3(context: Context, view: SurfaceView, words: Words, link: String, fr
         }
         player = ExoPlayer.Builder(context, parts)
             .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(context, http), formats))
-            // In 4K half a minute can be more than such a device has memory for.
-            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(maxOf(15_000, ahead), 30_000, ahead, ahead).setTargetBufferBytes(48_000_000).build())
+            .setLoadControl(patience)
             .build()
         player.setVideoSurfaceView(view)
         player.addListener(object : Player.Listener {
@@ -571,6 +587,25 @@ class Media3(context: Context, view: SurfaceView, words: Words, link: String, fr
         player.playWhenReady = !on
     }
 
+    /** How much had come when it was last looked at, and since when it is that much. */
+    private var had = 0L
+    private var since = 0L
+    /** Media3 does not always connect again when the connection breaks while it waits. */
+    override val dead: Boolean
+        get() {
+            val time = SystemClock.elapsedRealtime()
+            if (!waiting || had != bytes.get()) {
+                had = bytes.get()
+                since = time
+            }
+            return time - since > 12_000
+        }
+
+    override fun ahead(ms: Int): Boolean {
+        patience.ahead = ms
+        return true
+    }
+
     override fun seek(to: Long) {
         bytes.set(0)
         base = to
@@ -596,6 +631,21 @@ class Media3(context: Context, view: SurfaceView, words: Words, link: String, fr
         done()
     }
 }
+
+/** Decides when there is enough to go on. That can be raised while it plays, so that a channel which
+ *  keeps stopping needs no new connection. */
+@OptIn(UnstableApi::class)
+private class Patience(ahead: Int, private val room: DefaultAllocator = DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE)) :
+    DefaultLoadControl(room, maxOf(15_000, ahead), maxOf(15_000, ahead), 30_000, 30_000, ahead, ahead, ahead, ahead, ROOM, false, false, 0, false) {
+    @Volatile
+    var ahead = ahead
+
+    override fun shouldStartPlayback(parameters: LoadControl.Parameters) =
+        super.shouldStartPlayback(parameters) && (parameters.bufferedDurationUs >= ahead * 1000L || room.totalBytesAllocated >= ROOM)
+}
+
+/** In 4K half a minute can be more than such a device has memory for. */
+private const val ROOM = 48_000_000
 
 /** Notes how loud the sound is on its way to the TV, by which the core knows intros. Sound that goes
  *  to a receiver as it is can't be measured. */

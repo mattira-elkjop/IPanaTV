@@ -52,6 +52,9 @@ interface Around {
     fun source(play: Play, link: String, then: (String) -> Unit)
     /** How long a recording is by now if there is more of it than was played, or else 0. */
     fun grown(play: Play, position: Long, then: (Long) -> Unit)
+    /** Copies of a channel that need less: key and quality. */
+    fun lighter(play: Play, then: (List<Pair<String, String>>) -> Unit)
+    fun channel(key: String)
     /** The player is to be closed. `over` tells that it came to its end. */
     fun close(over: Boolean)
 }
@@ -115,6 +118,11 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
     private var tries = 0
     private var again = 0L
     private var message = ""
+    /** What was done about a channel that keeps stopping, and until when that is told. */
+    private var told = ""
+    private var telling = 0L
+    /** Copies of it that need less, once it is known that nothing else is a help. */
+    private var lighter: List<Pair<String, String>>? = null
     private var stuck = 0L
     /** Until when the bar is shown. */
     private var until = 0L
@@ -173,6 +181,9 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         length = p.length
         good = 0
         tries = 0
+        told = ""
+        lighter = null
+        Core.flow(0, 0, 0, 0)
         vlc = false
         paused = false
         target = -1
@@ -189,6 +200,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         message = ""
         again = 0
         stuck = 0
+        Core.flow(2, 0, 0, 0)
         then = start@{
             val p = play ?: return@start
             // Each has its own, because the earlier one can still hold on to its view.
@@ -384,6 +396,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         }
         if (e.problem.isNotEmpty() || e.ended) return broken(p, e)
         if (e.first == 0L) return
+        if (e.dead && !paused) return broken(p, e)
         if (good == 0L) good = time
         if (target < 0 && !paused && time - good > 30_000) tries = 0
         if (e.length > 0 && !p.live && !p.past && !(p.recorded && length > 0)) length = e.length
@@ -392,6 +405,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         if (target < 0 && !p.live && e.position > 0) position = base + e.position
         stuck = if (e.waiting && !paused) (if (stuck == 0L) time else stuck) else 0
         if (time - saved > 10_000 && !paused) remember()
+        if (p.live) help(p, e)
         if (!p.live && time - listened >= 500) {
             listened = time
             val levels = if (p.listen) e.levels() else Levels(LongArray(0), FloatArray(0))
@@ -401,6 +415,33 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
                     if (it?.name != skip?.name || it?.new != skip?.new) bar.invalidate()
                     skip = it
                 }
+            }
+        }
+    }
+
+    /** Helps a channel that keeps stopping. One that is being recorded comes from there, and is left alone. */
+    private fun help(p: Play, e: Engine) {
+        if (link.startsWith("http://127.")) return
+        val more = Core.flow(1, e.position, ahead.toLong(), e.empty)
+        if (more == 0L) return
+        // It would cover the picture all the time if every stop were told.
+        if (more < 0 && lighter != null && now() - telling < 300_000) return
+        telling = now() + 20_000
+        if (more > 0) {
+            ahead = more.toInt()
+            told = "This channel kept stopping, so ${more / 1000} s are fetched ahead now"
+            if (!e.ahead(ahead)) reopen()
+            return
+        }
+        val no = "This channel keeps stopping, and fetching more ahead is no help"
+        val lead = "$no. Hold OK for a lighter version"
+        told = if (lighter.isNullOrEmpty()) no else lead
+        if (lighter == null) {
+            lighter = listOf()
+            around.lighter(p) {
+                if (play !== p) return@lighter
+                lighter = it
+                if (it.isNotEmpty()) told = lead
             }
         }
     }
@@ -432,6 +473,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             return
         }
         tries++
+        if (p.live) Core.flow(3, 0, 0, 0)
         if (tries < 6) {
             message = if (good > 0) "The stream stopped. Connecting again…" else "The provider sends nothing. Trying again…"
             // A recording that has ended leaves the connection to the channel itself.
@@ -604,7 +646,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
     fun entries(): List<Entry> {
         val p = play ?: return listOf()
         val e = engine
-        return listOfNotNull(
+        return lighter.orEmpty().map { (key, name) -> Entry("Play the lighter version: $name") { around.channel(key) } } + listOfNotNull(
             if (e != null && e.sounds.size > 1) Entry("Sound: ${e.sounds.firstOrNull { it.on }?.name ?: "none"}", more = true) { chooseSound() } else null,
             if (e != null && e.texts.isNotEmpty()) Entry("Subtitles: ${e.texts.firstOrNull { it.on }?.name ?: "off"}", more = true) { chooseText() } else null,
             if (!p.live) Entry("Speed: ${name(rate).lowercase()}", more = true) { chooseRate() } else null,
@@ -679,6 +721,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         val time = now()
         return when {
             message.isNotEmpty() -> message
+            told.isNotEmpty() && time < telling -> told
             (engine?.first ?: 0) == 0L -> {
                 val s = (engine?.waited ?: 0) / 1000
                 val slow = if (s >= 15) "The provider has not answered yet" else "Connecting…"

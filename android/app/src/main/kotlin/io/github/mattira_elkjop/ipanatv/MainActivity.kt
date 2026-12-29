@@ -1710,6 +1710,10 @@ class MainActivity : Activity(), Around {
 
     override fun source(play: Play, link: String, then: (String) -> Unit) = later({ Core.source(play.key, link) }, then)
 
+    override fun lighter(play: Play, then: (List<Pair<String, String>>) -> Unit) = later({ Core.lighter(play.key) }) { s -> then(if (s.isEmpty()) listOf() else fields(s).chunked(2).map { it[0] to it[1] }) }
+
+    override fun channel(key: String) = later({ Core.playChannel(key) }) { if (it.isNotEmpty() && player != null) play(it) }
+
     override fun grown(play: Play, position: Long, then: (Long) -> Unit) = later({ Core.grown(play.key, position) }, then)
 
     override fun close(over: Boolean) = closePlayer(over)

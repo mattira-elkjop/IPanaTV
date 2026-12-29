@@ -82,6 +82,12 @@ object Core {
     external fun recording(): String
     external fun recordStop()
     external fun source(key: String, url: String): String
+    /** Follows a channel: 0 another begins, 1 it plays, 2 a wait is not its fault, 3 the connection was lost.
+     *  `empty` is that of the engine.
+     *  Returns 0, the milliseconds to fetch ahead from now on, or -1 if only a lighter one is a help. */
+    external fun flow(what: Int, position: Long, ahead: Long, empty: Int): Long
+    /** Copies of a channel that need less: key and quality of each. */
+    external fun lighter(key: String): String
     /** The byte of a recording at which a moment is, or with -1 how many there are. */
     external fun byteAt(key: String, position: Long): Long
     external fun grown(key: String, position: Long): Long

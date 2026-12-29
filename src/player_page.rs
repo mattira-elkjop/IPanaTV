@@ -17,6 +17,11 @@ enum Origin {
 }
 
 impl Playing {
+    /// The seconds that are fetched ahead since a moment ago.
+    fn told(&self) -> Option<f32> {
+        self.ahead.filter(|a| a.1.elapsed() < Duration::from_secs(20)).map(|a| a.0)
+    }
+
     /// The place of a moment as a part of the whole, for a recording in several files.
     fn place(&self, ms: i64, recorder: &Recorder) -> Option<f32> {
         let several = self.size > 0 && !self.live && matches!(self.origin, Origin::Link(_));
@@ -65,22 +70,6 @@ fn language(track: &str) -> &str {
     track.rsplit_once('[').and_then(|(_, l)| l.split(']').next()).unwrap_or(track)
 }
 
-/// The best copies that are lighter than the one with this key, at most two.
-fn lighter_copies(list: &data::Playlist, account: &str, key: &str) -> Vec<(String, String, String)> {
-    let Some(n) = list.items().position(|i| data::key(account, i.url) == key) else { return vec![] };
-    let weight = |n: usize| data::weight(list.item(n).title);
-    let mut copies: Vec<usize> = data::versions(list, n).into_iter().filter(|c| weight(*c) < weight(n)).collect();
-    copies.sort_by_key(|c| std::cmp::Reverse(weight(*c)));
-    copies.dedup_by_key(|c| weight(*c));
-    let describe = |c: usize| {
-        let i = list.item(c);
-        let quality = data::quality(i.title);
-        let name = if quality.is_empty() { "Standard".into() } else { quality };
-        (data::key(account, i.url), name, format!("{}\n{}", i.title, list.groups[i.group].name))
-    };
-    copies.into_iter().take(2).map(describe).collect()
-}
-
 /// Windows' own file dialog.
 fn pick_subtitle(window: isize) -> Option<std::path::PathBuf> {
     use windows_sys::Win32::UI::Controls::Dialogs::*;
@@ -122,6 +111,8 @@ pub struct Playing {
     good_since: Option<Instant>,
     pub(crate) message: Option<String>,
     flow: media::Flow,
+    /// The seconds that are fetched ahead for this channel alone, because it kept stopping, and since when.
+    ahead: Option<(f32, Instant)>,
     /// Copies that need less: key, quality, and full name. Looked up when the stream proves too slow.
     lighter: Option<Vec<(String, String, String)>>,
     paused_live: bool,
@@ -179,7 +170,7 @@ impl App {
             relayed: false, opened: 0, size: 0, id: 0, key, title, live, origin, length, fullscreen,
             position: resume.unwrap_or(0),
             target: None, saved: time, retries: 0, retry_at: None, good_since: None, message: None,
-            flow: media::Flow::new(time), lighter: None,
+            flow: media::Flow::new(time), ahead: None, lighter: None,
             paused_live: false, tracks: false, list: false, subtitle_set: false, audio_set: false, subtitle_delay: 0, sound_delay: 0,
             shaped: Default::default(), mouse: time, placed: [0; 4],
         });
@@ -254,7 +245,7 @@ impl App {
         let delays = Command::Delays(p.subtitle_delay, p.sound_delay);
         p.flow.interrupted(Instant::now());
         let id = p.id;
-        let buffer = if p.live { self.lib.settings.live_buffer } else { self.lib.settings.film_buffer };
+        let buffer = if p.live { p.ahead.map_or(self.lib.settings.live_buffer, |a| a.0) } else { self.lib.settings.film_buffer };
         let listen = !p.live && p.replay.is_none() && self.lib.settings.skip_intro;
         self.send(delays);
         self.send(Command::Rate(rate));
@@ -462,7 +453,16 @@ impl App {
                 if s.state == State::Paused || p.target.is_some() || p.good_since.is_none() || ending {
                     p.flow.interrupted(Instant::now());
                 } else {
-                    p.flow.playing(Instant::now(), s.time);
+                    let time = Instant::now();
+                    let settings = if p.live { self.lib.settings.live_buffer } else { self.lib.settings.film_buffer };
+                    let now = p.ahead.map_or(settings, |a| a.0);
+                    p.flow.playing_vlc(time, s.time, s.empty, now);
+                    // What is being recorded comes from there, and is not to be disturbed.
+                    let own = p.live && !p.relayed && matches!(p.origin, Origin::Link(_));
+                    if own && let media::Help::Larger(seconds) = p.flow.help(time, now) {
+                        p.ahead = Some((seconds, time));
+                        return self.open();
+                    }
                 }
                 let mut choose = None;
                 if !p.subtitle_set && s.subtitles.len() > 1 {
@@ -518,6 +518,7 @@ impl App {
             State::Ended | State::Failed if p.retry_at.is_none() && p.message.is_none() | (p.retries > 0 && p.retries < 6) => {
                 // The connection was lost, or a download was caught up with: reopen where it stopped.
                 p.retries += 1;
+                p.flow.lost(Instant::now());
                 if p.retries < 6 {
                     // A recording that has ended leaves the connection to the channel itself.
                     let wait = if p.relayed { 300 } else { p.retries as u64 * 2000 };
@@ -556,7 +557,7 @@ impl App {
         if ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO || i.pointer.any_down()) {
             p.mouse = Instant::now();
         }
-        let shown = p.mouse.elapsed() <= Duration::from_secs(3) || p.tracks || p.list || p.message.is_some();
+        let shown = p.mouse.elapsed() <= Duration::from_secs(3) || p.tracks || p.list || p.message.is_some() || p.told().is_some();
         // The picture always fills the window, so that it does not move when the controls come.
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(egui::Color32::BLACK)).show(ui, |ui| {
             let size = ui.available_size();
@@ -1061,7 +1062,7 @@ impl App {
         let (mut stop, mut download, mut buffer, mut lighter) = (false, false, None, None);
         if slow {
             if p.lighter.is_none() {
-                p.lighter = Some(lighter_copies(&self.lib.playlist, &self.lib.account.id, &p.key));
+                p.lighter = Some(data::lighter(&self.lib.playlist, &self.lib.account.id, &p.key));
             }
             ui.add(Label::new(RichText::new(notice).color(look.alert)).wrap());
             // What can be done about it, each as a button that does it.
@@ -1074,13 +1075,16 @@ impl App {
                 if !live {
                     download = look::small_button(ui, &look, "Download and play when ready").on_hover_text("Stops now, and goes on from here once enough is there").clicked();
                 }
-                if let Some(seconds) = self.lib.settings.larger_buffer(live) {
+                if let Some(seconds) = self.lib.settings.larger_buffer(live, p.ahead.map(|a| a.0)) {
                     let tip = if short { "Helps only if the slow moment passes. The picture starts again" } else { "The picture starts again, and stops less often" };
                     if look::small_button(ui, &look, &format!("Fetch {seconds} s ahead")).on_hover_text(tip).clicked() {
                         buffer = Some(seconds);
                     }
                 }
             });
+        }
+        if !slow && let Some(seconds) = p.told() {
+            ui.add(Label::new(RichText::new(format!("This channel kept stopping, so {seconds} s are fetched ahead now, until you change the channel.")).color(look.muted)).wrap());
         }
         ui.horizontal(|ui| {
             let size = if fullscreen { 38.0 } else { 34.0 };
@@ -1166,7 +1170,7 @@ impl App {
             *(if live { &mut self.settings.live_buffer } else { &mut self.settings.film_buffer }) = seconds;
             self.settings.save();
             if let Some(p) = &mut self.playing {
-                p.flow = media::Flow::new(Instant::now());
+                (p.flow, p.ahead) = (media::Flow::new(Instant::now()), None);
             }
             self.open();
             return;

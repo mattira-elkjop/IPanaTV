@@ -3,7 +3,7 @@
 use ipanatv_core::media::Details;
 use std::ffi::{CStr, CString, c_char, c_float, c_int, c_void};
 use std::path::Path;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, mpsc, atomic::{AtomicBool, AtomicU32, Ordering}};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
 
@@ -74,6 +74,8 @@ api! {
     media_player_set_pause(Ptr, c_int);
     media_player_stop(Ptr);
     media_player_get_state(Ptr) -> c_int;
+    media_player_event_manager(Ptr) -> Ptr;
+    event_attach(Ptr, c_int, Told, Ptr) -> c_int;
     media_player_get_time(Ptr) -> i64;
     media_player_set_time(Ptr, i64);
     media_player_set_position(Ptr, f32);
@@ -99,6 +101,29 @@ api! {
     chapter_descriptions_release(*mut *mut Mark, u32);
     media_player_add_slave(Ptr, c_int, *const c_char, bool) -> c_int;
     track_description_list_release(*mut Track);
+}
+
+/// libvlc_event_t, as it is for `BUFFERING`: how full the buffer is, up to 100.
+#[repr(C)]
+struct Event {
+    _kind: c_int,
+    _from: Ptr,
+    full: f32,
+}
+
+/// libvlc_callback_t
+type Told = unsafe extern "C" fn(*const Event, Ptr);
+const BUFFERING: c_int = 0x103;
+
+/// Whether the buffer is full, and how often it has begun to be filled.
+static FULL: AtomicBool = AtomicBool::new(false);
+static FILLED: AtomicU32 = AtomicU32::new(0);
+
+unsafe extern "C" fn filling(e: *const Event, _: Ptr) {
+    let full = unsafe { (*e).full } >= 100.0;
+    if FULL.swap(full, Ordering::Relaxed) && !full {
+        FILLED.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 /// vlc_list_t
@@ -259,6 +284,8 @@ pub struct Status {
     /// Bytes per second that arrive now, and that the stream has used on average. Zero if not known.
     pub arriving: f64,
     pub needed: f64,
+    /// How often the buffer has run empty, or was filled for another reason.
+    pub empty: u32,
     pub details: Details,
     /// Set when the engine itself could not start.
     pub error: Option<String>,
@@ -476,6 +503,7 @@ fn work(window: isize, inbox: mpsc::Receiver<Command>, shared: &Mutex<Status>, l
             return Err("The built-in player could not start.".into());
         }
         let player = (api.media_player_new)(vlc);
+        (api.event_attach)((api.media_player_event_manager)(player), BUFFERING, filling, std::ptr::null_mut());
         let ear = core.as_ref().filter(|_| meter_there);
         if let Some(c) = ear {
             // The first thing in libvlc_instance_t is the object that the meter reports to.
@@ -660,7 +688,7 @@ fn work(window: isize, inbox: mpsc::Receiver<Command>, shared: &Mutex<Status>, l
                 (api.media_release)(media);
             }
             let mut s = shared.lock().unwrap();
-            (s.arriving, s.needed) = (meter.arriving, meter.needed());
+            (s.arriving, s.needed, s.empty) = (meter.arriving, meter.needed(), FILLED.load(Ordering::Relaxed));
             (s.state, s.length) = (state, length.max(s.length));
             if time > 0 {
                 s.time = time;

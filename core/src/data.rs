@@ -612,6 +612,22 @@ pub fn weight(title: &str) -> u32 {
     if has(&["hevc", "h265", "x265", "av1", "ᴴᴱⱽᶜ"]) { size - 5 } else { size }
 }
 
+/// The best copies that are lighter than the one with this key, at most two.
+pub fn lighter(list: &Playlist, account: &str, key: &str) -> Vec<(String, String, String)> {
+    let Some(n) = list.items().position(|i| self::key(account, i.url) == key) else { return vec![] };
+    let weight = |n: usize| self::weight(list.item(n).title);
+    let mut copies: Vec<usize> = versions(list, n).into_iter().filter(|c| weight(*c) < weight(n)).collect();
+    copies.sort_by_key(|c| std::cmp::Reverse(weight(*c)));
+    copies.dedup_by_key(|c| weight(*c));
+    let describe = |c: usize| {
+        let i = list.item(c);
+        let quality = quality(i.title);
+        let name = if quality.is_empty() { "Standard".into() } else { quality };
+        (self::key(account, i.url), name, format!("{}\n{}", i.title, list.groups[i.group].name))
+    };
+    copies.into_iter().take(2).map(describe).collect()
+}
+
 /// All copies of a title in the playlist, itself included.
 pub fn versions(list: &Playlist, n: usize) -> Vec<usize> {
     let i = list.item(n);

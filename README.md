@@ -32,6 +32,7 @@ A light IPTV player for Windows 10 and 11 (64-bit). The VLC engine is included, 
 - Favourites as the first category of live, movies and series, categories of your own, and the provider's in your own order or hidden
 - A PIN for chosen categories or the whole app, and a private mode without history
 - The same history and favourites on several devices, through your Google Drive or a folder that you share between them. That is your backup too, with restore points from the last days and months. Or save it all to an encrypted file
+- A channel that keeps stopping gets a larger buffer by itself, until you change the channel
 - Speed check, other versions of a title, and downloads that start playing as soon as they can be watched without stops
 - What a programme is about and what comes after it, over the picture while you watch
 - Continue has what you watched, the latest first: films resume where you stopped, a series goes on with the right episode and comes to the top when it has new ones, live channels are always live. A green tick marks what you have finished
