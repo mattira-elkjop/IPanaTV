@@ -1133,7 +1133,7 @@ class MainActivity : Activity(), Around {
                 setBackgroundColor(look.panel)
                 setPadding(px(14), px(14), px(14), px(14))
                 addView(lines, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-            }, FrameLayout.LayoutParams(px(360), MATCH_PARENT))
+            }, FrameLayout.LayoutParams(px(if (all.any { it.name.length > 37 }) 640 else 360), MATCH_PARENT))
         }
         root.addView(menu, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         lines.requestFocus()
@@ -1155,8 +1155,10 @@ class MainActivity : Activity(), Around {
     private class Line(val name: String, val value: String = "", val heading: Boolean = false, val press: (() -> Unit)? = null)
 
     private fun openSettings(at: Int = 0, focus: Boolean = true) {
-        later({ Core.settings().map { fields(it) } }) { all ->
+        later({ Core.settings().map { fields(it) } to Core.status() }) { (all, now) ->
             if (!built) return@later
+            // What the bottom line says depends on them too.
+            said = said.toMutableList().also { it[2] = now[2] }
             val new = updates.found
             settings = listOfNotNull(new?.let { Line("Install IPanaTV ${it.name}", updates.note) { updates.install() } }) +
                 all.mapIndexed { n, f -> if (f.size < 2) Line(f[0], heading = true) else Line(f[0], f[1]) { change(n, f[0]) } } +

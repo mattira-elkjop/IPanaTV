@@ -1710,7 +1710,7 @@ impl Tv {
             What::Tidy => on(s.tidy_names),
             What::HideNew => on(s.hide_new),
             What::Shift => (shifts().into_iter().map(shift_name).collect(), shifts().iter().position(|m| *m == s.guide_shift)),
-            What::Private => either(["Off", "On, nothing is written down"], self.lib.private),
+            What::Private => either(["Off", "On until the app closes"], self.lib.private),
             What::Pin => on(self.lib.has_pin()),
             What::LockApp => on(s.lock_app && self.lib.has_pin()),
             What::Sync => (vec![], None),
