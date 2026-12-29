@@ -573,6 +573,8 @@ impl App {
         crate::settings::note(ui, "Leaves out what stands around a name, such as the country before it and HD after it.");
         ui.checkbox(&mut self.settings.hide_new, "Hide new categories");
         crate::settings::note(ui, "A category that your provider adds later stays hidden until you show it, with Edit above the categories.");
+        ui.checkbox(&mut self.settings.recent, "Recent channels above the categories");
+        crate::settings::note(ui, "The channels that you watched last, the latest first. Films and series have theirs under Continue.");
         if look::small_button(ui, &look, "Make a category of your own…").clicked() {
             self.ask(Ask::Folder(None));
         }

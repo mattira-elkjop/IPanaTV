@@ -44,6 +44,7 @@ object Core {
     external fun leave(): Int
     external fun saw(first: Int, end: Int)
     external fun press(row: Int, key: String): IntArray
+    external fun pressProgramme(row: Int, start: Long): IntArray
 
     // The menu
     external fun menu(row: Int, key: String, side: Int, start: Long, playing: Boolean): Array<String>

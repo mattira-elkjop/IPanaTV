@@ -88,7 +88,8 @@ enum Act {
     Categories(Change),
     Forget(String),
     /// What of it is shown under Continue.
-    Begun(Section),
+    /// What was begun in the open part, or with `true` all that was watched there.
+    Begun(bool),
     /// Away from Continue only.
     Leave(String),
     /// Asks for a name, or for the series to join with this one.
@@ -875,9 +876,11 @@ impl App {
                 self.update_rows();
                 self.selected = row.and_then(|r| Some(r.min(self.rows.len().checked_sub(1)?)));
             }
-            Act::Begun(part) => {
-                self.lib.begun = part;
-                self.act(Act::Show(View::Continue));
+            Act::Begun(history) => {
+                self.lib.show_begun(history);
+                let view = self.view.clone();
+                self.search.clear();
+                self.act(Act::Show(view));
             }
             Act::ClearHistory => {
                 let own = format!("{}/", self.account.id);

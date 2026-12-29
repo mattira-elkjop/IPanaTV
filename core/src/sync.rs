@@ -82,7 +82,7 @@ fn read<T: DeserializeOwned>(text: &str) -> Option<T> {
 
 /// Settings that suit every device. Sizes, layouts and buffers belong to the one they were chosen on,
 /// and so does the PIN and whatever asks other services.
-const SHARED: [&str; 14] = ["background", "accent", "subtitle", "audio", "images", "refresh_hours", "next_episode", "skip_intro", "sort", "descending", "descriptions", "tidy_names", "hide_new", "guide_shift"];
+const SHARED: [&str; 15] = ["background", "accent", "subtitle", "audio", "images", "refresh_hours", "next_episode", "skip_intro", "sort", "descending", "descriptions", "tidy_names", "hide_new", "recent", "guide_shift"];
 
 fn settings_of(s: &Settings) -> BTreeMap<String, String> {
     let all = serde_json::to_value(s).unwrap_or_default();

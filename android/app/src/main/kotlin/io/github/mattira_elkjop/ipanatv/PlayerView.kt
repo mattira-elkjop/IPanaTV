@@ -34,6 +34,10 @@ interface Around {
     fun beside(play: Play, forward: Boolean)
     /** The channel before this one. */
     fun lastChannel()
+    /** Back from the picture: to the lists, with or without it behind them. */
+    fun back(over: Boolean)
+    /** What there is to know about the stream while the lists are over it. */
+    fun says(text: String)
     /** The list over the picture. */
     fun channels()
     fun choose(name: String, all: List<Entry>)
@@ -60,6 +64,17 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
     private val main = Handler(Looper.getMainLooper())
     private val dp = resources.displayMetrics.density * size
     private val bar = Bar()
+    /** The lists are over the picture. */
+    var behind = false
+        set(on) {
+            field = on
+            // Otherwise the arrows could lead to what can't be seen.
+            isFocusable = !on
+            button = -1
+            bar.visibility = if (on) View.GONE else View.VISIBLE
+            words.visibility = bar.visibility
+            if (on) around.says(saying()) else show()
+        }
 
     var play: Play? = null
         private set
@@ -293,7 +308,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
     private val tick = object : Runnable {
         override fun run() {
             follow()
-            bar.invalidate()
+            if (behind) around.says(saying()) else bar.invalidate()
             if (play != null) main.postDelayed(this, 200)
         }
     }
@@ -421,7 +436,8 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> if (down && event.repeatCount == 0) press()
             KeyEvent.KEYCODE_MEDIA_PLAY -> if (down && paused) press()
             KeyEvent.KEYCODE_MEDIA_PAUSE -> if (down && !paused) press()
-            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_MEDIA_STOP -> if (!down && !event.isCanceled) around.close(after > 0)
+            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> if (!down && !event.isCanceled) around.back(after > 0)
+            KeyEvent.KEYCODE_MEDIA_STOP -> if (!down && !event.isCanceled) around.close(after > 0)
             else -> return super.dispatchKeyEvent(event)
         }
         return true
@@ -610,6 +626,21 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
 
     // What is over the picture
 
+    /** What keeps the picture from coming. */
+    private fun saying(): String {
+        val time = now()
+        return when {
+            message.isNotEmpty() -> message
+            (engine?.first ?: 0) == 0L -> {
+                val s = (engine?.waited ?: 0) / 1000
+                val slow = if (s >= 15) "The provider has not answered yet" else "Connecting…"
+                if (s > 0) "$slow $s s" else slow
+            }
+            stuck > 0 && time - stuck > 1500 -> "Waiting for the provider… ${(time - stuck) / 1000} s"
+            else -> ""
+        }
+    }
+
     private inner class Bar : View(activity) {
         private val box = RectF()
 
@@ -618,16 +649,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             val e = engine
             val time = now()
             val first = e?.first ?: 0
-            val say = when {
-                message.isNotEmpty() -> message
-                first == 0L -> {
-                    val s = (e?.waited ?: 0) / 1000
-                    val slow = if (s >= 15) "The provider has not answered yet" else "Connecting…"
-                    if (s > 0) "$slow $s s" else slow
-                }
-                stuck > 0 && time - stuck > 1500 -> "Waiting for the provider… ${(time - stuck) / 1000} s"
-                else -> ""
-            }
+            val say = saying()
             if (until <= time) button = -1
             val shown = say.isNotEmpty() || paused || target >= 0 || time <= until
             val dozing = if (sleep > 0 && sleep - time < 60_000) "The sleep timer stops this in ${(sleep - time) / 1000 + 1} s" else ""

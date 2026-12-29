@@ -1,5 +1,17 @@
 # Changes
 
+## 1.11.0
+
+- **Continue is where it belongs**: it is the first entry under Movies and under Series, with the watch history of each below it, and no longer a place of its own. Programmes of the past that you left before the end are under Movies
+- **Recent channels above the categories** of Live, if you want them: Settings, **Channels and guide**. Off by default
+- The mark for new episodes is on Series now, and on its Continue
+
+On Android TV also:
+- **Live and the TV guide are one**: categories at the left, the channels with their programmes at the right, and what the chosen programme is about above them
+- **The channel plays behind the guide**: OK starts it there, and OK once more fills the screen. Back or Left shows the guide again while the channel goes on. The guide lets the picture through, and the description stays easy to read
+- **The menu at the left edge is hidden** until you go left to it, which leaves more room for everything else. Holding OK still leads everywhere
+- Your favourite channels are an entry above the categories
+
 ## 1.10.0
 
 - **Continue has each series once**, with the episode where you go on, for as long as there are episodes that you have not watched. That is also so when you began with the last one. **Play** goes straight on, and **Episodes** opens all seasons

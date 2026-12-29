@@ -26,7 +26,7 @@ A light IPTV player for Windows 10 and 11 (64-bit). The VLC engine is included, 
 - An encrypted backup file, and the same history and favourites on several devices through a folder that you share between them
 - Speed check, other versions of a title, and downloads that start playing as soon as they can be watched without stops
 - What a programme is about and what comes after it, over the picture while you watch
-- Continue watching: films resume where you stopped, a series goes on with the right episode and comes back when it has new ones, live channels are always live
+- Continue is the first entry under movies and under series: films resume where you stopped, a series goes on with the right episode and comes back when it has new ones, live channels are always live
 - Subtitles and audio tracks, also from your own subtitle files
 - Downloads that continue after an interruption
 

@@ -293,9 +293,9 @@ export! {
 }
 
 export! {
-    /// The place that is shown, and for every place whether it has anything.
+    /// The place that is shown, and for every place whether it has anything: 2 if that is news.
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_places(env) -> jintArray, or NOTHING, {
-        let all = with(|tv| std::iter::once(tv.place() as i32).chain(Place::EVERY.map(|p| tv.has(p) as i32)).collect::<Vec<_>>());
+        let all = with(|tv| std::iter::once(tv.place() as i32).chain(Place::EVERY.map(|p| tv.has(p) as i32 + (p == Place::Series && !tv.lib.news().is_empty()) as i32)).collect::<Vec<_>>());
         numbers(&env, &all)
     }
 }
@@ -339,10 +339,10 @@ export! {
 }
 
 export! {
-    /// The list: how many rows, 1 if it shows covers, and which entry beside it is shown. Then the
+    /// The list: how many rows, 1 if it shows covers or 2 for channels along the time, and which entry beside it is shown. Then the
     /// rows that are headings.
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_list(env, row: jint) -> jintArray, or NOTHING, {
-        let all = with(|tv| [tv.lib.rows.len(), tv.covers() as usize, tv.side_at(row_from(row))].into_iter().chain(tv.headings()).map(|n| n as i32).collect::<Vec<_>>());
+        let all = with(|tv| [tv.lib.rows.len(), tv.covers() as usize + 2 * tv.guides() as usize, tv.side_at(row_from(row))].into_iter().chain(tv.headings()).map(|n| n as i32).collect::<Vec<_>>());
         numbers(&env, &all)
     }
 }
@@ -467,6 +467,13 @@ export! {
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_press(env, row: jint, key: JString) -> jintArray, or NOTHING, {
         let key = text(&mut env, &key);
         numbers(&env, &then(with(|tv| tv.press(tv.meant(row_from(row), &key)))))
+    }
+}
+
+export! {
+    /// The same for the programme of the TV guide that starts at this time, or 0 for the channel.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_pressProgramme(env, row: jint, start: jlong) -> jintArray, or NOTHING, {
+        numbers(&env, &then(with(|tv| Some(tv.press_programme(row_from(row), start)))))
     }
 }
 
@@ -698,7 +705,7 @@ export! {
         let all = with(|tv| {
             let [count, note, state] = tv.status();
             let s = &tv.lib.settings;
-            [count, note, state, yes(tv.next_account().is_some()).into(), ((s.live_buffer * 1000.0) as i32).to_string(), yes(!s.compact).into(), tv.guide_name(), yes(s.update_check).into(), yes(tv.lib.must_unlock()).into(), yes(tv.is_shut()).into()]
+            [count, note, state, yes(tv.next_account().is_some()).into(), ((s.live_buffer * 1000.0) as i32).to_string(), yes(!s.compact).into(), String::new(), yes(s.update_check).into(), yes(tv.lib.must_unlock()).into(), yes(tv.is_shut()).into()]
         });
         strings(&mut env, &all)
     }

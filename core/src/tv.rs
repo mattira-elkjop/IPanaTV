@@ -22,20 +22,30 @@ use std::time::{Duration, Instant};
 pub enum Place {
     Search,
     Live,
-    /// Channels below each other, with their programmes along the time.
-    Guide,
     Movies,
     Series,
     Favourites,
-    Continue,
 }
 
 impl Place {
-    pub const EVERY: [Place; 7] = [Place::Search, Place::Live, Place::Guide, Place::Movies, Place::Series, Place::Favourites, Place::Continue];
+    pub const EVERY: [Place; 5] = [Place::Search, Place::Live, Place::Movies, Place::Series, Place::Favourites];
 
     fn section(self) -> Option<Section> {
-        [Some(Section::All), Some(Section::Live), Some(Section::Live), Some(Section::Movies), Some(Section::Series), None, None][self as usize]
+        [Some(Section::All), Some(Section::Live), Some(Section::Movies), Some(Section::Series), None][self as usize]
     }
+}
+
+/// What stands beside the list in a part of the playlist.
+#[derive(Clone, PartialEq)]
+enum Spot {
+    Begun,
+    History,
+    All,
+    /// The favourite channels.
+    Loved,
+    Own(String),
+    /// A category by its number in the playlist.
+    Group(usize),
 }
 
 /// An entry beside the list: a category, or a season of the open series.
@@ -136,6 +146,7 @@ enum What {
     Updates,
     Tidy,
     HideNew,
+    Recent,
     Shift,
     Private,
     Pin,
@@ -144,11 +155,11 @@ enum What {
 }
 
 /// The settings in their order.
-const SETTINGS: [What; 24] = [
+const SETTINGS: [What; 25] = [
     What::Heading("How it looks"), What::Colours, What::Size, What::Covers, What::Images, What::Details, What::Tidy,
     What::Heading("Playing"), What::Next, What::Intro, What::Buffer,
     What::Heading("The app"), What::Updates,
-    What::Heading("Playlist"), What::Refresh, What::Descriptions, What::HideNew, What::Shift,
+    What::Heading("Playlist"), What::Refresh, What::Descriptions, What::HideNew, What::Recent, What::Shift,
     What::Heading("Privacy"), What::Private, What::Pin, What::LockApp,
     What::Heading("Your other devices"), What::Sync,
 ];
@@ -258,7 +269,7 @@ pub struct Tv {
     back: Option<(View, usize, String)>,
     /// The search is open, or the TV guide.
     searching: bool,
-    timeline: bool,
+    loved: bool,
     /// The search looks only for programmes.
     programmes: bool,
     /// The row that was played last. A channel can be in the list more than once.
@@ -483,16 +494,13 @@ impl Tv {
         if self.searching {
             return Place::Search;
         }
-        if self.timeline {
-            return Place::Guide;
-        }
         let view = match (&self.lib.view, &self.back) {
             (View::Show(_), Some((view, ..))) => view,
             (view, _) => view,
         };
         match view {
-            View::Favourites => Place::Favourites,
-            View::Continue | View::History | View::Downloads => Place::Continue,
+            View::Favourites if !self.loved => Place::Favourites,
+            View::Favourites => Place::Live,
             _ => match self.lib.section() {
                 Section::Movies => Place::Movies,
                 Section::Series => Place::Series,
@@ -502,22 +510,15 @@ impl Tv {
     }
 
     pub fn go(&mut self, place: Place) {
-        let channels = |p| matches!(p, Place::Live | Place::Guide);
-        // The TV guide shows the category that was open in the list, and the other way round.
-        let keep = channels(self.place()) && channels(place) && matches!(self.lib.view, View::All | View::Group(_) | View::Own(_));
         self.back = None;
         self.lib.search.clear();
         self.programmes = false;
-        (self.searching, self.timeline) = (place == Place::Search, place == Place::Guide);
-        if !keep {
-            self.lib.only = Only::Everything;
-            self.lib.begun = Section::All;
-            self.lib.view = match place {
-                Place::Favourites => View::Favourites,
-                Place::Continue => View::Continue,
-                _ => View::All,
-            };
+        self.searching = place == Place::Search;
+        if std::mem::take(&mut self.loved) {
+            self.lib.part = Section::All;
         }
+        self.lib.only = Only::Everything;
+        self.lib.view = if place == Place::Favourites { View::Favourites } else { View::All };
         if let Some(section) = place.section().filter(|s| *s != self.lib.settings.section) {
             self.lib.settings.section = section;
             if place != Place::Search {
@@ -536,13 +537,10 @@ impl Tv {
         self.update();
     }
 
-    /// Which channels the TV guide shows, in words.
-    pub fn guide_name(&self) -> String {
-        match &self.lib.view {
-            View::Group(name) | View::Own(name) => name.clone(),
-            View::Favourites => "Favourite channels".into(),
-            _ => "All channels".into(),
-        }
+    /// Whether the channels are shown with their programmes along the time. A list is better as long
+    /// as there is no TV guide at all.
+    pub fn guides(&self) -> bool {
+        self.place() == Place::Live && self.lib.section() == Section::Live && !self.guide.is_empty()
     }
 
     /// Whether the list shows covers.
@@ -550,6 +548,7 @@ impl Tv {
         let films = match self.lib.view {
             View::All | View::Group(_) | View::Own(_) => matches!(self.lib.section(), Section::Movies | Section::Series),
             View::Favourites => matches!(self.lib.part, Section::Movies | Section::Series),
+            View::Continue => matches!(self.lib.begun, Section::Movies | Section::Series),
             _ => false,
         };
         films && !self.lib.settings.film_list
@@ -573,15 +572,45 @@ impl Tv {
         self.lib.folders().iter().filter(|f| f.titles.is_empty() || f.titles.iter().any(|t| fits(&t.key))).map(|f| f.name.as_str()).collect()
     }
 
+    /// What stands beside the list, in its order.
+    fn spots(&self) -> Vec<Spot> {
+        let live = self.lib.section() == Section::Live;
+        let mut all = if !live { vec![Spot::Begun, Spot::History] } else if self.lib.settings.recent { vec![Spot::Begun] } else { vec![] };
+        all.push(Spot::All);
+        if live && self.lib.favourites.iter().any(|r| self.lib.section_of(*r) == Section::Live) {
+            all.push(Spot::Loved);
+        }
+        all.extend(self.folders().into_iter().map(|f| Spot::Own(f.into())));
+        all.extend(self.groups().into_iter().map(Spot::Group));
+        all
+    }
+
+    /// Which of them is open.
+    fn spot(&self) -> Spot {
+        match &self.lib.view {
+            View::Continue => Spot::Begun,
+            View::History => Spot::History,
+            View::Favourites => Spot::Loved,
+            View::Own(name) => Spot::Own(name.clone()),
+            View::Group(name) => self.groups().into_iter().find(|g| self.lib.playlist.groups[*g].name == *name).map_or(Spot::All, Spot::Group),
+            _ => Spot::All,
+        }
+    }
+
+    fn place_of_spot(&self, spot: &Spot) -> usize {
+        let all = self.spots();
+        all.iter().position(|s| s == spot).or_else(|| all.iter().position(|s| *s == Spot::All)).unwrap_or(0)
+    }
+
     /// The category at this place beside the list, by its place in `groups`.
     fn group_at(&self, side: usize) -> Option<usize> {
-        side.checked_sub(1 + self.folders().len())
+        let Some(Spot::Group(g)) = self.spots().get(side).cloned() else { return None };
+        self.groups().iter().position(|n| *n == g)
     }
 
     /// The parts of a playlist that can be searched.
     const SEARCHED: [(Section, &str); 5] = [(Section::All, "Everything"), (Section::Live, "Channels"), (Section::Live, Self::PROGRAMMES), (Section::Movies, "Movies"), (Section::Series, "Series")];
     const PROGRAMMES: &str = "TV programmes";
-    pub const BEGUN: [(Section, &str); 4] = [(Section::All, "Continue watching"), (Section::Series, "Series"), (Section::Movies, "Movies"), (Section::Live, "Recent channels")];
     const PARTS: [(Section, &str); 4] = [(Section::All, "All favourites"), (Section::Live, "Channels"), (Section::Movies, "Movies"), (Section::Series, "Series")];
 
     pub fn side(&self) -> Vec<Side> {
@@ -593,18 +622,20 @@ impl Tv {
                 let note = |p: shows::Progress| if p.done == p.all { "Watched".into() } else if p.done > 0 { format!("{} of {}", p.done, p.all) } else { p.all.to_string() };
                 lib.progress_by_season(show).into_iter().map(|(s, p)| Side { name: shows::season_name(s), note: note(p), news: news.contains(&s) }).collect()
             }
-            View::Favourites => Self::PARTS.map(|(part, name)| entry(name, lib.favourites.iter().filter(|r| part.has(lib.section_of(**r))).count())).into(),
-            View::Continue | View::History | View::Downloads => {
-                let news = lib.news().into_iter().map(|(n, p)| Side { name: lib.playlist.shows[n].name.clone(), note: format!("{} new", p.new), news: true });
-                Self::BEGUN.map(|p| entry(p.1, 0)).into_iter().chain([entry("Watch history", 0)]).chain(news).collect()
-            }
-            View::All | View::Group(_) | View::Own(_) if self.searching => Self::SEARCHED.map(|p| entry(p.1, 0)).into(),
-            View::All | View::Group(_) | View::Own(_) => {
+            View::Favourites if !self.loved => Self::PARTS.map(|(part, name)| entry(name, lib.favourites.iter().filter(|r| part.has(lib.section_of(**r))).count())).into(),
+            _ if self.searching => Self::SEARCHED.map(|p| entry(p.1, 0)).into(),
+            _ => {
                 let section = lib.section();
                 let all = ["All channels", "All movies", "All series", "Everything"][section as usize];
-                let groups = self.groups().into_iter().map(|g| if lib.shut[g] { Side { note: "PIN".into(), ..entry(&lib.playlist.groups[g].name, 0) } } else { entry(&lib.playlist.groups[g].name, lib.playlist.groups[g].count(section)) });
-                let own = self.folders().into_iter().map(|name| Side { name: name.into(), note: "Yours".into(), news: false });
-                std::iter::once(entry(all, lib.titles(section))).chain(own).chain(groups).collect()
+                self.spots().into_iter().map(|s| match s {
+                    Spot::Begun => Side { news: section != Section::Live && !lib.news().is_empty(), ..entry(if section == Section::Live { "Recent channels" } else { "Continue" }, 0) },
+                    Spot::History => entry("Watch history", 0),
+                    Spot::All => entry(all, lib.titles(section)),
+                    Spot::Loved => entry("Favourites", lib.favourites.iter().filter(|r| lib.section_of(**r) == Section::Live).count()),
+                    Spot::Own(name) => Side { name, note: "Yours".into(), news: false },
+                    Spot::Group(g) if lib.shut[g] => Side { note: "PIN".into(), ..entry(&lib.playlist.groups[g].name, 0) },
+                    Spot::Group(g) => entry(&lib.playlist.groups[g].name, lib.playlist.groups[g].count(section)),
+                }).collect()
             }
         }
     }
@@ -617,13 +648,9 @@ impl Tv {
                 let season = rows.iter().rev().find_map(|r| if let Row::Season(s) = r { Some(*s) } else { None });
                 self.lib.playlist.shows[*show].seasons().iter().position(|s| Some(*s) == season).unwrap_or(0)
             }
-            View::Favourites => Self::PARTS.iter().position(|p| p.0 == self.lib.part).unwrap_or(0),
-            View::History => Self::BEGUN.len(),
-            View::Continue => Self::BEGUN.iter().position(|p| p.0 == self.lib.begun).unwrap_or(0),
+            View::Favourites if !self.loved => Self::PARTS.iter().position(|p| p.0 == self.lib.part).unwrap_or(0),
             _ if self.searching => Self::SEARCHED.iter().position(|p| p.0 == self.lib.settings.section && self.programmes == (p.1 == Self::PROGRAMMES)).unwrap_or(0),
-            View::Group(name) => self.groups().iter().position(|g| self.lib.playlist.groups[*g].name == *name).map_or(0, |n| n + 1 + self.folders().len()),
-            View::Own(name) => self.folders().iter().position(|f| f == name).map_or(0, |n| n + 1),
-            _ => 0,
+            _ => self.place_of_spot(&self.spot()),
         }
     }
 
@@ -634,24 +661,21 @@ impl Tv {
                 let season = self.lib.playlist.shows[show].seasons().get(n).copied();
                 return self.lib.rows.iter().position(|r| matches!(r, Row::Season(s) if Some(*s) == season)).map_or(0, |r| r + 1);
             }
-            View::Favourites => self.lib.part = Self::PARTS.get(n).map_or(Section::All, |p| p.0),
-            View::Continue | View::History | View::Downloads => match n {
-                n if n < Self::BEGUN.len() => (self.lib.view, self.lib.begun) = (View::Continue, Self::BEGUN[n].0),
-                n if n == Self::BEGUN.len() => self.lib.view = View::History,
-                _ => {
-                    if let Some((show, _)) = self.lib.news().get(n - Self::BEGUN.len() - 1).copied() {
-                        return self.open_show(show, 0);
-                    }
-                }
-            },
-            View::All | View::Group(_) | View::Own(_) if self.searching => {
+            View::Favourites if !self.loved => self.lib.part = Self::PARTS.get(n).map_or(Section::All, |p| p.0),
+            _ if self.searching => {
                 let what = Self::SEARCHED.get(n).unwrap_or(&Self::SEARCHED[0]);
                 (self.lib.settings.section, self.programmes) = (what.0, what.1 == Self::PROGRAMMES);
             }
-            View::All | View::Group(_) | View::Own(_) => {
-                let own = n.checked_sub(1).and_then(|n| self.folders().get(n).map(|f| View::Own(f.to_string())));
-                let group = self.group_at(n).and_then(|n| self.groups().get(n).copied());
-                self.lib.view = own.or(group.map(|g| View::Group(self.lib.playlist.groups[g].name.clone()))).unwrap_or(View::All);
+            _ => {
+                let spot = self.spots().get(n).cloned().unwrap_or(Spot::All);
+                self.loved = spot == Spot::Loved;
+                match spot {
+                    Spot::Begun | Spot::History => self.lib.show_begun(spot == Spot::History),
+                    Spot::All => self.lib.view = View::All,
+                    Spot::Loved => (self.lib.view, self.lib.part) = (View::Favourites, Section::Live),
+                    Spot::Own(name) => self.lib.view = View::Own(name),
+                    Spot::Group(g) => self.lib.view = View::Group(self.lib.playlist.groups[g].name.clone()),
+                }
             }
         }
         self.update();
@@ -1287,6 +1311,11 @@ impl Tv {
         let programme = self.lib.item_at(row).and_then(|n| Some((n, self.lib.tune(&self.guide, n).starting(start)?)));
         match programme.map(|(n, p)| (n, p.title.to_string(), p.start, p.stop)) {
             Some((n, title, start, stop)) if stop <= now() && self.lib.can_replay(n, start, now()) => self.does(Deed::Replay(n, title, start, stop), row),
+            Some((n, title, start, stop)) if start > now() => {
+                // Its channel shows something else now, so ask what is meant.
+                self.offers = self.programme_offers(n, &title, start, stop);
+                Then::Menu
+            }
             _ => Then::Play(row, false),
         }
     }
@@ -1445,18 +1474,10 @@ impl Tv {
             all.extend(self.channel_offers(n));
         }
         let mut offer = |name: &str, what: Deed| all.push(Offer { name: name.into(), what });
-        if self.timeline {
+        if self.guides() {
             offer("Search the TV guide…", Deed::Ask(Box::new(Typed(Asked::Programme))));
-            let on = |v: &View| if *v == lib.view { "✓  " } else { "" };
-            let mut more = vec![(View::All, "All channels".to_string()), (View::Favourites, "Favourite channels".into())];
-            more.extend(self.folders().into_iter().map(|n| (View::Own(n.into()), n.into())));
-            more.extend(self.groups().into_iter().map(|g| lib.playlist.groups[g].name.clone()).map(|n| (View::Group(n.clone()), n)));
-            offer("Choose a category", Deed::More(more.into_iter().map(|(v, name)| Offer { name: format!("{}{name}", on(&v)), what: Deed::Guide(v) }).collect()));
-            offer("Sort the categories", Deed::More(self.orders()));
-            if let (View::Group(name), true) = (&lib.view, self.groups().len() > 2) {
-                offer("Move this category", Deed::Carry(name.clone()));
-            }
-        } else if lib.sortable() {
+        }
+        if lib.sortable() {
             offer("Sort the list", Deed::More(self.sorts()));
         }
         all
@@ -1476,7 +1497,7 @@ impl Tv {
 
     fn offers_of_side(&self, n: usize) -> Vec<Offer> {
         let lib = &self.lib;
-        if !matches!(lib.view, View::All | View::Group(_) | View::Own(_)) {
+        if matches!(lib.view, View::Show(_)) || self.place() == Place::Favourites {
             return vec![];
         }
         if self.searching {
@@ -1485,7 +1506,7 @@ impl Tv {
         let mut all = vec![];
         let shown = self.groups();
         let place = |g: usize| lib.groups.iter().position(|o| *o == g).unwrap_or(0);
-        if let Some(name) = n.checked_sub(1).and_then(|n| self.folders().get(n).map(|f| f.to_string())) {
+        if let Some(Spot::Own(name)) = self.spots().get(n).cloned() {
             all.push(ask("Rename this category…", Asked::Rename(name.clone())));
             all.push(Offer { name: "Delete this category".into(), what: Deed::More(vec![Offer { name: "Keep it".into(), what: Deed::Guide(lib.view.clone()) }, Offer { name: "Delete it. Its titles stay".into(), what: Deed::RemoveFolder(name) }]) });
         }
@@ -1518,7 +1539,9 @@ impl Tv {
             all.push(Offer { name: format!("Show a hidden category ({})", back.len()), what: Deed::More(back) });
         }
         all.push(Offer { name: "Sort the categories".into(), what: Deed::More(self.orders()) });
-        all.push(Offer { name: "Sort the list".into(), what: Deed::More(self.sorts()) });
+        if lib.sortable() {
+            all.push(Offer { name: "Sort the list".into(), what: Deed::More(self.sorts()) });
+        }
         all
     }
 
@@ -1603,12 +1626,8 @@ impl Tv {
                 self.move_category(from, to);
             }
             Deed::Carry(name) => {
-                // The guide has no list of categories beside it.
-                if self.timeline {
-                    self.go(Place::Live);
-                }
-                let at = self.groups().iter().position(|g| self.lib.playlist.groups[*g].name == name);
-                return at.map_or(Then::Lists(row), |n| Then::Carry(n + 1 + self.folders().len()));
+                let at = self.lib.playlist.groups.iter().position(|g| g.name == name).map(Spot::Group);
+                return at.filter(|s| self.spots().contains(s)).map_or(Then::Lists(row), |s| Then::Carry(self.place_of_spot(&s)));
             }
             Deed::Order(order) => self.lib.order_categories(order),
             Deed::Sort(sort) => {
@@ -1727,6 +1746,7 @@ impl Tv {
                 What::Updates => "Look for new versions of the app",
                 What::Tidy => "Short channel names",
                 What::HideNew => "Hide new categories",
+                What::Recent => "Recent channels above the categories",
                 What::Shift => "Move the times of the TV guide",
                 What::Private => "Private mode",
                 What::Pin => "PIN for locked categories",
@@ -1762,6 +1782,7 @@ impl Tv {
             What::Updates => on(s.update_check),
             What::Tidy => on(s.tidy_names),
             What::HideNew => on(s.hide_new),
+            What::Recent => on(s.recent),
             What::Shift => (shifts().into_iter().map(shift_name).collect(), shifts().iter().position(|m| *m == s.guide_shift)),
             What::Private => either(["Off", "On until the app closes"], self.lib.private),
             What::Pin => on(self.lib.has_pin()),
@@ -1787,6 +1808,7 @@ impl Tv {
             Some(What::Updates) => s.update_check = on,
             Some(What::Tidy) => (s.tidy_names, self.news) = (on, self.news + 1),
             Some(What::HideNew) => s.hide_new = on,
+            Some(What::Recent) => s.recent = on,
             Some(What::Shift) if n < shifts().len() => (s.guide_shift, self.news) = (shifts()[n], self.news + 1),
             Some(What::LockApp) => s.lock_app = on,
             Some(What::Private) => return self.lib.private = on,

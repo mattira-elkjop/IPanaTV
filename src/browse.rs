@@ -41,7 +41,7 @@ impl App {
         match self.view {
             View::All | View::Group(_) | View::Own(_) => matches!(self.section(), Section::Movies | Section::Series),
             View::Favourites => matches!(self.part, Section::Movies | Section::Series),
-            View::Continue | View::History => true,
+            View::Continue | View::History => self.begun != Section::Live,
             View::Show(_) | View::Downloads => false,
         }
     }
@@ -50,6 +50,7 @@ impl App {
         match self.view {
             View::All | View::Group(_) | View::Own(_) => self.section() == Section::Live,
             View::Favourites => self.part == Section::Live,
+            View::Continue => self.begun == Section::Live,
             _ => false,
         }
     }
@@ -148,7 +149,7 @@ impl App {
         }
         if self.confirm_clear {
             egui::Modal::new(egui::Id::unique("clear")).show(ui.ctx(), |ui| {
-                ui.label("Clear the watch history of this playlist? You also lose the places where you stopped.");
+                ui.label("Clear the whole watch history of this playlist, with films, series and channels? You also lose the places where you stopped.");
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     if look::button(ui, &look, None, "Clear history", true).clicked() {
@@ -215,7 +216,7 @@ impl App {
         // Within a series, the place it was opened from stays marked.
         let here = self.here();
         let (section, page) = (self.section(), self.page.is_some());
-        let browsing = matches!(here, View::All | View::Group(_) | View::Own(_)) && !page;
+        let browsing = !matches!(here, View::Favourites | View::Downloads) && !page;
         ui.spacing_mut().item_spacing.y = 4.0;
         ui.add_space(8.0);
         let place = |ui: &mut Ui, icon: Icon, name: &str, on: bool, enabled: bool| {
@@ -235,19 +236,20 @@ impl App {
         };
         for (s, icon, name) in [(Section::Live, Icon::Live, "Live"), (Section::Movies, Icon::Movies, "Movies"), (Section::Series, Icon::Series, "Series")] {
             let any = self.playlist.groups.iter().any(|g| g.count(s) > 0);
-            if place(ui, icon, name, browsing && s == section, any).clicked() {
+            let r = place(ui, icon, name, browsing && s == section, any);
+            if s == Section::Series && !self.news().is_empty() {
+                extras::dot(ui, r.rect.shrink2(vec2(14.0, 2.0)));
+            }
+            if r.clicked() {
                 acts.push(Act::Section(s));
             }
         }
         let y = ui.cursor().top() + 4.0;
         ui.painter().hline(16.0..=RAIL - 16.0, y, Stroke::new(1.0, look.line));
         ui.add_space(8.0);
-        for (icon, name, view) in [(Icon::Star, "Favourites", View::Favourites), (Icon::Clock, "Continue", View::Continue), (Icon::Download, "Downloads", View::Downloads)] {
-            let on = !page && (here == view || view == View::Continue && here == View::History);
+        for (icon, name, view) in [(Icon::Star, "Favourites", View::Favourites), (Icon::Download, "Downloads", View::Downloads)] {
+            let on = !page && here == view;
             let r = place(ui, icon, name, on, true);
-            if view == View::Continue && !self.news().is_empty() {
-                extras::dot(ui, r.rect.shrink2(vec2(14.0, 2.0)));
-            }
             if view == View::Downloads && self.download.is_some() {
                 extras::dot(ui, r.rect.shrink2(vec2(14.0, 2.0)));
             }
@@ -298,35 +300,6 @@ impl App {
                 }
                 return;
             }
-            View::Continue | View::History => {
-                self.heading(ui, "Continue", |_| ());
-                let watched = self.own_history().filter(|(_, e)| !e.marked() && !e.live).count();
-                for (part, name) in ipanatv_core::tv::Tv::BEGUN {
-                    if look::entry(ui, &look, name, "", here == View::Continue && self.begun == part, height).clicked() {
-                        acts.push(Act::Begun(part));
-                    }
-                }
-                ui.add_space(8.0);
-                let news = self.news();
-                let note = if news.is_empty() { look::count(watched) } else { String::new() };
-                let button = look::entry(ui, &look, "Watch history", &note, here == View::History, height);
-                if button.clicked() {
-                    acts.push(Act::Show(View::History));
-                }
-                if !news.is_empty() {
-                    self.news_badge(ui, &button, &news);
-                    let names: Vec<String> = news.iter().map(|(n, p)| format!("{}: {} new", self.playlist.shows[*n].name, p.new)).collect();
-                    button.on_hover_text(format!("New episodes\n{}", names.join("\n")));
-                }
-                if watched > 0 {
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(8.0);
-                        self.confirm_clear |= look::small_button(ui, &look, "Clear history…").clicked();
-                    });
-                }
-                return;
-            }
             View::Downloads => {
                 self.heading(ui, "Downloads", |_| ());
                 look::entry(ui, &look, "All downloads", &look::count(self.rows.len()), true, height);
@@ -355,6 +328,9 @@ impl App {
             ui.add_space(4.0);
         }
         self.playlist_choice(ui);
+        if section != Section::Live || self.settings.recent {
+            self.begun_entries(ui, section, &here, height, acts);
+        }
         let all = ["All channels", "All movies", "All series", "All titles"][section as usize];
         if look::entry(ui, &look, all, &look::count(self.titles(section)), here == View::All, height).clicked() {
             acts.push(Act::Show(View::All));
@@ -392,6 +368,32 @@ impl App {
         if ui.button("A new category of your own…").clicked() {
             acts.push(Act::Ask(Ask::Folder(None)));
         }
+    }
+
+    /// What was begun and watched in this part, above its categories.
+    fn begun_entries(&mut self, ui: &mut Ui, section: Section, here: &View, height: f32, acts: &mut Vec<Act>) {
+        let look = self.look;
+        let live = section == Section::Live;
+        let news = if section == Section::Series { self.news() } else { vec![] };
+        let button = look::entry(ui, &look, if live { "Recent channels" } else { "Continue" }, "", *here == View::Continue, height);
+        if button.clicked() {
+            acts.push(Act::Begun(false));
+        }
+        if !news.is_empty() {
+            self.news_badge(ui, &button, &news);
+            let names: Vec<String> = news.iter().map(|(n, p)| format!("{}: {} new", self.playlist.shows[*n].name, p.new)).collect();
+            button.on_hover_text(format!("New episodes\n{}", names.join("\n")));
+        }
+        if !live && look::entry(ui, &look, "Watch history", "", *here == View::History, height).clicked() {
+            acts.push(Act::Begun(true));
+        }
+        if *here == View::History && self.own_history().next().is_some() {
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                self.confirm_clear |= look::small_button(ui, &look, "Clear all history…").clicked();
+            });
+        }
+        ui.add_space(6.0);
     }
 
     fn playlist_choice(&mut self, ui: &mut Ui) {
@@ -490,6 +492,7 @@ impl App {
         let name = match &self.view {
             View::Group(name) | View::Own(name) => name.clone(),
             View::Favourites => "Favourite channels".into(),
+            View::Continue => "Recent channels".into(),
             _ => "All channels".into(),
         };
         let text = if name.chars().count() > 22 { name.chars().take(21).chain(['…']).collect() } else { name };
@@ -497,6 +500,9 @@ impl App {
         egui::Popup::menu(&button).width(250.0).close_behavior(egui::PopupCloseBehavior::CloseOnClick).show(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             let shown: Vec<usize> = self.groups.iter().copied().filter(|g| self.playlist.groups[*g].count(Section::Live) > 0 && !self.hidden[*g]).collect();
+            if self.settings.recent && look::entry(ui, &look, "Recent channels", "", self.view == View::Continue, 32.0).clicked() {
+                acts.push(Act::Begun(false));
+            }
             egui::ScrollArea::vertical().max_height(420.0).show_rows(ui, 32.0, shown.len() + 2 + self.folders().len(), |ui, range| {
                 for n in range {
                     let (name, count, view) = match n {
@@ -528,7 +534,7 @@ impl App {
             self.show_header(ui, n, acts);
         }
         self.elsewhere(ui, acts);
-        if matches!(self.view, View::History | View::Continue) {
+        if matches!(self.view, View::History | View::Continue) && self.begun == Section::Series {
             self.news_bar(ui, acts);
         }
         if self.view == View::Downloads {
@@ -702,7 +708,7 @@ impl App {
             View::Favourites => "Nothing here yet. The star beside a title, or S on the keyboard, adds it to the favourites.",
             View::Continue if self.begun == Section::Live => "The channels that you have watched are here, the latest first.",
             View::Continue => "Films that you have begun are here, at the place where you stopped, and series with episodes that you have not watched.",
-            View::History => "The films and episodes that you have watched is listed here.",
+            View::History => "What you have watched is listed here.",
             View::Downloads => "Films and episodes that you download are here.",
             View::Own(_) => "Nothing here yet. Right-click a title to put it into this category.",
             View::Group(name) if self.is_shut(name) => "This category is locked. Click it to enter the PIN.",

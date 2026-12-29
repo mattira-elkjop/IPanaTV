@@ -1,6 +1,6 @@
 # IPanaTV for Android
 
-For TVs with a remote control. It has the lists, search, the TV guide, series with all their seasons, favourites, the watch history, resuming, skip intro, and the choice of sound and subtitles. Also categories of your own, channels by their number, reminders, programmes that have been on already, moved times in the TV guide, a PIN, private mode, and backups. What is still to come is in `../BACKLOG.md`.
+For TVs with a remote control. It has the lists, search, live channels with the TV guide over the picture, series with all their seasons, favourites, the watch history, resuming, skip intro, and the choice of sound and subtitles. Also categories of your own, channels by their number, reminders, programmes that have been on already, moved times in the TV guide, a PIN, private mode, and backups. What is still to come is in `../BACKLOG.md`.
 
 - `native/` is the bridge to the shared core (`../core`), `app/` the app in Kotlin with Android's own views.
 - What is shown and what a press does is decided in `../core/src/tv.rs`. Kotlin only draws and plays: `MainActivity.kt` the screens, `Lines.kt` every list, `Look.kt` colours, texts and icons, `Timeline.kt` the TV guide, `Images.kt` covers and logos, `PlayerView.kt` the player, `Engine.kt` Media3 and VLC with their tracks, `Updates.kt` new versions, `Handover.kt` a page for a phone or PC in the same network that takes or gives a backup, because most TVs can't choose a file, `Core.kt` the way to the core, `Safe.kt` the key that protects what is saved.

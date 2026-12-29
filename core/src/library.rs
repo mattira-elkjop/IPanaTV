@@ -104,7 +104,7 @@ pub struct Library {
     pub only: Only,
     /// Which favourites are shown.
     pub part: Section,
-    /// What of it is shown under Continue. `All` is without the channels.
+    /// What of it is shown under Continue and in the watch history. `All` is without the channels.
     pub begun: Section,
     /// Under Continue, for each series: where to go on, and how far that episode was watched.
     pub going: HashMap<usize, (usize, Option<Watched>)>,
@@ -1373,6 +1373,13 @@ impl Library {
                 }
             }
             self.found = found;
+            if self.view == View::History {
+                let keep: Vec<bool> = self.rows.iter().zip(&self.found).map(|(r, n)| self.begun == Section::All || matches!(r, Row::Past(e) if self.kind_of(&self.history.entries[*e], *n) == self.begun)).collect();
+                let mut kept = keep.iter();
+                self.rows.retain(|_| *kept.next().unwrap());
+                let mut kept = keep.iter();
+                self.found.retain(|_| *kept.next().unwrap());
+            }
             if self.shut.iter().any(|s| *s) {
                 let open: Vec<bool> = self.found.iter().map(|f| f.is_none_or(|n| self.is_open(Row::Item(n)))).collect();
                 let (mut a, mut b) = (open.iter(), open.iter());
@@ -1380,6 +1387,24 @@ impl Library {
                 self.found.retain(|_| *b.next().unwrap_or(&true));
             }
         }
+    }
+
+    /// Where something that was watched belongs. `item` is what it is in the playlist, if it is there.
+    /// A programme of the past goes on like a film, so it stands with those, if there are any.
+    fn kind_of(&self, e: &Watched, item: Option<usize>) -> Section {
+        match item {
+            Some(i) => self.playlist.item(i).section,
+            None if e.live => Section::Live,
+            None if crate::past::read_key(&e.key).is_some() => if self.playlist.groups.iter().any(|g| g.count(Section::Movies) > 0) { Section::Movies } else { Section::Live },
+            None if e.key.split('/').nth(1) == Some("series") => Section::Series,
+            None => Section::Movies,
+        }
+    }
+
+    /// Shows what was begun, or all that was watched, in the part of the playlist that is open.
+    pub fn show_begun(&mut self, history: bool) {
+        self.begun = self.section();
+        self.view = if history { View::History } else { View::Continue };
     }
 
     /// What was begun, the latest first. A series is there once, for as long as it has episodes that
@@ -1421,12 +1446,11 @@ impl Library {
         for (n, e) in self.own_history().filter(|(_, e)| !e.marked()) {
             let item = items.get(&n).copied();
             let show = item.and_then(|i| self.playlist.show_of(i));
-            let past = crate::past::read_key(&e.key).is_some();
             let (row, section) = match (show, item) {
                 (Some(s), _) => (Row::Show(s), Section::Series),
                 (_, Some(i)) if e.live => (Row::Item(i), Section::Live),
                 _ if e.live => continue,
-                (_, i) => (Row::Past(n), i.map_or(if past { Section::Live } else { Section::Movies }, |i| self.playlist.item(i).section)),
+                (_, i) => (Row::Past(n), self.kind_of(e, i)),
             };
             let wanted = match self.begun {
                 Section::All => !e.live,
