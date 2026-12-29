@@ -1876,6 +1876,14 @@ fn a_tv_with_a_pin_and_the_past() {
     assert_eq!(tv.change(app), Then::Ask);
     tv.ask_pin();
     assert_eq!((tv.answer("2580", 0), tv.lib.rows.len(), tv.is_shut()), (Ok(Then::Lists(0)), 2, false));
+    // Leaving the app shuts it, and the list that is shown loses its titles at once.
+    tv.lib.view = crate::library::View::All;
+    tv.lib.update_rows();
+    let before = tv.lib.rows.len();
+    tv.lock();
+    assert_eq!((before - tv.lib.rows.len(), tv.lib.unlock("2580")), (2, true));
+    tv.lib.view = crate::library::View::Group("News 0".into());
+    tv.lib.update_rows();
 
     // A programme of the past: from the guide, with a place to go on that is found in the history.
     let t = crate::now() / 60 * 60;

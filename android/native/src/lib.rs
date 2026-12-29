@@ -746,14 +746,11 @@ export! {
 }
 
 export! {
-    /// Ends that locked categories are open, because the user has left the app. Whether anything is locked.
+    /// Ends that locked categories are open, because the user has left the app. Whether the whole app is.
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_lock(_env) -> jboolean, or 0, {
         with(|tv| {
-            let locks = tv.lib.has_pin() && tv.lib.unlocked;
-            if locks {
-                tv.lib.lock();
-            }
-            locks
+            tv.lock();
+            tv.lib.must_unlock()
         }) as jboolean
     }
 }

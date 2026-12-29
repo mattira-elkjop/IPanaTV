@@ -203,10 +203,10 @@ class MainActivity : Activity(), Around {
     // What the user has to type, over whatever is shown
 
     /** Has the core make a question ready, and asks it. */
-    private fun askFor(what: Int, wrong: String = "") = later({ Core.ask(what) }) { ask(if (built) list.at else 0, wrong) }
+    private fun askFor(what: Int, wrong: String = "") = later({ Core.ask(what) }) { question(if (built) list.at else 0, wrong) }
 
     /** Asks what the core wants to know, and goes on with what it says then. `at` is the row that is meant. */
-    private fun ask(at: Int, wrong: String = "") = later({ Question(Core.question()) }) { q ->
+    private fun question(at: Int, wrong: String = "") = later({ Question(Core.question()) }) { q ->
         if (!built && !guest) return@later
         val before = earlier ?: currentFocus
         closeMenu()
@@ -962,7 +962,7 @@ class MainActivity : Activity(), Around {
             }
             BEGIN -> start()
             CARRY -> carry(row)
-            ASK -> ask(row.takeIf { it > 0 } ?: list.at)
+            ASK -> question(row.takeIf { it > 0 } ?: list.at)
             READY -> later({ Core.ready() }) { play(it) }
             SIGN_IN -> signIn()
             BACKUP -> saveBackup()
@@ -1085,7 +1085,7 @@ class MainActivity : Activity(), Around {
         val playing = player?.play
         when {
             then[0] == MENU -> more(name.ifEmpty { "Found" }, at)
-            then[0] == ASK -> ask(at)
+            then[0] == ASK -> question(at)
             playing != null && then[0] == LISTS -> {
                 update({ player?.requestFocus() }) { then[1] }
                 if (playing.live) later({ Core.volume(playing.key) }) { player?.loud(it) }

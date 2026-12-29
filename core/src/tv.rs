@@ -1099,6 +1099,14 @@ impl Tv {
         self.asked = Some(Asked::Unlock(Box::new(Deed::Nothing)));
     }
 
+    /// Shuts what is locked, because the user has left the app.
+    pub fn lock(&mut self) {
+        if self.lib.has_pin() && self.lib.unlocked {
+            self.lib.lock();
+            self.update();
+        }
+    }
+
     /// Whether the open category waits for the PIN.
     pub fn is_shut(&self) -> bool {
         matches!(&self.lib.view, View::Group(name) if self.lib.is_shut(name))
