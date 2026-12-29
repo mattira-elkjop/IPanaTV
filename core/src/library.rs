@@ -9,6 +9,7 @@ use crate::order::{self, Only, Sort};
 use crate::shows::{self, Progress};
 use crate::guide::{Found, Guide, Tuned};
 use crate::past::{self, Kept};
+use crate::recorder::{self, How, Order, Recorder, Recording};
 use crate::store::{AllPicks, Downloads, Favourite, Folder, Follow, Gone, History, Known, Picks, Reminder, Settings, Watched};
 use crate::{now, secret, when};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -28,6 +29,7 @@ pub enum View {
     /// Films and episodes that the user wants to watch next.
     Next,
     Downloads,
+    Recordings,
     /// The episodes of a series, by its number.
     Show(usize),
 }
@@ -42,6 +44,8 @@ pub enum Row {
     Season(u16),
     /// A downloaded file.
     File(usize),
+    /// A recording, by its number in `recordings`.
+    Rec(usize),
     /// A programme that was searched for, by its number in `aired`. Otherwise it is as its channel.
     Aired(usize),
     /// The heading above a part of what was found.
@@ -122,6 +126,9 @@ pub struct Library {
     pub rows: Vec<Row>,
     /// The programmes among the rows.
     pub aired: Vec<Found>,
+    pub recorder: Recorder,
+    /// The recordings among the rows, as they were when the list was made.
+    pub recordings: Vec<Recording>,
     /// In the history views, the playlist item behind each row, if it is still there.
     pub found: Vec<Option<usize>>,
     /// Something could not be saved. The app takes this and tells the user.
@@ -162,7 +169,7 @@ pub struct Replay {
 impl Library {
     /// With everything that is saved, apart from the playlist.
     pub fn open() -> Self {
-        Self { settings: Settings::load(), history: History::load(), downloads: Downloads::load(), picks: AllPicks::load(), gone: Gone::load(), places: crate::store::load_places(), part: Section::All, begun: Section::All, ..Default::default() }
+        Self { settings: Settings::load(), history: History::load(), downloads: Downloads::load(), picks: AllPicks::load(), gone: Gone::load(), places: crate::store::load_places(), part: Section::All, begun: Section::All, recorder: Recorder::the(), ..Default::default() }
     }
 
     pub fn save_history(&mut self) {
@@ -208,10 +215,28 @@ impl Library {
         }
     }
 
+    /// What was watched while it was still being recorded gets the length that it came to have.
+    fn settle_recordings(&mut self) {
+        let mut changed = false;
+        for e in self.history.entries.iter_mut().filter(|e| recorder::is_key(&e.key)) {
+            if let Some(r) = self.recorder.get(&e.key).filter(|r| r.how != How::Running && r.length > 0 && (e.length - r.length).abs() > 2_000) {
+                (e.length, e.position) = (r.length, e.position.min(r.length));
+                changed = true;
+            }
+        }
+        if changed {
+            self.not_saved |= !self.history.save();
+        }
+    }
+
     /// Writes down where something is being watched.
     pub fn record(&mut self, mut entry: Watched) {
         if self.private {
             return;
+        }
+        // One that is still being recorded has no end yet, so nobody can have reached it.
+        if recorder::is_key(&entry.key) && self.recorder.is_running(&entry.key) {
+            entry.length = entry.length.max(self.recorder.length(&entry.key)) * 2;
         }
         // The provider's own name finds the title again under another number, a tidy one would not.
         if entry.live && self.settings.tidy_names {
@@ -429,6 +454,49 @@ impl Library {
     pub fn replay_jump(&self, key: &str, at: i64, to: i64) -> Option<Replay> {
         let first = self.replay_key(key, "", to)?;
         if to > at && first.from <= at { self.replay_key(key, "", to + 60_000).or(Some(first)) } else { Some(first) }
+    }
+
+    // --- recordings ---
+
+    /// Where recordings go. `usual` is the place if the user has chosen none.
+    pub fn record_folder(&self, usual: &std::path::Path) -> std::path::PathBuf {
+        if self.settings.record_folder.is_empty() { usual.into() } else { (&self.settings.record_folder).into() }
+    }
+
+    /// What there is to choose from as the end of a recording: how it is called, the time, 0 for none,
+    /// and the title of the programme.
+    pub fn record_ends(&self, guide: &Guide, item: usize) -> Vec<(String, i64, String)> {
+        let (time, more) = (now(), self.settings.record_more as i64);
+        let coming: Vec<(String, i64)> = self.tune(guide, item).upcoming(time).take(2).filter(|p| p.stop > time).map(|p| (p.title.to_string(), p.stop)).collect();
+        let on = coming.first().map_or(String::new(), |p| p.0.clone());
+        let late = if more > 0 { format!(" and {more} min") } else { String::new() };
+        let mut all: Vec<(String, i64, String)> = coming.iter().enumerate().map(|(n, (title, stop))| {
+            let name = if n == 0 { format!("Until {title} ends: {}{late}", when(*stop, "%H:%M")) } else { format!("And {title}: {}{late}", when(*stop, "%H:%M")) };
+            (name, stop + more * 60, on.clone())
+        }).collect();
+        all.extend([(30, "For 30 minutes"), (60, "For an hour"), (120, "For 2 hours"), (180, "For 3 hours"), (300, "For 5 hours")].map(|(m, name)| (name.to_string(), time + m * 60, on.clone())));
+        all.push(("Until I stop it".into(), 0, on));
+        all
+    }
+
+    pub fn record_order(&self, item: usize, title: &str, until: i64, folder: std::path::PathBuf) -> Order {
+        Order { account: self.account.id.clone(), channel: self.key_of(Row::Item(item)), name: self.name_of(item), title: title.into(), url: self.playlist.item(item).url.into(), until, folder }
+    }
+
+    /// Whether playing this now would take the connection away from the recording that is running, as
+    /// far as is known: many providers allow one only. `key` is what is to be played.
+    pub fn disturbs(&self, key: &str) -> bool {
+        !recorder::is_key(key) && self.account.connections < 2 && self.recorder.needs_connection(&self.account.id) && !self.recorder.records(key)
+    }
+
+    /// Whether a recording of this channel would take the connection away from what plays.
+    pub fn is_disturbed(&self, playing: &str, channel: &str) -> bool {
+        self.account.connections < 2 && playing != channel && !recorder::is_key(playing) && playing.split('/').next() == Some(&self.account.id)
+    }
+
+    /// Where a channel comes from now: the recording, if it is being recorded.
+    pub fn source_of(&self, key: &str, url: &str) -> String {
+        self.recorder.live_address(key).unwrap_or_else(|| url.into())
     }
 
     // --- what to watch next ---
@@ -832,6 +900,7 @@ impl Library {
             Row::Past(n) => self.history.entries[n].key.clone(),
             Row::Season(_) | Row::Heading(_) => String::new(),
             Row::File(n) => self.downloads.files[n].key.clone(),
+            Row::Rec(n) => self.recordings[n].key.clone(),
             Row::Aired(n) => self.key_of(Row::Item(self.aired[n].item)),
         }
     }
@@ -842,6 +911,7 @@ impl Library {
             Row::Show(n) => &self.playlist.shows[n].name,
             Row::Past(n) => &self.history.entries[n].title,
             Row::Season(_) | Row::Heading(_) => "",
+            Row::Rec(n) => &self.recordings[n].title,
             Row::Aired(n) => self.title_of(Row::Item(self.aired[n].item)),
             Row::File(n) => self.downloads.files[n].path.file_stem().and_then(|n| n.to_str()).unwrap_or("?"),
         }
@@ -945,7 +1015,7 @@ impl Library {
         match *self.rows.get(row)? {
             Row::Item(n) => Some(n),
             Row::Aired(n) => Some(self.aired.get(n)?.item),
-            Row::Show(_) | Row::Season(_) | Row::Heading(_) => None,
+            Row::Show(_) | Row::Season(_) | Row::Heading(_) | Row::Rec(_) => None,
             Row::Past(_) | Row::File(_) => *self.found.get(row)?,
         }
     }
@@ -1029,7 +1099,8 @@ impl Library {
 
     pub fn follow_moved(&mut self, named: &[(String, String)]) {
         let account = &self.account.id;
-        let history = self.own_history().map(|(_, e)| (e.key.as_str(), e.title.as_str()));
+        // A recording is no title of the playlist, even if it is called like one.
+        let history = self.own_history().filter(|(_, e)| !recorder::is_key(&e.key)).map(|(_, e)| (e.key.as_str(), e.title.as_str()));
         let new = data::moved(&self.playlist, account, history);
         let taken: std::collections::HashSet<String> = self.history.entries.iter().map(|e| e.key.clone()).collect();
         let mut changed = false;
@@ -1415,7 +1486,10 @@ impl Library {
         };
         let known = !matches!(what, What::Film(0) | What::Series(_, 0));
         let about = about.filter(|_| self.settings.find_covers);
-        ((own && known) || about.is_some()).then(|| Ask { key: self.info_key(row), what, about })
+        ((own && known) || about.is_some()).then(|| {
+            let looks = about.is_some() as u8 * if self.settings.tmdb_key.is_empty() { 1 } else { 2 };
+            Ask { key: self.info_key(row), what, about, looks }
+        })
     }
 
     /// Under this key the answer is kept. A series that got another name is asked about again, by that.
@@ -1594,6 +1668,22 @@ impl Library {
                 let last = format!("Last watched {}", when(e.last, "%a %d %b %Y, %H:%M"));
                 Line { logo: logo(), title: e.title.clone(), end: end(e), text: text(&last), part: part(e), done: e.seen(), ..Default::default() }
             }
+            Row::Rec(n) => {
+                let r = &self.recordings[n];
+                let past = self.history.get(&r.key);
+                let running = r.how == How::Running;
+                let mut facts = vec![r.name.clone(), when(r.start, "%a %d %b, %H:%M")];
+                if !running {
+                    facts.push(recorder::size(r.size));
+                }
+                match &r.how {
+                    _ if !r.there() => facts.push("Not there now. Is its drive connected?".into()),
+                    How::Broken(why) => facts.push(format!("Ended too soon: {why}")),
+                    _ => {}
+                }
+                let long = length((r.length / 1000) as u32);
+                Line { logo: logo(), title: self.title_of(row).into(), text: text(&facts.join("  ·  ")), end: if running { "Recording now".into() } else { past.map(end).filter(|e| !e.is_empty()).unwrap_or(long) }, part: past.and_then(part), done: past.is_some_and(Watched::seen), new: running, ..Default::default() }
+            }
             Row::File(n) => {
                 let f = &self.downloads.files[n];
                 let place = f.path.parent().map_or(String::new(), |p| p.display().to_string());
@@ -1662,6 +1752,10 @@ impl Library {
     /// Makes the list for the chosen view, section, search, order and filter.
     pub fn update_rows(&mut self) {
         self.aired.clear();
+        self.settle_recordings();
+        if self.view == View::Recordings {
+            self.recordings = self.recorder.list();
+        }
         let words = data::words(&self.search);
         // Episodes are shown as their series.
         let mut shown = vec![false; self.playlist.shows.len()];
@@ -1690,6 +1784,7 @@ impl Library {
             }
             View::Continue => vec![],
             View::Next => self.waiting.iter().copied().filter(|r| self.section().has(self.section_of(*r)) && data::has_words(&self.title_of(*r).to_lowercase(), &words)).collect(),
+            View::Recordings => (0..self.recordings.len()).rev().map(Row::Rec).filter(|r| data::has_words(&self.title_of(*r).to_lowercase(), &words)).collect(),
             // The latest first, and only what is still there.
             View::Downloads => self.downloads.files.iter().enumerate().rev().filter(|(n, f)| f.path.exists() && data::has_words(&self.title_of(Row::File(*n)).to_lowercase(), &words)).map(|(n, _)| Row::File(n)).collect(),
         };
@@ -1709,16 +1804,19 @@ impl Library {
         if self.view == View::Continue {
             return self.find_begun(&words);
         }
-        if self.view == View::Downloads {
+        if matches!(self.view, View::Downloads | View::Recordings) {
             // One pass over the playlist, instead of a search per row.
-            let keys: HashMap<&str, usize> = self.rows.iter().enumerate().filter_map(|(row, r)| match r {
-                Row::Past(n) => Some((self.history.entries[*n].key.as_str(), row)),
-                Row::File(n) => Some((self.downloads.files[*n].key.as_str(), row)),
-                _ => None,
-            }).collect();
+            let mut keys: HashMap<&str, Vec<usize>> = HashMap::new();
+            for (row, r) in self.rows.iter().enumerate() {
+                match r {
+                    Row::File(n) => keys.entry(&self.downloads.files[*n].key).or_default().push(row),
+                    Row::Rec(n) => keys.entry(&self.recordings[*n].channel).or_default().push(row),
+                    _ => {}
+                }
+            }
             let mut found = vec![None; self.rows.len()];
             for (n, i) in self.playlist.items().enumerate() {
-                if let Some(row) = keys.get(data::key(&self.account.id, i.url).as_str()) {
+                for row in keys.get(data::key(&self.account.id, i.url).as_str()).into_iter().flatten() {
                     found[*row] = Some(n);
                 }
             }
@@ -1738,7 +1836,7 @@ impl Library {
         match item {
             Some(i) => self.playlist.item(i).section,
             None if e.live => Section::Live,
-            None if crate::past::read_key(&e.key).is_some() => if self.playlist.groups.iter().any(|g| g.count(Section::Movies) > 0) { Section::Movies } else { Section::Live },
+            None if crate::past::read_key(&e.key).is_some() || recorder::is_key(&e.key) => if self.playlist.groups.iter().any(|g| g.count(Section::Movies) > 0) { Section::Movies } else { Section::Live },
             None if e.key.split('/').nth(1) == Some("series") => Section::Series,
             None => Section::Movies,
         }
@@ -1758,7 +1856,7 @@ impl Library {
     pub fn note_place(&mut self, view: &View, key: &str) {
         let section = self.section();
         // Private mode leaves no trace of what was opened.
-        if self.private || self.playlist.len() == 0 || section == Section::All || matches!(view, View::Show(_) | View::Downloads) {
+        if self.private || self.playlist.len() == 0 || section == Section::All || matches!(view, View::Show(_) | View::Downloads | View::Recordings) {
             return;
         }
         let name = format!("{}/{}", self.account.id, section as usize);
@@ -1848,6 +1946,9 @@ impl Library {
             }
             if let Some(s) = show {
                 add(s, e.last, &mut rows, &mut found);
+                continue;
+            }
+            if recorder::is_key(&e.key) && !self.recorder.get(&e.key).is_some_and(|r| r.there()) {
                 continue;
             }
             if !item.is_none_or(|i| self.is_open(Row::Item(i))) || !data::has_words(&e.title.to_lowercase(), words) || left(&self.key_of(row), e.last) {

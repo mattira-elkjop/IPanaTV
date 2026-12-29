@@ -1,6 +1,6 @@
 //! Covers and descriptions from public film databases, for titles that lack their own. Off unless the user
 //! turns it on, because it sends the names of the titles that are looked at. Nothing else is sent.
-use crate::{accounts::escape, data, net, order, shows};
+use crate::{accounts::escape, data, net, order, shows, wiki};
 use serde_json::Value;
 
 #[derive(Clone, PartialEq, Debug)]
@@ -39,23 +39,19 @@ impl About {
     }
     /// Under this name the answer is remembered. It depends on which service was asked.
     pub fn id(&self, key: &str) -> String {
-        let from = if key.is_empty() { "tvmaze" } else { "tmdb" };
+        let from = if key.is_empty() { "free" } else { "tmdb" };
         format!("find:{from}:{}:{}:{}", if self.series { "tv" } else { "film" }, shows::plain(&self.name), self.year.unwrap_or(0))
     }
     /// As text for an app that isn't written in Rust, and back. The answer depends on which service is
     /// asked, so that is in it too. The key is not.
     pub fn text(&self, key: &str) -> String {
-        let from = if key.is_empty() { "tvmaze" } else { "tmdb" };
+        let from = if key.is_empty() { "free" } else { "tmdb" };
         format!("{from}\t{}\t{}\t{}", if self.series { "tv" } else { "film" }, self.year.unwrap_or(0), self.name)
     }
     pub fn from_text(text: &str) -> Option<About> {
         let mut f = text.splitn(4, '\t').skip(1);
         let (kind, year, name) = (f.next()?, f.next()?.parse().ok()?, f.next()?);
         (!name.is_empty()).then(|| About { series: kind == "tv", name: name.into(), year: Some(year).filter(|y| *y > 0) })
-    }
-    /// Without a key only series can be found.
-    pub fn possible(&self, key: &str) -> bool {
-        self.series || !key.is_empty()
     }
 }
 
@@ -125,9 +121,19 @@ fn ask(about: &About, key: &str, want: Want) -> Result<Option<String>, String> {
     let test = std::env::var("IPANATV_FINDER").ok().filter(|_| cfg!(debug_assertions));
     let name = escape(&about.name);
     if key.is_empty() {
-        let server = test.as_deref().unwrap_or("https://api.tvmaze.com");
-        let answer = net::fetch_bytes(&format!("{server}/search/shows?q={name}"))?;
-        return Ok(read_tvmaze(&answer, about, want));
+        if about.series {
+            let server = test.as_deref().unwrap_or("https://api.tvmaze.com");
+            let found = read_tvmaze(&net::fetch_bytes(&format!("{server}/search/shows?q={name}"))?, about, want);
+            if found.is_some() {
+                return Ok(found);
+            }
+        }
+        let page = wiki::find(about)?.unwrap_or_default();
+        return Ok(match want {
+            Want::Cover => page.cover,
+            Want::Plot => page.plot,
+            Want::Number => None,
+        });
     }
     let server = test.as_deref().unwrap_or("https://api.themoviedb.org");
     let kind = if about.series { "tv" } else { "movie" };

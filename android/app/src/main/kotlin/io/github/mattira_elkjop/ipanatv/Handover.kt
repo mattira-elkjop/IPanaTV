@@ -39,11 +39,6 @@ class Handover(private val give: ByteArray?, private val took: (ByteArray) -> Un
         runCatching { server?.close() }
     }
 
-    private fun own() = runCatching {
-        NetworkInterface.getNetworkInterfaces().toList().filter { it.isUp && !it.isLoopback }.flatMap { it.inetAddresses.toList() }
-            .firstOrNull { it is Inet4Address && it.isSiteLocalAddress }?.hostAddress
-    }.getOrNull()
-
     private fun answer(socket: Socket) {
         socket.soTimeout = 15_000
         val input = BufferedInputStream(socket.getInputStream())
@@ -95,6 +90,12 @@ class Handover(private val give: ByteArray?, private val took: (ByteArray) -> Un
     }
 
     companion object {
+        /** The address of this device in the home network. Not that of a VPN, which phones there can't reach. */
+        fun own(): String? = runCatching {
+            NetworkInterface.getNetworkInterfaces().toList().filter { it.isUp && !it.isLoopback }.sortedBy { it.isPointToPoint || it.isVirtual }.flatMap { it.inetAddresses.toList() }
+                .firstOrNull { it is Inet4Address && it.isSiteLocalAddress }?.hostAddress
+        }.getOrNull()
+
         const val FILE = "IPanaTV.backup"
         private const val MOST = 32_000_000
     }

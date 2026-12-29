@@ -1,0 +1,413 @@
+//! Recordings of made-up channels.
+use super::afresh;
+use crate::recorder::{How, Order, Recorder};
+use crate::stream::{self, PACKET, Stream};
+use crate::store;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// A packet with the time `ms`, and a whole picture shown at that time.
+fn tick(ms: u64) -> Vec<u8> {
+    let t = ms * 90 % (1 << 33);
+    let mut p = vec![0x47, 0x41, 0x00, 0x30, 7, 0x50];
+    p.extend_from_slice(&((t >> 1) as u32).to_be_bytes());
+    p.extend_from_slice(&[((t & 1) as u8) << 7 | 0x7e, 0]);
+    p.extend_from_slice(&[0, 0, 1, 0xe0, 0, 0, 0x80, 0x80, 5]);
+    p.extend_from_slice(&[0x21 | ((t >> 30) as u8 & 7) << 1, (t >> 22) as u8, (((t >> 15) as u8) << 1) | 1, (t >> 7) as u8, ((t as u8) << 1) | 1]);
+    p.resize(PACKET, 0xaa);
+    p
+}
+
+/// A packet without a time, with a number to know it by.
+fn plain(n: u32) -> Vec<u8> {
+    let mut p = vec![0x47, 0x01, 0x00, 0x10];
+    p.extend_from_slice(&n.to_be_bytes());
+    p.resize(PACKET, 0xbb);
+    p
+}
+
+/// From one time to another, with a tick each 100 ms and `n` packets between them.
+fn channel(from: u64, to: u64, n: u32) -> Vec<u8> {
+    (from / 100..to / 100).flat_map(|t| [tick(t * 100)].into_iter().chain((0..n).map(move |i| plain(t as u32 * 1000 + i)))).flatten().collect()
+}
+
+/// The ticks in what was written, and the times of the pictures.
+fn times(b: &[u8]) -> Vec<(i64, i64)> {
+    b.chunks_exact(PACKET)
+        .filter(|p| p[3] & 0x20 != 0)
+        .map(|p| {
+            let t = (p[6] as i64) << 25 | (p[7] as i64) << 17 | (p[8] as i64) << 9 | (p[9] as i64) << 1 | (p[10] as i64) >> 7;
+            let b = &p[21..26];
+            let s = ((b[0] as i64 >> 1) & 7) << 30 | (b[1] as i64) << 22 | (b[2] as i64 >> 1) << 15 | (b[3] as i64) << 7 | b[4] as i64 >> 1;
+            (t / 90 - 10_000, s / 90 - 10_000)
+        })
+        .collect()
+}
+
+#[test]
+fn a_recording_has_an_even_clock() {
+    // In odd pieces, with rubbish before it, and across the point where the clock begins anew.
+    let wrap = (1u64 << 33) / 90 / 100 * 100;
+    let mut came = b"no packets\x47".to_vec();
+    came.extend(channel(wrap - 1000, wrap + 100, 3));
+    let (mut s, mut out, mut begins) = (Stream::default(), vec![], vec![]);
+    for c in came.chunks(301) {
+        let before = out.len();
+        let mut new = vec![];
+        begins.extend(s.take(c, &mut new).into_iter().map(|b| b + before));
+        out.extend(new);
+    }
+    assert_eq!(out.len(), 11 * 4 * PACKET);
+    let t = times(&out);
+    assert!(t.iter().enumerate().all(|(n, t)| (t.0 - n as i64 * 100).abs() <= 1 && (t.0 - t.1).abs() <= 1), "{t:?}");
+    assert_eq!((begins.len(), begins[1]), (11, 4 * PACKET));
+    assert!((s.length() - 1000).abs() <= 1 && (stream::length(&out).unwrap() - 1000).abs() <= 1);
+    // What was cut off in the middle of a packet can still be measured from another place.
+    assert!((stream::length(&out[50..]).unwrap() - 1000).abs() <= 1);
+
+    // The connection is lost in the middle of a packet, and the provider sends the last second again.
+    let mut s = Stream::default();
+    let mut out = vec![];
+    s.take(&channel(5000, 8000, 2)[..80 * PACKET + 40], &mut out);
+    s.reconnected();
+    s.take(&channel(6500, 9000, 2), &mut out);
+    let t = times(&out);
+    assert!(t.windows(2).all(|w| w[1].0 - w[0].0 == 100), "{t:?}");
+    assert_eq!(s.length(), 3900);
+    // Then its clock jumps far away, back and forth, and the recording's goes on.
+    s.reconnected();
+    s.take(&channel(900_000, 901_000, 2), &mut out);
+    s.take(&channel(1000, 2000, 2), &mut out);
+    let t = times(&out);
+    assert!(t.windows(2).all(|w| (1..=100).contains(&(w[1].0 - w[0].0))), "{t:?}");
+    assert!((5700..5900).contains(&s.length()), "{}", s.length());
+    assert_eq!(stream::length(b"nothing"), None);
+}
+
+type Answer = dyn Fn(&str, usize, &mut TcpStream) + Send + Sync;
+
+/// A provider. It is told the path and how many have asked before.
+fn provider(answer: Box<Answer>) -> (String, Arc<Mutex<Vec<String>>>) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = format!("http://{}", l.local_addr().unwrap());
+    let asked = Arc::new(Mutex::new(vec![]));
+    let (log, answer) = (asked.clone(), Arc::new(answer));
+    std::thread::spawn(move || {
+        for mut s in l.incoming().flatten() {
+            let (log, answer) = (log.clone(), answer.clone());
+            std::thread::spawn(move || {
+                let mut b = [0; 4096];
+                let n = s.read(&mut b).unwrap_or(0);
+                let path = String::from_utf8_lossy(&b[..n]).split(' ').nth(1).unwrap_or("").to_string();
+                let before = { let mut l = log.lock().unwrap(); l.push(path.clone()); l.len() - 1 };
+                answer(&path, before, &mut s);
+            });
+        }
+    });
+    (server, asked)
+}
+
+const OK: &[u8] = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n";
+
+fn whole(s: &mut TcpStream, body: &[u8]) {
+    let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+    let _ = s.write_all(body);
+}
+
+fn until(what: &str, most: u64, mut done: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(most);
+    while !done() {
+        assert!(Instant::now() < end, "{what} did not happen");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Asks the app's own door as a player does.
+fn ask(address: &str, range: &str) -> (String, Vec<u8>) {
+    let (host, path) = address.strip_prefix("http://").unwrap().split_once('/').unwrap();
+    let mut s = TcpStream::connect(host).unwrap();
+    write!(s, "GET /{path} HTTP/1.1\r\nHost: x\r\n{range}\r\n").unwrap();
+    let mut all = vec![];
+    s.read_to_end(&mut all).unwrap();
+    let at = all.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    (String::from_utf8_lossy(&all[..at]).into(), all[at + 4..].to_vec())
+}
+
+fn order(url: String, folder: &Path) -> Order {
+    Order { account: "a".into(), channel: "a/live/5".into(), name: "One".into(), title: "News: today?".into(), url, until: 0, folder: folder.into() }
+}
+
+pub fn recording_a_channel(dir: &Path) {
+    afresh();
+    let folder = dir.join("rec");
+    // The first connection breaks off, the next is refused, and the third one goes on, a bit further back.
+    let (server, asked) = provider(Box::new(|_, before, s| match before {
+        0 => {
+            let _ = s.write_all(OK);
+            let _ = s.write_all(&channel(50_000, 54_000, 5)[..200 * PACKET + 7]);
+        }
+        1 => drop(s.write_all(b"HTTP/1.1 503 Busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")),
+        _ => {
+            let _ = s.write_all(OK);
+            let mut t = 52_000;
+            while s.write_all(&channel(t, t + 100, 5)).is_ok() {
+                t += 100;
+                std::thread::sleep(Duration::from_millis(if t < 58_000 { 1 } else { 100 }));
+            }
+        }
+    }));
+    let r = Recorder::open();
+    let secret = "/live/user/geheim/5.ts";
+    assert_eq!(r.start_with(order(format!("{server}{secret}"), &folder), 100 * PACKET as u64, || {}), Ok(()));
+    assert!(r.records("a/live/5") && !r.records("a/live/6") && r.needs_connection("a") && !r.needs_connection("b"));
+    assert!(r.start(order(server.clone(), &folder), || {}).unwrap_err().contains("Another"));
+    r.allow_both();
+    assert!(!r.needs_connection("a"));
+    until("a problem", 5, || !r.running().unwrap().1.problem.is_empty());
+    until("the recording", 20, || r.running().unwrap().1.length > 7000);
+    assert!(r.running().unwrap().1.problem.is_empty());
+    assert_eq!(asked.lock().unwrap().len(), 3);
+
+    // Whoever watches gets it from here, from a whole picture a few seconds back, and as it comes.
+    let live = r.live_address("a/live/5").unwrap();
+    assert!(r.live_address("a/live/6").is_none() && live.starts_with("http://127.0.0.1:"));
+    let watching = std::thread::spawn(move || ask(&live, "").1);
+    std::thread::sleep(Duration::from_millis(600));
+    r.stop();
+    assert!(r.await_end(Duration::from_secs(5)));
+    let seen = watching.join().unwrap();
+    let t = times(&seen);
+    assert!(seen.len() % PACKET == 0 && t.windows(2).all(|w| w[1].0 - w[0].0 == 100) && seen[1] & 0x40 != 0, "{t:?}");
+    let done = r.list().remove(0);
+    assert!((2500..15_000).contains(&(done.length - t[0].0)) && t.last().unwrap().0 > 7000, "{} {t:?}", done.length);
+
+    // The whole of it is in several files, one after another, and nothing is there twice or missing.
+    assert!(done.how == How::Whole && done.parts.len() > 3 && done.there() && done.parts[0].starts_with("News_ today_"), "{done:?}");
+    assert!(done.parts.iter().all(|p| std::fs::metadata(folder.join(p)).unwrap().len() <= 100 * PACKET as u64));
+    let address = r.address(&done.key).unwrap();
+    let (head, all) = ask(&address, "");
+    assert!(head.contains("200 OK") && all.len() as u64 == done.size, "{head}");
+    assert!(times(&all).iter().enumerate().all(|(n, t)| t.0 == n as i64 * 100), "{:?}", times(&all));
+    assert_eq!(stream::length(&all), Some(done.length));
+    // Every moment is found, for players that need the byte, also when only little is read at once.
+    let ticks: Vec<(usize, i64)> = stream::moments(&all).collect();
+    assert!(ticks.len() > 80 && r.bytes(&done.key) == done.size);
+    for (byte, ms) in &ticks {
+        assert_eq!(r.byte_at(&done.key, ms + 50), Some(*byte as u64));
+        for piece in [12, 40] {
+            let read = |at: u64| Some(all[at as usize..(at as usize + piece * PACKET).min(all.len())].to_vec());
+            assert_eq!(stream::find_moment(ms + 50, all.len() as u64, (piece * PACKET) as u64, read), Some(*byte as u64), "{ms}");
+        }
+    }
+    assert_eq!((r.byte_at(&done.key, -5), r.byte_at("rec/none", 0)), (Some(0), None));
+    assert_eq!(r.byte_at(&done.key, i64::MAX), ticks.last().map(|t| t.0 as u64));
+    // Any place in it, also across two files, and nowhere else.
+    for (from, to) in [(0, 9), (100 * PACKET - 50, 100 * PACKET + 50), (250 * PACKET, 420 * PACKET)] {
+        let (head, part) = ask(&address, &format!("Range: bytes={from}-{to}\r\n"));
+        assert!(head.contains("206 Partial") && head.contains(&format!("bytes {from}-{to}/{}", all.len())) && part == all[from..=to], "{head}");
+    }
+    assert_eq!(ask(&address, &format!("range: bytes={}-\r\n", all.len() - 188)).1, all[all.len() - 188..]);
+    assert_eq!(ask(&address, "Range: bytes=-376\r\n").1, all[all.len() - 376..]);
+    assert!(ask(&address, "Range: bytes=99999999-\r\n").0.contains("416"));
+    let (host, rest) = address.strip_prefix("http://").unwrap().split_once('/').unwrap();
+    for wrong in [format!("http://{host}/{}", rest.split_once('/').unwrap().1), format!("http://{host}/{}x", rest), format!("http://{host}/{}/../../x", rest.split('/').next().unwrap())] {
+        assert!(ask(&wrong, "").0.contains("404"), "{wrong}");
+    }
+    assert!(r.take_news().unwrap().contains("Recorded: News") && r.take_news().is_none());
+
+    // No login is kept with it, and the list is there again after a start.
+    let list = store::load_recordings();
+    assert!(!serde_json::to_string(&list).unwrap().contains("geheim"));
+    assert_eq!(Recorder::open().list(), r.list());
+
+    // The app or the device died in the middle of a packet: what is there can be watched.
+    let (mut cut, last) = (list, folder.join(done.parts.last().unwrap()));
+    (cut[0].how, cut[0].length, cut[0].size) = (How::Running, 0, 0);
+    store::save_recordings(&cut);
+    let n = std::fs::metadata(&last).unwrap().len();
+    std::fs::OpenOptions::new().write(true).open(&last).unwrap().set_len(n - 100).unwrap();
+    let again = Recorder::open();
+    let r2 = again.list().remove(0);
+    assert!(matches!(r2.how, How::Broken(_)) && (0..=100).contains(&(done.length - r2.length)) && r2.size == done.size - 100, "{r2:?}");
+
+    // The drive was taken out: it is still in the list. It is deleted with its files.
+    std::fs::rename(&folder, dir.join("away")).unwrap();
+    let out = Recorder::open();
+    assert!(out.count() == 1 && !out.list()[0].there() && out.address(&r2.key).is_none());
+    std::fs::rename(dir.join("away"), &folder).unwrap();
+    std::fs::write(folder.join("mine.ts"), "x").unwrap();
+    assert_eq!((again.delete(&r2.key), again.count(), store::load_recordings().len()), (Ok(()), 0, 0));
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+}
+
+pub fn recording_in_pieces(dir: &Path) {
+    afresh();
+    let folder = dir.join("rec2");
+    // The best of two pictures, in pieces, of which there is one more each time.
+    let (server, asked) = provider(Box::new(|path, _, s| {
+        static ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        match path {
+            "/a/5.m3u8?t=1" => whole(s, b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=100,RESOLUTION=1x1\nlow.m3u8\n#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=900\nbest/x.m3u8?k=2\n"),
+            "/a/best/x.m3u8?k=2" => {
+                let n = ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 10;
+                let mut l = format!("#EXTM3U\r\n#EXT-X-TARGETDURATION:1\r\n#EXT-X-MEDIA-SEQUENCE:{n}\r\n");
+                (n..n + 5).for_each(|i| l += &format!("#EXTINF:1.0,\r\n{}{i}.ts\r\n", if i % 2 == 0 { "/s/" } else { "../../s/" }));
+                whole(s, l.as_bytes());
+            }
+            "/enc.m3u8" => whole(s, b"#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"k\"\n1.ts\n"),
+            "/page" => whole(s, &vec![b'<'; 3_000_000]),
+            p => {
+                let n: u64 = p.rsplit('/').next().unwrap().trim_end_matches(".ts").parse().unwrap_or(0);
+                whole(s, &channel(n * 1000, n * 1000 + 1000, 5))
+            }
+        }
+    }));
+    let r = Recorder::open();
+    r.start(Order { until: crate::now() + 4, ..order(format!("{server}/a/5.m3u8?t=1"), &folder) }, || {}).unwrap();
+    assert!(r.await_end(Duration::from_secs(8)));
+    let done = r.list().remove(0);
+    let (_, all) = ask(&r.address(&done.key).unwrap(), "");
+    // It begins at the live moment, ends by itself, and no piece came twice.
+    assert!(done.how == How::Whole && done.length >= 3000 && times(&all).iter().enumerate().all(|(n, t)| t.0 == n as i64 * 100), "{done:?} {:?}", times(&all));
+    let pieces: Vec<String> = asked.lock().unwrap().iter().filter(|a| a.starts_with("/s/") || a.contains("../s/")).cloned().collect();
+    assert!(pieces[0].ends_with("s/12.ts") && pieces.iter().collect::<std::collections::BTreeSet<_>>().len() == pieces.len(), "{pieces:?}");
+    r.take_news();
+    // What can't be recorded is told, and leaves nothing behind.
+    for (what, why) in [("enc.m3u8", "encrypted"), ("page", "form")] {
+        r.start(order(format!("{server}/{what}"), &folder), || {}).unwrap();
+        assert!(r.await_end(Duration::from_secs(5)));
+        let news = r.take_news().unwrap();
+        assert!(news.contains(why) && news.contains("not recorded"), "{news}");
+    }
+    assert_eq!((r.count(), std::fs::read_dir(&folder).unwrap().count()), (1, 1));
+    // Another end while it runs.
+    r.start(order(format!("{server}/a/5.m3u8?t=1"), &folder), || {}).unwrap();
+    until("the recording", 5, || r.running().is_some_and(|s| s.1.length > 0));
+    r.set_end(crate::now());
+    assert!(r.await_end(Duration::from_secs(5)) && r.count() == 2);
+    // A place that is no folder.
+    std::fs::write(dir.join("file"), "").unwrap();
+    assert!(r.start(order(server, &dir.join("file").join("x")), || {}).unwrap_err().contains("drive"));
+}
+
+pub fn recording_on_a_tv(dir: &Path) {
+    use crate::accounts::Account;
+    use crate::tv::{Deed, Then, Tv};
+    use crate::{data, library::{Row, View}, now};
+    afresh();
+    let folder = dir.join("rec3");
+    let (server, asked) = provider(Box::new(|_, _, s| {
+        let _ = s.write_all(OK);
+        let mut t = 0;
+        while s.write_all(&channel(t, t + 100, 5)).is_ok() {
+            t += 100;
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }));
+    let list = format!("#EXTM3U\n#EXTINF:-1 tvg-id=\"one\" group-title=\"News\",One\n{server}/live/u/p/1.ts\n#EXTINF:-1 group-title=\"News\",Two\n{server}/live/u/p/2.ts\n#EXTINF:-1 group-title=\"Films\",A Film (2020)\n{server}/movie/u/p/3.mkv\n#EXTINF:-1 group-title=\"Films\",Today\n{server}/movie/u/p/4.mkv\n");
+    let mut tv = Tv::default();
+    tv.lib.recorder = Recorder::open();
+    tv.places = vec![("This device".into(), folder.clone()), ("USB drive".into(), dir.join("rec4"))];
+    tv.use_account(Account { id: "a".into(), link: "x".into(), ..Default::default() }, data::parse_playlist(list.clone()));
+    let start = now() - 600;
+    let stop = start + 1800;
+    tv.take_guide(super::guide_of(&[("one", start, stop, "Today")]));
+    let find = |tv: &Tv, name: &str| tv.menu().iter().position(|o| o.name.starts_with(name)).unwrap_or_else(|| panic!("no {name} in {:?}", tv.menu().iter().map(|o| &o.name).collect::<Vec<_>>()));
+    let pick = |tv: &mut Tv, name: &str, row: usize| { let n = find(tv, name); tv.choose(n, row) };
+
+    // Two plays, and One is to be recorded: that would end it, so it asks.
+    let two = tv.play(1, false).unwrap();
+    tv.menu_of_row(0);
+    assert_eq!(pick(&mut tv, "Record", 0), Then::Menu);
+    assert!(tv.menu()[0].name.starts_with("Until Today ends: ") && tv.menu()[0].name.ends_with(" and 5 min"), "{:?}", tv.menu()[0]);
+    assert!(matches!(&tv.menu()[0].what, Deed::Record { until, title, .. } if *until == stop + 300 && title == "Today"));
+    assert_eq!(pick(&mut tv, "Until I stop", 0), Then::Menu);
+    assert!(tv.menu().len() == 2 && tv.begin_recording(|| ()) == false);
+    assert_eq!(pick(&mut tv, "Record, and end", 0), Then::Record);
+    tv.played(&two.key, 1);
+    assert!(tv.begin_recording(|| ()) && tv.recording().unwrap().0 == "One: Today");
+    until("the recording", 5, || tv.lib.recorder.running().unwrap().1.length > 40_000);
+    assert!(tv.recording().unwrap().1.contains("MB") && !tv.due(true));
+
+    // That channel is watched through the recording. Another one, or a film, asks first.
+    let one = tv.play(0, false).unwrap();
+    assert!(one.url.starts_with("http://127.0.0.1:") && one.url.ends_with("live.ts") && tv.source(&one.key, &one.url) == one.url);
+    tv.menu_while_playing(0);
+    find(&tv, "Stop recording");
+    find(&tv, "Record until");
+    assert!(tv.step(&one.key, true).unwrap().url.is_empty() && tv.menu().len() == 3);
+    assert_eq!(pick(&mut tv, "Go on", 0), Then::Lists(0));
+    assert_eq!(asked.lock().unwrap().len(), 1);
+    tv.play(1, false);
+    assert_eq!(pick(&mut tv, "Try both", 0), Then::Play(1, false));
+    assert!(tv.play(1, false).unwrap().url.starts_with(&server) && tv.lib.recorder.running().is_some());
+
+    // It is in a list of its own, and can be watched from its beginning already.
+    let at = tv.side().iter().position(|s| s.name == "Recordings").unwrap();
+    tv.choose_side(at);
+    assert!(tv.lib.view == View::Recordings && tv.lib.rows == [Row::Rec(0)] && !tv.guides() && tv.starred(0).is_none());
+    let line = tv.line(0).unwrap();
+    assert!(line.title == "Today" && line.end == "Recording now" && line.text.unwrap().starts_with("One"), "{:?}", line.title);
+    assert!(tv.about(0, true).text.contains("This device"));
+    let rec = tv.play(0, false).unwrap();
+    assert!(rec.url.contains("/file/") && !rec.live && rec.length > 40_000 && ask(&rec.url, "Range: bytes=0-187\r\n").1.len() == 188);
+    assert!(tv.grown(&rec.key, 1000) > 40_000 && tv.grown("a/live/1", 0) == 0);
+    // Nobody has seen all of what is still being recorded.
+    tv.record(&rec.key, &rec.title, false, rec.length, rec.length);
+    assert!(!tv.lib.history.entries[0].finished());
+    tv.played(&rec.key, 0);
+    tv.menu_of_row(0);
+    pick(&mut tv, "Stop recording", 0);
+    assert!(tv.recording().is_none() && tv.status()[1].starts_with("Recorded: Today") && tv.status()[0] == "1 recording", "{:?}", tv.status());
+    until("the end of the other", 3, || tv.source(&one.key, &one.url).starts_with(&server));
+
+    // Half watched, it is under Continue with the films, and that stays when the playlist changes: it
+    // must not turn into the film of the same name.
+    let length = tv.lib.recorder.length(&rec.key);
+    assert_eq!(tv.lib.history.entries[0].length, length);
+    tv.record(&rec.key, &rec.title, false, 35_000, length);
+    tv.take(data::parse_playlist(list.clone()), "");
+    assert_eq!(tv.lib.history.entries[0].key, rec.key);
+    tv.go(crate::tv::Place::Movies);
+    let at = tv.side().iter().position(|s| s.name == "Continue").unwrap();
+    tv.choose_side(at);
+    let row = tv.row_of(&rec.key).unwrap();
+    assert!((30_000..50_000).contains(&tv.play(row, false).unwrap().start));
+    // Other devices are not told of it.
+    let mut b = crate::sync::Bundle::default();
+    b.note(&tv.lib, false);
+    assert!(!serde_json::to_string(&b).unwrap().contains("rec/"));
+
+    // It is deleted with its file, and then nothing tells of it.
+    tv.menu_of_row(row);
+    assert_eq!(pick(&mut tv, "Delete the recording", row), Then::Menu);
+    pick(&mut tv, "Delete it for good", row);
+    assert!(tv.lib.history.get(&rec.key).is_none() && std::fs::read_dir(&folder).unwrap().count() == 0);
+    tv.go(crate::tv::Place::Live);
+    assert!(!tv.side().iter().any(|s| s.name == "Recordings"));
+
+    // On the other drive. With two connections nothing is asked.
+    let line = tv.settings().iter().position(|s| s.name == "Keep recordings on").unwrap();
+    assert!(tv.settings()[line].value.as_ref().unwrap().contains("free, about"));
+    assert_eq!(tv.change(line), Then::Menu);
+    pick(&mut tv, "USB drive", 0);
+    tv.expires((0, 2));
+    tv.play(1, false);
+    tv.menu_of_row(0);
+    pick(&mut tv, "Record", 0);
+    assert_eq!(pick(&mut tv, "For an hour", 0), Then::Record);
+    assert!(tv.begin_recording(|| ()));
+    until("the recording", 5, || tv.lib.recorder.running().unwrap().1.length > 0);
+    assert!(tv.play(1, false).unwrap().url.starts_with(&server));
+    tv.menu_of_row(1);
+    pick(&mut tv, "Record", 1);
+    assert_eq!(pick(&mut tv, "For an hour", 1), Then::Lists(1));
+    assert!(tv.status()[1].contains("One at a time"));
+    tv.lib.recorder.stop();
+    assert!(tv.lib.recorder.await_end(Duration::from_secs(5)) && std::fs::read_dir(dir.join("rec4")).unwrap().count() == 1);
+    assert_eq!(crate::net::read_connections(br#"{"user_info":{"max_connections":"3"}}"#), 3);
+    assert_eq!((crate::net::read_connections(b"{}"), crate::net::read_connections(b"x")), (0, 0));
+}

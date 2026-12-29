@@ -23,6 +23,9 @@ A light IPTV player for Windows 10 and 11 (64-bit). The VLC engine is included, 
 - The video plays beside the lists, or in full screen with the list over it
 - Follow events, such as the matches of your team, by the words in their names: they are among the favourites for as long as your provider lists them
 - Watch next: a mark for single films and episodes, which goes by itself when you have watched them to the end
+- Record a channel to a folder or a USB drive, and watch it meanwhile with the same connection
+- Missing covers and descriptions, and age ratings, found without any account, if you turn them on
+- On a TV: type long links, logins and passwords on your phone, through a QR code
 - Age ratings for your country, and scores from IMDb and Rotten Tomatoes, if you turn them on
 - Texts and everything else in the size you want
 - Begin with the channel that you watched last, if you like
@@ -41,11 +44,13 @@ Links and logins are encrypted on your computer and are sent only to your own pr
 
 If you turn on **Backup and sync**, the watch history, favourites, what you want to watch next, the words you follow, categories and settings are encrypted with your own password and written to the folder that you choose, or to your Google Drive: one file, `IPanaTV.sync`, and restore points beside it, `IPanaTV before <day>.backup`. The app can reach nothing else in the Drive. Links and logins go along only if you tick that. When you untick it, they are taken out of the file and the restore points too. Nobody can open it without the password, and nobody can bring that back.
 
+**Recordings** are ordinary video files in the folder that you choose. They are not encrypted, so that any player opens them.
+
 The [privacy policy](PRIVACY.md) has all of this in detail, also for Google Drive.
 
-If you turn on **Look in public film databases** in Settings (on Android TV **Look for missing covers and texts**), the names of titles without a cover or description of their own are sent to [TVmaze](https://www.tvmaze.com), or to [TMDB](https://www.themoviedb.org) if you add your own key. It is off until you do. Your playlist, links, logins and history are never sent. This product uses the TMDB API but is not endorsed or certified by TMDB.
+If you turn on **Look in public film databases** in Settings (on Android TV **Look for missing covers and texts**), the names of titles without a cover or description of their own are sent to [TVmaze](https://www.tvmaze.com) and [Wikipedia](https://en.wikipedia.org), which need no account, or to [TMDB](https://www.themoviedb.org) if you add your own key. It is off until you do. Your playlist, links, logins and history are never sent. This product uses the TMDB API but is not endorsed or certified by TMDB.
 
-**Age ratings** and **scores** are off too until you turn them on, and each needs a free key of your own. Then the names of films and series that you stay on are sent to [TMDB](https://www.themoviedb.org) for the ratings, and to [OMDb](https://www.omdbapi.com) for the scores at IMDb and Rotten Tomatoes. The country for the ratings comes from the settings of your device, or you choose it. Where you are is never looked up. IPanaTV has nothing to do with any of these services.
+**Age ratings** and **scores** are off too until you turn them on. Then the names of films and series that you stay on are sent to Wikipedia and [Wikidata](https://www.wikidata.org) for the ratings, or to [TMDB](https://www.themoviedb.org) if you add your own key, and to [OMDb](https://www.omdbapi.com) for the scores at IMDb and Rotten Tomatoes, with a free key of your own. The country for the ratings comes from the settings of your device, or you choose it. Where you are is never looked up. IPanaTV has nothing to do with any of these services.
 
 ## Install
 Download `IPanaTV-<version>.zip` from the [latest release](https://github.com/mattira-elkjop/IPanaTV/releases/latest), unpack it anywhere and start `IPanaTV.exe`. Keep the `vlc` folder next to it.

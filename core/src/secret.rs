@@ -149,6 +149,11 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// A word that nobody can guess.
+pub fn word() -> String {
+    random::<16>().iter().map(|b| format!("{b:02x}")).collect()
+}
+
 #[cfg(windows)]
 mod system {
     use super::Closed;

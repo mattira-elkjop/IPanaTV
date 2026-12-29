@@ -48,6 +48,10 @@ interface Around {
     fun heard(position: Long, busy: Boolean, levels: Levels, chapters: Array<String>, then: (Skip?) -> Unit)
     /** Another address for a programme of the past, for this place in it, and where that begins. */
     fun replayAt(play: Play, at: Long, to: Long, then: (String, Long) -> Unit)
+    /** The address of a channel now, which is another one while it is being recorded. */
+    fun source(play: Play, link: String, then: (String) -> Unit)
+    /** How long a recording is by now if there is more of it than was played, or else 0. */
+    fun grown(play: Play, position: Long, then: (Long) -> Unit)
     /** The player is to be closed. `over` tells that it came to its end. */
     fun close(over: Boolean)
 }
@@ -193,7 +197,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             surface = view
             val from = if (p.live || p.past) 0 else position
             words.show(listOf())
-            val e = if (vlc) Vlc(context, view, link, from, ahead, wish, tune()) else Media3(context, view, words, link, from, ahead, wish, tune())
+            val e = if (vlc) Vlc(context, view, link, from, ahead, wish, tune(), if (p.recorded) { ms -> Core.byteAt(p.key, ms) } else null) else Media3(context, view, words, link, from, ahead, wish, tune())
             engine = e
             e.reshaped = { fit() }
             fit()
@@ -207,9 +211,14 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
     /** Opens it again where it is. A programme of the past needs another address for that. */
     private fun reopen(to: Long = position) {
         val p = play ?: return
-        if (!p.past) return begin()
+        if (!p.past && !p.live) return begin()
         // Nothing else may begin it meanwhile.
         again = now() + 20_000
+        if (p.live) return around.source(p, link) {
+            if (play !== p) return@source
+            link = it
+            begin()
+        }
         around.replayAt(p, position, to) { url, from ->
             if (play !== p) return@replayAt
             if (url.isNotEmpty()) {
@@ -283,6 +292,30 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         }
     }
 
+    /** Lets go of the connection, and does this then. `goOn` plays on. */
+    fun pause(done: () -> Unit) {
+        remember()
+        val mine = ++turn
+        message = ""
+        end()
+        then = done
+        if (ending.isEmpty() && before == null) next() else main.postDelayed({ if (mine == turn) next() }, 3000)
+    }
+
+    fun goOn() {
+        tries = 0
+        reopen()
+    }
+
+    /** Once this one has let go of its connection, after it was closed. */
+    fun afterEnd(done: () -> Unit) {
+        var left: (() -> Unit)? = done
+        val once = { left?.also { left = null }?.invoke(); Unit }
+        if (ending.isEmpty()) return once()
+        gone = once
+        main.postDelayed(once, 3000)
+    }
+
     /** Stops for good. The view stays behind the lists until VLC has let go of it. */
     fun close() {
         remember()
@@ -353,7 +386,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         if (e.first == 0L) return
         if (good == 0L) good = time
         if (target < 0 && !paused && time - good > 30_000) tries = 0
-        if (e.length > 0 && !p.live && !p.past) length = e.length
+        if (e.length > 0 && !p.live && !p.past && !(p.recorded && length > 0)) length = e.length
         // Until a jump has taken effect the engine can still tell the earlier place.
         if (target >= 0 && jumped > 0 && (kotlin.math.abs(e.position - target) < 5000 || time - jumped > 20_000)) target = -1
         if (target < 0 && !p.live && e.position > 0) position = base + e.position
@@ -375,6 +408,20 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
     /** The stream ended: at the end of a film, or because the connection was lost. */
     private fun broken(p: Play, e: Engine) {
         if (again > 0 || message.isNotEmpty() && tries >= 6) return
+        if (p.recorded && e.ended && tries < 3) {
+            // It has only come to what was there when it was opened.
+            again = now() + 20_000
+            return around.grown(p, position) {
+                if (play !== p) return@grown
+                again = 0
+                tries++
+                if (it > 0) { length = it; begin() } else over(p, e)
+            }
+        }
+        over(p, e)
+    }
+
+    private fun over(p: Play, e: Engine) {
         if (!p.live && e.ended && length > 0 && position >= length / 100 * 95) {
             position = length
             remember()
@@ -387,7 +434,8 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         tries++
         if (tries < 6) {
             message = if (good > 0) "The stream stopped. Connecting again…" else "The provider sends nothing. Trying again…"
-            again = now() + tries * 2000
+            // A recording that has ended leaves the connection to the channel itself.
+            again = now() + if (p.live && link.startsWith("http://127.")) 300 else tries * 2000
         } else {
             message = "This does not play" + (if (e.problem.isEmpty()) "" else ": it ${e.problem}") + ". Press OK to try again."
         }

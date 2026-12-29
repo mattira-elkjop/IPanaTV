@@ -26,6 +26,8 @@ pub struct Account {
     pub guide: String,
     /// When the subscription ends, in seconds since 1970. 0 means never, and nothing means not known.
     pub expires: Option<i64>,
+    /// How many streams the provider allows at once. 0 if it does not tell.
+    pub connections: u32,
 }
 
 /// Undoes `escape`. What is no code stays as it is.

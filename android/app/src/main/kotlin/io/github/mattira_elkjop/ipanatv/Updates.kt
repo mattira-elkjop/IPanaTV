@@ -85,6 +85,11 @@ class Updates(private val activity: Activity, private val changed: () -> Unit) {
     fun install() {
         val v = found ?: return
         if (busy) return
+        // Android closes the app for it.
+        if (Core.recording().isNotEmpty()) {
+            tell("A recording is running. Install ${v.name} when it is done.")
+            return
+        }
         if (!activity.packageManager.canRequestPackageInstalls()) {
             // The user has to allow this once, on a page of Android's own.
             tell("Allow IPanaTV to install apps on the page that opens, then choose this again. Android may close IPanaTV: open it again then.")

@@ -5,6 +5,8 @@ use std::net::TcpListener;
 use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
 
 mod newer;
+mod phone;
+mod recording;
 
 const LIST: &str = "\u{feff}#EXTM3U x-tvg-url=\"http://h.test/guide.xml.gz,http://h.test/b.xml\"\r\n\
 #EXTINF:-1 tvg-id=\"One.FI\" tvg-name=\"Sample, One\" tvg-logo=\"http://h.test/one.png\" group-title=\"News, 24h\",Sample, One: Päivä\r\nhttp://h.test:80/user/pass/77\r\n\
@@ -277,8 +279,12 @@ fn storage_is_encrypted() {
     newer::next_between_devices(&dir);
     newer::series_without_a_playlist_file();
     newer::ages_and_scores_are_asked_for();
+    newer::covers_and_ages_without_a_key();
     newer::the_tv_looks_for_missing_covers();
     newer::begins_with_the_last_channel();
+    recording::recording_a_channel(&dir);
+    recording::recording_in_pieces(&dir);
+    recording::recording_on_a_tv(&dir);
     a_tv_with_a_pin_and_the_past();
     devices_share_what_was_done(&dir);
     a_drive_between_devices();
@@ -785,7 +791,7 @@ fn finding_covers() {
     assert_eq!(read_tmdb(tmdb.as_bytes(), &About::film("Ringen (1995)").unwrap(), Cover), None);
     assert_eq!(read_tmdb(tmdb.as_bytes(), &About::film("Ringen (2001)").unwrap(), Plot).as_deref(), Some("A ring."));
     // The two services give different answers, so neither stands in for the other.
-    assert!(alex.id("") != alex.id("k") && !About::film("Film").unwrap().possible("") && alex.possible(""));
+    assert!(alex.id("") != alex.id("k"));
 }
 
 #[test]
@@ -887,7 +893,19 @@ fn descriptions() {
     // A film that the provider knows nothing about is an answer. A page with an error is not.
     let unknown = read_film(br#"{"info":[],"movie_data":{}}"#).unwrap();
     assert!(unknown.plot.is_empty() && unknown.age.is_empty() && unknown.tmdb == 0);
-    assert_eq!((read_film(b"<html>"), read_film(b"[]"), read_series(b"{}")), (None, None, None));
+    assert_eq!((read_film(b"<html>"), read_film(b"{}"), read_series(b"{}")), (None, None, None));
+    // An empty list is an answer: the provider has nothing to tell. Then others are asked, and also if
+    // the provider does not answer, but that is not kept.
+    for told in [read_film(b"[]"), read_series(b"[]"), Some(unknown.clone())] {
+        assert_eq!(told.as_ref(), Some(&unknown));
+        let found = info::complete(told.clone(), 1, || Some("From elsewhere".into())).unwrap();
+        assert!(found.plot == "From elsewhere" && found.to_keep());
+        assert_eq!(info::complete(told, 1, || None), Some(unknown.clone()));
+    }
+    assert_eq!(info::complete(Some(film.clone()), 1, || unreachable!()), Some(film.clone()));
+    let found = info::complete(None, 1, || Some("From elsewhere".into())).unwrap();
+    assert!(found.plot == "From elsewhere" && !found.to_keep());
+    assert_eq!((info::complete(None, 1, || None), info::complete(None, 1, || Some(String::new()))), (None, None));
     let series = |episodes: &str| read_series(format!(r#"{{"info":{{"plot":"All"}},"episodes":{episodes}}}"#).as_bytes()).unwrap();
     let one = r#"[{"id":"5","title":"Alex - S01E02 - The Key","info":{"plot":"A key.","duration_secs":2820}},{"id":6,"title":"Alex - S01E03","info":{"plot":"All"}},{"id":7,"info":[]}]"#;
     for s in [series(&format!(r#"{{"1":{one}}}"#)), series(&format!("[{one}]"))] {
@@ -1125,7 +1143,7 @@ fn descriptions_from_the_provider() {
     });
     let mut account = xtream(&server);
     account.id = format!("info{}", std::process::id());
-    let ask = |key: &str, what| Ask { key: format!("{}/{key}", account.id), what, about: None };
+    let ask = |key: &str, what| Ask { key: format!("{}/{key}", account.id), what, about: None, looks: 0 };
     let wait = |infos: &mut Infos, a: &Ask, rest: bool, playing: bool| {
         let mut last = None;
         for _ in 0..80 {
@@ -1683,7 +1701,7 @@ fn a_tv_searches_guides_and_goes_on() {
 
 /// Nothing that other tests have saved.
 fn afresh() {
-    for f in ["history", "picks", "settings", "gone", "sync"] {
+    for f in ["history", "picks", "settings", "gone", "sync", "recordings"] {
         for copy in ["dat", "last", "opened", "new", "damaged"] {
             let _ = std::fs::remove_file(store::file(&format!("{f}.{copy}")));
         }

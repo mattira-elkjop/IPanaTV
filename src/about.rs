@@ -103,6 +103,9 @@ impl App {
                     _ => {
                         ui.add(Label::new(RichText::new(self.title_of(row)).font(bold(18.0)).color(look.text)).wrap());
                         let at = self.selected.unwrap_or(0);
+                        if let Some(r) = self.recording_of(row) {
+                            return self.about_recording(ui, &r, acts);
+                        }
                         match self.replay_key(&self.key_of(row), "", 0) {
                             _ if matches!(row, Row::File(_)) => self.buttons(ui, row, acts),
                             // A programme that the provider has kept.

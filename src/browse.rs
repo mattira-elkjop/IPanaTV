@@ -43,7 +43,7 @@ impl App {
             View::Favourites => matches!(self.part, Section::Movies | Section::Series),
             View::Next => matches!(self.section(), Section::Movies | Section::Series),
             View::Continue => self.begun != Section::Live,
-            View::Show(_) | View::Downloads => false,
+            View::Show(_) | View::Downloads | View::Recordings => false,
         }
     }
 
@@ -64,7 +64,7 @@ impl App {
 
     pub(crate) fn browse(&mut self, ui: &mut Ui, status: Option<&vlc::Status>) {
         let mut acts = vec![];
-        let modal = self.confirm_clear || self.dialog.is_some() || self.asking.is_some() || self.sync.is_signing();
+        let modal = self.confirm_clear || self.dialog.is_some() || self.asking.is_some() || self.has_question() || self.sync.is_signing();
         // Esc has already left the text field when it gets here, and must not also stop the player.
         let wants = ui.ctx().egui_wants_keyboard_input();
         let typing = std::mem::replace(&mut self.typing, wants) || wants;
@@ -163,6 +163,7 @@ impl App {
         }
         self.series_dialog(ui.ctx());
         self.asking_dialog(ui.ctx());
+        self.recording_dialog(ui.ctx());
         self.uncover_popups(ui.ctx());
     }
 
@@ -220,7 +221,7 @@ impl App {
         // Within a series, the place it was opened from stays marked.
         let here = self.here();
         let (section, page) = (self.section(), self.page.is_some());
-        let browsing = here != View::Downloads && !page;
+        let browsing = !matches!(here, View::Downloads | View::Recordings) && !page;
         ui.spacing_mut().item_spacing.y = 4.0;
         ui.add_space(8.0);
         let place = |ui: &mut Ui, icon: Icon, name: &str, on: bool, enabled: bool| {
@@ -258,6 +259,13 @@ impl App {
         if r.clicked() {
             acts.push(Act::Show(View::Downloads));
         }
+        let r = place(ui, if self.lib.recorder.running().is_some() { Icon::RecordOn } else { Icon::Record }, "Recordings", !page && here == View::Recordings, true);
+        if self.lib.recorder.running().is_some() {
+            extras::dot(ui, r.rect.shrink2(vec2(14.0, 2.0)));
+        }
+        if r.clicked() {
+            acts.push(Act::Show(View::Recordings));
+        }
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             ui.add_space(6.0);
             if place(ui, Icon::Settings, "Settings", page, true).clicked() {
@@ -293,6 +301,15 @@ impl App {
         if here == View::Downloads {
             self.heading(ui, "Downloads", |_| ());
             look::entry(ui, &look, "All downloads", &look::count(self.rows.len()), true, height);
+            return;
+        }
+        if here == View::Recordings {
+            self.heading(ui, "Recordings", |_| ());
+            look::entry(ui, &look, "All recordings", &look::count(self.rows.len()), true, height);
+            ui.add_space(6.0);
+            if look::small_button(ui, &look, "Where they go…").clicked() {
+                self.page = Some(Page::Recordings);
+            }
             return;
         }
         let section = self.section();
@@ -585,6 +602,9 @@ impl App {
         if self.view == View::Downloads {
             self.running_download(ui);
         }
+        if self.view == View::Recordings {
+            self.running_recording(ui, acts);
+        }
         if self.rows.is_empty() {
             self.nothing(ui);
         } else if self.guide_on() {
@@ -774,6 +794,7 @@ impl App {
                 _ => "Your provider did not tell any episodes of this series. Open it again to ask once more.",
             },
             View::Downloads => "Films and episodes that you download are here.",
+            View::Recordings => "Your recordings are here. To make one, right-click a channel and choose Record.",
             View::Own(_) => "Nothing here yet. Right-click a title to put it into this category.",
             View::Group(name) if self.is_shut(name) => "This category is locked. Click it to enter the PIN.",
             _ => "There is nothing in this category.",
@@ -1204,6 +1225,9 @@ impl App {
                 }
             }
         }
+        if let Some(r) = self.recording_of(row) {
+            self.recording_menu(ui, &r, acts);
+        }
         if let Row::File(n) = row {
             if ui.button("Show in its folder").clicked() {
                 show_in_folder(&self.downloads.files[n].path);
@@ -1211,6 +1235,9 @@ impl App {
             return;
         }
         self.watched_menu(ui, row, self.item_at(r), acts);
+        if let Some(n) = self.item_at(r).filter(|n| self.playlist.item(*n).is_live()) {
+            self.record_menu(ui, n, acts);
+        }
         self.channel_menu(ui, self.item_at(r).map_or(row, Row::Item), acts);
         if let Row::Show(n) = row {
             self.naming_menu(ui, n, acts);
@@ -1312,6 +1339,12 @@ impl App {
                     _ => "title",
                 };
                 ui.label(small(look::counted(n, one)).color(look.muted));
+                if let Some((r, text)) = self.recording_text().filter(|_| self.view != View::Recordings || self.page.is_some()) {
+                    let text = egui::Label::new(small(format!("●  Recording {}  ·  {text}", r.name)).color(look.alert)).truncate().sense(Sense::click()).selectable(false);
+                    if ui.add(text).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        self.act(Act::Show(View::Recordings));
+                    }
+                }
                 if let Some(d) = self.download.as_ref().filter(|_| self.view != View::Downloads) {
                     let (_, text) = self.download_text(d);
                     ui.add(egui::Label::new(small(format!("Downloading {}: {text}", d.title)).color(look.accent_line)).truncate());

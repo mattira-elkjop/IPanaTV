@@ -4,6 +4,10 @@
     <!-- To hand a new version of itself to Android, which asks before it installs it. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
+    <!-- A recording goes on while another app is in front or the TV is off. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- VLC and Media3 would add more. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
     <!-- To see whether the device can choose a file for a backup. -->
@@ -26,6 +30,9 @@
         android:largeHeap="false"
         android:theme="@style/App">
         <meta-data android:name="updates" android:value="${updates}" />
+        <service android:name=".RecordService" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Records the TV channel that the user has chosen, until the end that the user has chosen" />
+        </service>
         <receiver android:name=".Updates$Answer" android:exported="false" />
         <activity
             android:name=".MainActivity"

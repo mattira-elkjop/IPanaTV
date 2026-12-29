@@ -4,7 +4,7 @@ use eframe::egui::{Color32, CornerRadius, Mesh, Painter, Pos2, Rect, Shape, Stro
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[rustfmt::skip]
-pub enum Icon { Live, Movies, Series, Star, StarFull, Download, Settings, Search, Pause, Play, Stop, Previous, Next, Full, FullEnd, Volume, Mute, Subtitles, Guide, List, Covers, Down, Up, Left, Right, Sort, Back, Forward, Close, NextEpisode }
+pub enum Icon { Live, Movies, Series, Star, StarFull, Download, Settings, Search, Pause, Play, Stop, Previous, Next, Full, FullEnd, Volume, Mute, Subtitles, Guide, List, Covers, Down, Up, Left, Right, Sort, Back, Forward, Close, NextEpisode, Record, RecordOn }
 
 enum Part {
     Line(&'static [(f32, f32)]),
@@ -13,6 +13,7 @@ enum Part {
     Full((f32, f32), &'static [(f32, f32)]),
     Box(f32, f32, f32, f32, f32),
     Circle(f32, f32, f32),
+    Dot(f32, f32, f32),
 }
 use Part::*;
 
@@ -50,6 +51,8 @@ fn parts(icon: Icon) -> &'static [Part] {
         Icon::Sort => &[Line(&[(7.0, 5.0), (7.0, 19.0)]), Line(&[(4.0, 16.0), (7.0, 19.0), (10.0, 16.0)]), Line(&[(14.0, 7.0), (20.0, 7.0)]), Line(&[(14.0, 12.0), (18.0, 12.0)]), Line(&[(14.0, 17.0), (16.0, 17.0)])],
         Icon::Back => &[Line(&[(11.0, 6.0), (5.0, 12.0), (11.0, 18.0)]), Line(&[(19.0, 6.0), (13.0, 12.0), (19.0, 18.0)])],
         Icon::Forward => &[Line(&[(13.0, 6.0), (19.0, 12.0), (13.0, 18.0)]), Line(&[(5.0, 6.0), (11.0, 12.0), (5.0, 18.0)])],
+        Icon::Record => &[Circle(12.0, 12.0, 7.5), Dot(12.0, 12.0, 3.5)],
+        Icon::RecordOn => &[Circle(12.0, 12.0, 8.5), Dot(12.0, 12.0, 6.0)],
         Icon::Close => &[Line(&[(6.5, 6.5), (17.5, 17.5)]), Line(&[(17.5, 6.5), (6.5, 17.5)])],
     }
 }
@@ -73,6 +76,7 @@ pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
                 p.add(Shape::closed_line(points.iter().map(|q| at(*q)).collect(), Stroke::new((1.2 * k).max(1.0), color)));
             }
             Box(x, y, w, h, r) => drop(p.rect_stroke(Rect::from_min_size(at((*x, *y)), vec2(w * k, h * k)), CornerRadius::same((r * k).round() as u8), stroke, StrokeKind::Middle)),
+            Dot(x, y, r) => drop(p.circle_filled(pos2(rect.left() + x * k, rect.top() + y * k), r * k, color)),
             Circle(x, y, r) => drop(p.circle_stroke(pos2(rect.left() + x * k, rect.top() + y * k), r * k, stroke)),
         }
     }

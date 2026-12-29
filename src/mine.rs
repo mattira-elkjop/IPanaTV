@@ -95,10 +95,10 @@ fn pick(window: isize, name: Option<&str>) -> Option<std::path::PathBuf> {
 }
 
 /// Windows' own dialog for a folder.
-pub fn pick_folder(window: isize) -> Option<std::path::PathBuf> {
+pub fn pick_folder(window: isize, title: &str) -> Option<std::path::PathBuf> {
     use windows_sys::Win32::System::Com::CoTaskMemFree;
     use windows_sys::Win32::UI::Shell::*;
-    let title: Vec<u16> = "A folder that is kept the same on your devices\0".encode_utf16().collect();
+    let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
     let mut path = [0u16; 2048];
     unsafe {
         let mut ask: BROWSEINFOW = std::mem::zeroed();
@@ -790,7 +790,7 @@ impl App {
             }
             ui.horizontal(|ui| {
                 if look::small_button(ui, &look, "Through a folder…").clicked()
-                    && let Some(folder) = pick_folder(self.window)
+                    && let Some(folder) = pick_folder(self.window, "A folder that is kept the same on your devices")
                 {
                     self.ask(Ask::Sync(Place::Folder(folder)));
                 }

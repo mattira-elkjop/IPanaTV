@@ -1,0 +1,1023 @@
+//! Recording a channel into a folder or onto a USB drive, and playing what was recorded, also while it
+//! is still being written. The stream goes to the disk as it comes, so it costs the device hardly any
+//! work. Many providers allow one connection only, so whoever watches the channel meanwhile gets it
+//! from the recording: through an address on this device that no other device can reach.
+use crate::{data, media::minutes, net, now, secret, store, stream::{self, Stream, PACKET}};
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use std::fs::{File, OpenOptions};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, atomic::{AtomicBool, Ordering}};
+use std::time::{Duration, Instant};
+
+/// So much is sent at once to a player that comes to the running recording.
+const AT_ONCE: u64 = 200_000;
+/// So much room is always left free.
+pub const LEAVE: u64 = 500_000_000;
+/// Just below what the usual format of USB drives (FAT32) allows for a file.
+const PART: u64 = (4_000_000_000 / PACKET as u64) * PACKET as u64;
+/// How long it goes on trying without a stream, if no end was chosen.
+const PATIENCE: Duration = Duration::from_secs(1800);
+/// The same before anything has come at all.
+const FIRST: Duration = Duration::from_secs(75);
+/// A provider that sends nothing for so long has lost the connection.
+const SILENCE: Duration = Duration::from_secs(20);
+
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
+pub enum How {
+    /// Also after the app or the device has died: see `mend`.
+    #[default]
+    Running,
+    Whole,
+    /// It ended too soon, and why.
+    Broken(String),
+}
+
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
+#[serde(default)]
+pub struct Recording {
+    /// Its key in the watch history: "account/rec/number".
+    pub key: String,
+    /// The key of the channel, and its name.
+    pub channel: String,
+    pub name: String,
+    pub title: String,
+    pub start: i64,
+    /// 0 without a chosen end.
+    pub until: i64,
+    pub folder: PathBuf,
+    pub parts: Vec<String>,
+    /// In milliseconds and bytes.
+    pub length: i64,
+    pub size: u64,
+    pub how: How,
+}
+
+impl Recording {
+    fn files(&self) -> impl Iterator<Item = PathBuf> {
+        self.parts.iter().map(|p| self.folder.join(p))
+    }
+    /// Its files can be reached: the drive may have been taken out.
+    pub fn there(&self) -> bool {
+        !self.parts.is_empty() && self.files().all(|f| f.exists())
+    }
+}
+
+/// What to record.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Order {
+    pub account: String,
+    pub channel: String,
+    pub name: String,
+    /// The programme, or nothing.
+    pub title: String,
+    pub url: String,
+    /// 0 to go on until it is stopped.
+    pub until: i64,
+    pub folder: PathBuf,
+}
+
+/// How the running one is doing.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Status {
+    pub length: i64,
+    pub size: u64,
+    /// Bytes per second.
+    pub rate: f64,
+    /// What keeps it from going on, or nothing.
+    pub problem: String,
+    /// When the place will be full, if that comes before the end.
+    pub full: i64,
+    over: bool,
+    /// The provider's connection is closed.
+    closed: bool,
+}
+
+struct Job {
+    key: String,
+    channel: String,
+    account: String,
+    stop: AtomicBool,
+    /// The end by the clock, and by one that nobody can set.
+    until: Mutex<(i64, Option<Instant>)>,
+    status: Mutex<Status>,
+    /// Places where a player can begin: bytes from the start, and milliseconds.
+    begins: Mutex<VecDeque<(u64, i64)>>,
+    news: Condvar,
+}
+
+#[derive(Default)]
+struct Inner {
+    list: Mutex<Vec<Recording>>,
+    job: Mutex<Option<Arc<Job>>>,
+    door: Mutex<Option<(u16, String)>>,
+    /// What to tell the user.
+    told: Mutex<Vec<String>>,
+    /// The user wants to watch something else at the same time.
+    both: AtomicBool,
+    /// Something in the list has changed.
+    changed: AtomicBool,
+}
+
+/// All recordings, and the one that is running. Copies share everything.
+#[derive(Clone, Default)]
+pub struct Recorder(Arc<Inner>);
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Why it goes no further.
+enum Stop {
+    /// As the user wanted.
+    Done,
+    /// It is worth another try.
+    Lost(String),
+    Never(String),
+}
+
+/// Marks the key of a recording: "account/rec/number".
+pub fn is_key(key: &str) -> bool {
+    key.split('/').nth(1) == Some("rec")
+}
+
+impl Recorder {
+    /// The one of this program. It goes on when the screens of the app are made anew.
+    pub fn the() -> Self {
+        static ONE: std::sync::OnceLock<Recorder> = std::sync::OnceLock::new();
+        ONE.get_or_init(Self::open).clone()
+    }
+
+    /// With all that is saved. What was cut off by a crash or a power cut is made playable.
+    pub fn open() -> Self {
+        let mut list = store::load_recordings();
+        let mut any = false;
+        // Also those whose drive was not there the last time.
+        for r in list.iter_mut().filter(|r| r.how == How::Running || r.size == 0 && r.there()) {
+            any = true;
+            mend(r);
+            if r.how == How::Running {
+                r.how = How::Broken("the app or the device was closed".into());
+            }
+        }
+        let before = list.len();
+        list.retain(|r| {
+            let nothing = r.size == 0 && r.folder.exists();
+            if nothing {
+                r.files().for_each(|f| drop(std::fs::remove_file(f)));
+            }
+            !nothing
+        });
+        if any || list.len() != before {
+            store::save_recordings(&list);
+        }
+        Self(Arc::new(Inner { list: Mutex::new(list), ..Default::default() }))
+    }
+
+    pub fn list(&self) -> Vec<Recording> {
+        lock(&self.0.list).clone()
+    }
+
+    pub fn count(&self) -> usize {
+        lock(&self.0.list).len()
+    }
+
+    pub fn get(&self, key: &str) -> Option<Recording> {
+        lock(&self.0.list).iter().find(|r| r.key == key).cloned()
+    }
+
+    fn job(&self) -> Option<Arc<Job>> {
+        lock(&self.0.job).clone().filter(|j| !lock(&j.status).over)
+    }
+
+    /// The recording that is running, and how it is doing.
+    pub fn running(&self) -> Option<(Recording, Status)> {
+        let job = self.job()?;
+        let status = lock(&job.status).clone();
+        Some((self.get(&job.key)?, status))
+    }
+
+    /// Whether this channel is being recorded.
+    pub fn records(&self, channel: &str) -> bool {
+        self.job().is_some_and(|j| j.channel == channel)
+    }
+
+    pub fn is_running(&self, key: &str) -> bool {
+        self.job().is_some_and(|j| j.key == key)
+    }
+
+    /// Whether another stream of this playlist would take the connection away, as far as is known.
+    pub fn needs_connection(&self, account: &str) -> bool {
+        self.job().is_some_and(|j| j.account == account) && !self.0.both.load(Ordering::Relaxed)
+    }
+
+    /// The user wants to try two streams at once, as long as this recording runs.
+    pub fn allow_both(&self) {
+        self.0.both.store(true, Ordering::Relaxed);
+    }
+
+    /// What there is to tell since the last call.
+    pub fn take_news(&self) -> Option<String> {
+        let mut told = lock(&self.0.told);
+        if told.is_empty() { None } else { Some(told.drain(..).collect::<Vec<_>>().join(". ")) }
+    }
+
+    /// Whether the list has changed since the last call.
+    pub fn take_changed(&self) -> bool {
+        self.0.changed.swap(false, Ordering::Relaxed)
+    }
+
+    fn save(&self) {
+        self.0.changed.store(true, Ordering::Relaxed);
+        store::save_recordings(&lock(&self.0.list));
+    }
+
+    fn change(&self, key: &str, change: impl FnOnce(&mut Recording)) {
+        if let Some(r) = lock(&self.0.list).iter_mut().find(|r| r.key == key) {
+            change(r);
+        }
+        self.save();
+    }
+
+    /// Begins at once. Nothing else may use the provider's connection by then.
+    pub fn start(&self, order: Order, wake: impl Fn() + Send + 'static) -> Result<(), String> {
+        self.start_with(order, PART, wake)
+    }
+
+    pub(crate) fn start_with(&self, order: Order, part: u64, wake: impl Fn() + Send + 'static) -> Result<(), String> {
+        if self.job().is_some() {
+            return Err("Another recording is running".into());
+        }
+        std::fs::create_dir_all(&order.folder).map_err(|_| "The place for recordings can't be reached. Is the drive connected?")?;
+        if let Some(free) = free(&order.folder).filter(|f| *f < LEAVE + 50_000_000) {
+            return Err(format!("There is no room for a recording: only {} are free", size(free)));
+        }
+        let start = now();
+        let title = if order.title.trim().is_empty() { order.name.clone() } else { order.title.clone() };
+        let shape = format!("{title} {}", crate::when(start, "%Y-%m-%d %H.%M"));
+        // Never over a file that is there already.
+        let base = (1..).map(|n| if n == 1 { shape.clone() } else { format!("{shape} ({n})") }).find(|b| !order.folder.join(data::safe_file_name(b, "ts")).exists()).unwrap();
+        let mut number = start;
+        let key = loop {
+            // The number alone has to do for the player's address.
+            if !lock(&self.0.list).iter().any(|r| r.key.ends_with(&format!("/rec/{number}"))) {
+                break format!("{}/rec/{number}", order.account);
+            }
+            number += 1;
+        };
+        let end = (order.until > 0).then(|| Instant::now() + Duration::from_secs((order.until - start).max(1) as u64));
+        let job = Arc::new(Job { key: key.clone(), channel: order.channel.clone(), account: order.account.clone(), stop: AtomicBool::new(false), until: Mutex::new((order.until, end)), status: Default::default(), begins: Default::default(), news: Condvar::new() });
+        let mut out = Out { folder: order.folder.clone(), base, limit: if splits(&order.folder) { part } else { u64::MAX }, parts: vec![], file: None, written: 0 };
+        // The first file is made at once, so that a place that can't be written to is found out now.
+        out.next().map_err(|e| format!("Nothing can be written there: {}", disk(&e)))?;
+        lock(&self.0.list).push(Recording { key, channel: order.channel, name: order.name, title, start, until: order.until, folder: order.folder, parts: out.parts.clone(), ..Default::default() });
+        self.save();
+        self.0.both.store(false, Ordering::Relaxed);
+        *lock(&self.0.job) = Some(job.clone());
+        let all = self.clone();
+        std::thread::spawn(move || {
+            let awake = Awake::new();
+            let how = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| all.record(&job, &order.url, &mut out, &wake))).unwrap_or(Stop::Never("an error in the app".into()));
+            lock(&job.status).closed = true;
+            all.finish(&job, out, how);
+            job.news.notify_all();
+            drop(awake);
+            wake();
+        });
+        Ok(())
+    }
+
+    /// Ends it as soon as possible.
+    pub fn stop(&self) {
+        if let Some(j) = self.job() {
+            j.stop.store(true, Ordering::Relaxed);
+            j.news.notify_all();
+        }
+    }
+
+    /// Waits until the provider's connection is free again, and everything is saved.
+    pub fn await_end(&self, most: Duration) -> bool {
+        let end = Instant::now() + most;
+        while self.job().is_some() {
+            if Instant::now() > end {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        true
+    }
+
+    /// Another end for the running one. 0 to go on until it is stopped.
+    pub fn set_end(&self, until: i64) {
+        let Some(job) = self.job() else { return };
+        *lock(&job.until) = (until, (until > 0).then(|| Instant::now() + Duration::from_secs((until - now()).max(0) as u64)));
+        self.change(&job.key, |r| r.until = until);
+    }
+
+    /// Deletes it with its files. One that is running is stopped before.
+    pub fn delete(&self, key: &str) -> Result<(), String> {
+        if self.job().is_some_and(|j| j.key == key) {
+            self.stop();
+            self.await_end(SILENCE);
+        }
+        let Some(r) = self.get(key) else { return Ok(()) };
+        if r.folder.exists() {
+            for f in r.files() {
+                match std::fs::remove_file(&f) {
+                    Err(e) if e.kind() != ErrorKind::NotFound => return Err("The file could not be deleted. Is it being played?".into()),
+                    _ => {}
+                }
+            }
+        }
+        lock(&self.0.list).retain(|r| r.key != key);
+        self.save();
+        Ok(())
+    }
+
+    /// Follows the stream until the end, over as many connections as that takes.
+    fn record(&self, job: &Job, url: &str, out: &mut Out, wake: &dyn Fn()) -> Stop {
+        let mut line = Line { job, all: self, out, stream: Stream::default(), saved: Instant::now(), looked: None, mark: (Instant::now(), 0), rate: 0.0, wake, segment: None };
+        let (mut good, mut failures, mut told) = (Instant::now(), 0u32, false);
+        loop {
+            let before = line.out.written;
+            let why = match line.connection(url) {
+                Stop::Lost(why) => why,
+                other => return other,
+            };
+            if line.out.written > before {
+                (good, failures) = (Instant::now(), 0);
+            }
+            failures += 1;
+            let (ends, any) = (lock(&job.until).1.is_some(), line.out.written > 0);
+            if !any && good.elapsed() > FIRST {
+                return Stop::Never(why);
+            }
+            if any && !ends && good.elapsed() > PATIENCE {
+                return Stop::Never(why);
+            }
+            lock(&job.status).problem = format!("{}{}", why[..1].to_uppercase(), &why[1..]);
+            if !told || failures == 1 {
+                told = true;
+                wake();
+            }
+            let wait = Instant::now() + Duration::from_secs((1u64 << failures.min(5)).min(20) - 1);
+            while Instant::now() < wait {
+                if job.over() {
+                    return Stop::Done;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            if job.over() {
+                return Stop::Done;
+            }
+            line.stream.reconnected();
+        }
+    }
+
+    fn finish(&self, job: &Job, mut out: Out, how: Stop) {
+        out.close();
+        let status = lock(&job.status).clone();
+        let mut left = String::new();
+        let title = self.get(&job.key).map_or(String::new(), |r| r.title);
+        if status.size == 0 {
+            // Nothing came, so nothing is kept.
+            out.files().for_each(|f| drop(std::fs::remove_file(f)));
+            lock(&self.0.list).retain(|r| r.key != job.key);
+            self.save();
+            left = match how {
+                Stop::Done => "Nothing was recorded".into(),
+                Stop::Lost(why) | Stop::Never(why) => format!("{title} was not recorded: {why}"),
+            };
+        } else {
+            let how = match how {
+                Stop::Done => How::Whole,
+                Stop::Lost(why) | Stop::Never(why) => {
+                    left = format!("The recording of {title} ended too soon: {why}. What was recorded can be watched");
+                    How::Broken(why)
+                }
+            };
+            if left.is_empty() {
+                left = format!("Recorded: {title}, {}", minutes(status.length as f64 / 1000.0));
+            }
+            self.change(&job.key, |r| (r.how, r.length, r.size) = (how, status.length, status.size));
+        }
+        lock(&self.0.told).push(left);
+        lock(&job.status).over = true;
+    }
+
+    // --- playing ---
+
+    /// Where the player gets this recording from.
+    pub fn address(&self, key: &str) -> Option<String> {
+        self.get(key).filter(|r| r.there() || self.job().is_some_and(|j| j.key == r.key))?;
+        self.door(&format!("file/{}.ts", key.rsplit('/').next()?))
+    }
+
+    /// Where it gets the channel from that is being recorded, at the live moment.
+    pub fn live_address(&self, channel: &str) -> Option<String> {
+        self.job().filter(|j| j.channel == channel && !j.stop.load(Ordering::Relaxed))?;
+        self.door("live.ts")
+    }
+
+    /// How big a recording is by now, in bytes.
+    pub fn bytes(&self, key: &str) -> u64 {
+        self.get(key).map_or(0, |r| r.files().map(|f| std::fs::metadata(f).map_or(0, |m| m.len() / PACKET as u64 * PACKET as u64)).sum())
+    }
+
+    /// The byte at which a moment of a recording begins, for players that can't find it themselves. The
+    /// picture is not equally heavy all the time, so the clock inside is looked at.
+    pub fn byte_at(&self, key: &str, ms: i64) -> Option<u64> {
+        const PIECE: u64 = 2048 * PACKET as u64;
+        let r = self.get(key)?;
+        let sizes: Vec<(PathBuf, u64)> = r.files().map(|f| { let n = std::fs::metadata(&f).map_or(0, |m| m.len()); (f, n - n % PACKET as u64) }).collect();
+        // A piece can begin in one file and end in the next.
+        let read = |mut at: u64| -> Option<Vec<u8>> {
+            let mut piece = vec![];
+            for (path, n) in &sizes {
+                if at >= *n {
+                    at -= n;
+                    continue;
+                }
+                let mut f = File::open(path).ok()?;
+                f.seek(SeekFrom::Start(at)).ok()?;
+                f.take((PIECE - piece.len() as u64).min(n - at)).read_to_end(&mut piece).ok()?;
+                at = 0;
+                if piece.len() as u64 >= PIECE {
+                    break;
+                }
+            }
+            Some(piece)
+        };
+        stream::find_moment(ms, sizes.iter().map(|s| s.1).sum(), PIECE, read)
+    }
+
+    /// How long a recording is by now, in milliseconds.
+    pub fn length(&self, key: &str) -> i64 {
+        match self.job().filter(|j| j.key == key) {
+            Some(j) => lock(&j.status).length,
+            None => self.get(key).map_or(0, |r| r.length),
+        }
+    }
+
+    fn door(&self, what: &str) -> Option<String> {
+        let mut door = lock(&self.0.door);
+        if door.is_none() {
+            // Only this device can come in, and only who knows the word.
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).ok()?;
+            let word: String = secret::word();
+            *door = Some((listener.local_addr().ok()?.port(), word.clone()));
+            let all = Arc::downgrade(&self.0);
+            std::thread::spawn(move || {
+                for guest in listener.incoming().flatten() {
+                    let Some(all) = all.upgrade() else { return };
+                    let word = word.clone();
+                    std::thread::spawn(move || drop(Recorder(all).serve(guest, &word)));
+                }
+            });
+        }
+        let (port, word) = door.as_ref()?;
+        Some(format!("http://127.0.0.1:{port}/{word}/{what}"))
+    }
+
+    fn serve(&self, mut guest: TcpStream, word: &str) -> std::io::Result<()> {
+        guest.set_read_timeout(Some(Duration::from_secs(10)))?;
+        guest.set_write_timeout(Some(Duration::from_secs(600)))?;
+        let (mut head, mut b) = (vec![], [0u8; 1024]);
+        while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = guest.read(&mut b)?;
+            if n == 0 || head.len() > 16_000 {
+                return Ok(());
+            }
+            head.extend_from_slice(&b[..n]);
+        }
+        let head = String::from_utf8_lossy(&head);
+        let mut first = head.lines().next().unwrap_or("").split(' ');
+        let (method, path) = (first.next().unwrap_or(""), first.next().unwrap_or(""));
+        let range = head.lines().find_map(|l| l.split_once(':').filter(|(n, _)| n.trim().eq_ignore_ascii_case("range")).map(|(_, v)| v.trim().to_string()));
+        let what = path.strip_prefix('/').and_then(|p| p.strip_prefix(word)).and_then(|p| p.strip_prefix('/')).unwrap_or("");
+        if what == "live.ts" && let Some(job) = self.job() {
+            guest.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")?;
+            return if method == "HEAD" { Ok(()) } else { self.serve_live(guest, &job) };
+        }
+        let number = what.strip_prefix("file/").and_then(|w| w.strip_suffix(".ts")).unwrap_or("");
+        let found = lock(&self.0.list).iter().find(|r| !number.is_empty() && r.key.rsplit('/').next() == Some(number)).cloned();
+        let Some(r) = found else { return guest.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n") };
+        let sizes: Vec<(PathBuf, u64)> = r.files().map(|f| { let n = std::fs::metadata(&f).map_or(0, |m| m.len()); (f, n - n % PACKET as u64) }).collect();
+        let all: u64 = sizes.iter().map(|s| s.1).sum();
+        let (from, to) = match range.as_deref().and_then(|r| read_range(r, all)) {
+            Some((from, to)) if from >= all || to < from => return guest.write_all(format!("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{all}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()),
+            Some(r) => r,
+            None => (0, all.saturating_sub(1)),
+        };
+        let long = (to + 1).saturating_sub(from).min(all);
+        let state = if range.is_some() { format!("206 Partial Content\r\nContent-Range: bytes {from}-{to}/{all}") } else { "200 OK".into() };
+        guest.write_all(format!("HTTP/1.1 {state}\r\nContent-Type: video/mp2t\r\nAccept-Ranges: bytes\r\nContent-Length: {long}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n").as_bytes())?;
+        if method == "HEAD" {
+            return Ok(());
+        }
+        let (mut at, mut left) = (from, long);
+        for (path, n) in sizes {
+            if at >= n {
+                at -= n;
+                continue;
+            }
+            let mut f = File::open(path)?;
+            f.seek(SeekFrom::Start(at))?;
+            let part = left.min(n - at);
+            std::io::copy(&mut f.take(part), &mut guest)?;
+            (at, left) = (0, left - part);
+            if left == 0 {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Sends what is recorded as it comes, from a few seconds back, so that it plays at once.
+    fn serve_live(&self, mut guest: TcpStream, job: &Job) -> std::io::Result<()> {
+        let mut at = {
+            let (length, size) = { let s = lock(&job.status); (s.length, s.size) };
+            // From a whole picture, not too near and not too far. A player also wants to have something to
+            // read at first, which takes a while on a radio channel.
+            let begins = lock(&job.begins);
+            let enough = |b: &&(u64, i64)| (2500..15_000).contains(&(length - b.1)) && size.saturating_sub(b.0) >= AT_ONCE;
+            match begins.iter().rev().find(enough).or(begins.iter().find(|b| length - b.1 < 15_000)) {
+                Some(b) => b.0,
+                // Only sound: anywhere will do.
+                None => {
+                    let back = (size as f64 * 4000.0 / length.max(4000) as f64) as u64;
+                    let from = size.saturating_sub(back.max(AT_ONCE));
+                    from - from % PACKET as u64
+                }
+            }
+        };
+        let mut open: Option<(usize, File)> = None;
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let (size, over) = {
+                let mut s = lock(&job.status);
+                while s.size <= at && !s.over && !s.closed && !job.stop.load(Ordering::Relaxed) {
+                    s = job.news.wait_timeout(s, Duration::from_secs(1)).unwrap_or_else(|e| e.into_inner()).0;
+                }
+                (s.size, s.size <= at)
+            };
+            if over {
+                return Ok(());
+            }
+            let Some(r) = self.get(&job.key) else { return Ok(()) };
+            // Which part this place is in.
+            let (mut n, mut before) = (0, 0);
+            let files: Vec<PathBuf> = r.files().collect();
+            while n + 1 < files.len() {
+                let long = std::fs::metadata(&files[n])?.len();
+                if at < before + long {
+                    break;
+                }
+                (n, before) = (n + 1, before + long);
+            }
+            if open.as_ref().is_none_or(|o| o.0 != n) {
+                open = Some((n, File::open(&files[n])?));
+            }
+            let file = &mut open.as_mut().unwrap().1;
+            file.seek(SeekFrom::Start(at - before))?;
+            let most = (size - at).min(buf.len() as u64) as usize;
+            let got = file.read(&mut buf[..most])?;
+            if got == 0 {
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
+            guest.write_all(&buf[..got])?;
+            at += got as u64;
+        }
+    }
+}
+
+impl Job {
+    fn over(&self) -> bool {
+        self.stop.load(Ordering::Relaxed) || lock(&self.until).1.is_some_and(|t| Instant::now() >= t)
+    }
+}
+
+/// "bytes=5-" and "bytes=-5", as the first and last byte.
+fn read_range(text: &str, all: u64) -> Option<(u64, u64)> {
+    let (from, to) = text.strip_prefix("bytes=")?.split(',').next()?.split_once('-')?;
+    let last = all.saturating_sub(1);
+    match (from.trim().parse::<u64>(), to.trim().parse::<u64>()) {
+        (Ok(from), Ok(to)) => Some((from, to.min(last))),
+        (Ok(from), _) => Some((from, last)),
+        (_, Ok(n)) => Some((all.saturating_sub(n), last)),
+        _ => None,
+    }
+}
+
+/// The files that it is written to.
+struct Out {
+    folder: PathBuf,
+    base: String,
+    limit: u64,
+    parts: Vec<String>,
+    file: Option<(File, u64)>,
+    written: u64,
+}
+
+impl Out {
+    fn next(&mut self) -> std::io::Result<()> {
+        self.close();
+        let n = self.parts.len() + 1;
+        let name = data::safe_file_name(&if n == 1 { self.base.clone() } else { format!("{} part {n}", self.base) }, "ts");
+        let file = OpenOptions::new().write(true).create_new(true).open(self.folder.join(&name))?;
+        self.parts.push(name);
+        self.file = Some((file, 0));
+        Ok(())
+    }
+    fn close(&mut self) {
+        if let Some((f, _)) = self.file.take() {
+            let _ = f.sync_all();
+        }
+    }
+    fn files(&self) -> impl Iterator<Item = PathBuf> {
+        self.parts.iter().map(|p| self.folder.join(p))
+    }
+}
+
+/// What a write to the disk failed for.
+fn disk(e: &std::io::Error) -> String {
+    match e.kind() {
+        ErrorKind::StorageFull | ErrorKind::FileTooLarge => "the drive is full",
+        ErrorKind::PermissionDenied => "the folder does not allow it",
+        _ => "the drive can't be written to. Was it taken out?",
+    }.into()
+}
+
+/// The way from the provider to the disk.
+struct Line<'a> {
+    job: &'a Job,
+    all: &'a Recorder,
+    out: &'a mut Out,
+    stream: Stream,
+    /// When the disk was last told to keep what it has.
+    saved: Instant,
+    /// When the free room was looked at.
+    looked: Option<Instant>,
+    mark: (Instant, u64),
+    rate: f64,
+    wake: &'a dyn Fn(),
+    /// The next piece of a stream that comes in pieces (HLS).
+    segment: Option<u64>,
+}
+
+impl Line<'_> {
+    fn connection(&mut self, url: &str) -> Stop {
+        let (from, mut body) = match net::stream(url, SILENCE) {
+            Ok(s) => s,
+            Err(why) => return Stop::Lost(why),
+        };
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut start = vec![];
+        // A few bytes tell which kind it is.
+        while start.len() < 7 {
+            match body.read(&mut buf) {
+                Ok(0) => return Stop::Lost("the provider sends nothing".into()),
+                Ok(n) => start.extend_from_slice(&buf[..n]),
+                Err(_) => return Stop::Lost("the provider sends nothing".into()),
+            }
+            if self.job.over() {
+                return Stop::Done;
+            }
+        }
+        if start.trim_ascii_start().starts_with(b"#EXTM3U") {
+            return match body.take(2_000_000).read_to_end(&mut start) {
+                Ok(_) => self.pieces(from, String::from_utf8_lossy(&start).into_owned()),
+                Err(_) => Stop::Lost("the connection was lost".into()),
+            };
+        }
+        if let Err(stop) = self.take(&start) {
+            return stop;
+        }
+        loop {
+            if self.job.over() {
+                return Stop::Done;
+            }
+            match body.read(&mut buf) {
+                Ok(0) => return Stop::Lost("the provider ended the stream".into()),
+                Ok(n) => {
+                    if let Err(stop) = self.take(&buf[..n]) {
+                        return stop;
+                    }
+                }
+                Err(_) => return Stop::Lost("the connection was lost".into()),
+            }
+        }
+    }
+
+    /// A stream in pieces: a list of them that the provider keeps up to date.
+    fn pieces(&mut self, mut base: String, mut list: String) -> Stop {
+        if let Some(best) = best_variant(&list) {
+            base = join(&base, &best);
+            (base, list) = match text(&base) {
+                Ok(l) => l,
+                Err(why) => return Stop::Lost(why),
+            };
+        }
+        let list_at = base.clone();
+        let mut moved = Instant::now();
+        loop {
+            let l = match Pieces::read(&list) {
+                Ok(l) => l,
+                Err(why) => return Stop::Never(why),
+            };
+            // At the live moment first, and later where it was left, as far as that is still there.
+            let live = l.first + l.links.len().saturating_sub(3) as u64;
+            let next = self.segment.filter(|s| (l.first..=l.first + l.links.len() as u64).contains(s)).unwrap_or(live);
+            self.segment = Some(next);
+            for link in &l.links[(next - l.first) as usize..] {
+                if self.job.over() {
+                    return Stop::Done;
+                }
+                let (_, mut body) = match net::stream(&join(&base, link), SILENCE) {
+                    Ok(b) => b,
+                    Err(why) => return Stop::Lost(why),
+                };
+                let mut buf = vec![0u8; 64 * 1024];
+                loop {
+                    match body.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            if let Err(stop) = self.take(&buf[..n]) {
+                                return stop;
+                            }
+                        }
+                        Err(_) => return Stop::Lost("the connection was lost".into()),
+                    }
+                    if self.job.over() {
+                        return Stop::Done;
+                    }
+                }
+                self.segment = self.segment.map(|s| s + 1);
+                moved = Instant::now();
+            }
+            if l.ended || moved.elapsed() > SILENCE + Duration::from_secs(l.seconds) {
+                return Stop::Lost("the provider ended the stream".into());
+            }
+            let wait = Instant::now() + Duration::from_millis((l.seconds * 500).clamp(1000, 5000));
+            while Instant::now() < wait {
+                if self.job.over() {
+                    return Stop::Done;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            (base, list) = match text(&list_at) {
+                Ok(l) => l,
+                Err(why) => return Stop::Lost(why),
+            };
+        }
+    }
+
+    /// Writes what came.
+    fn take(&mut self, bytes: &[u8]) -> Result<(), Stop> {
+        let mut out = vec![];
+        let begins = self.stream.take(bytes, &mut out);
+        if self.out.written == 0 && self.stream.junk > 2_000_000 {
+            return Err(Stop::Never("this channel comes in a form that can't be recorded".into()));
+        }
+        if !out.is_empty() {
+            let wrong = |e: std::io::Error| Stop::Never(disk(&e));
+            let before = self.out.written;
+            let mut rest = &out[..];
+            while !rest.is_empty() {
+                if self.out.file.as_ref().is_none_or(|f| f.1 >= self.out.limit) {
+                    self.out.next().map_err(wrong)?;
+                    let parts = self.out.parts.clone();
+                    self.all.change(&self.job.key, |r| r.parts = parts);
+                }
+                let f = self.out.file.as_mut().unwrap();
+                let n = rest.len().min((self.out.limit - f.1).min(1 << 30) as usize);
+                f.0.write_all(&rest[..n]).map_err(wrong)?;
+                f.1 += n as u64;
+                self.out.written += n as u64;
+                rest = &rest[n..];
+            }
+            // So that a power cut costs seconds at most.
+            if self.saved.elapsed() > Duration::from_secs(10)
+                && let Some(f) = &self.out.file
+            {
+                f.0.sync_data().map_err(wrong)?;
+                self.saved = Instant::now();
+            }
+            let length = self.stream.length();
+            let mut known = lock(&self.job.begins);
+            known.extend(begins.iter().map(|b| (before + *b as u64, length)));
+            while known.len() > 60 {
+                known.pop_front();
+            }
+        }
+        let spent = self.mark.0.elapsed().as_secs_f64();
+        if spent > 5.0 {
+            let new = (self.out.written - self.mark.1) as f64 / spent;
+            self.rate = if self.rate > 0.0 { self.rate * 0.8 + new * 0.2 } else { new };
+            self.mark = (Instant::now(), self.out.written);
+        }
+        let mut full = None;
+        if self.looked.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
+            self.looked = Some(Instant::now());
+            if let Some(free) = free(&self.out.folder) {
+                if free < LEAVE {
+                    return Err(Stop::Never("the drive is full".into()));
+                }
+                let at = now() + ((free - LEAVE) as f64 / self.rate.max(1.0)).min(1e9) as i64;
+                let until = lock(&self.job.until).0;
+                full = Some(if self.rate > 0.0 && (at < until || until == 0 && at < now() + 3600) { at } else { 0 });
+            }
+        }
+        let mut s = lock(&self.job.status);
+        let first = s.size == 0 && self.out.written > 0;
+        (s.length, s.size, s.rate) = (self.stream.length(), self.out.written, self.rate);
+        s.full = full.unwrap_or(s.full);
+        if !out.is_empty() {
+            s.problem.clear();
+        }
+        drop(s);
+        self.job.news.notify_all();
+        if first {
+            (self.wake)();
+        }
+        Ok(())
+    }
+}
+
+fn text(link: &str) -> Result<(String, String), String> {
+    let (from, body) = net::stream(link, SILENCE)?;
+    let mut bytes = vec![];
+    body.take(2_000_000).read_to_end(&mut bytes).map_err(|_| "the connection was lost")?;
+    Ok((from, String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+/// The link of the best picture, if the list is one of several qualities.
+fn best_variant(list: &str) -> Option<String> {
+    let mut lines = list.lines().map(str::trim).filter(|l| !l.is_empty());
+    let mut best: Option<(u64, String)> = None;
+    while let Some(l) = lines.next() {
+        let Some(about) = l.strip_prefix("#EXT-X-STREAM-INF:") else { continue };
+        let speed = about.split(',').find_map(|a| a.trim().strip_prefix("BANDWIDTH=")?.parse().ok()).unwrap_or(0);
+        if let Some(link) = lines.by_ref().find(|l| !l.starts_with('#'))
+            && best.as_ref().is_none_or(|b| speed > b.0)
+        {
+            best = Some((speed, link.into()));
+        }
+    }
+    best.map(|b| b.1)
+}
+
+/// What a list of pieces says.
+struct Pieces {
+    /// The number of the first one.
+    first: u64,
+    links: Vec<String>,
+    /// How long they are at most.
+    seconds: u64,
+    ended: bool,
+}
+
+impl Pieces {
+    fn read(list: &str) -> Result<Self, String> {
+        let mut p = Pieces { first: 0, links: vec![], seconds: 6, ended: false };
+        for l in list.lines().map(str::trim) {
+            let number = |of: &str| l.strip_prefix(of).and_then(|n| n.trim().parse().ok());
+            if let Some(n) = number("#EXT-X-MEDIA-SEQUENCE:") {
+                p.first = n;
+            } else if let Some(n) = number("#EXT-X-TARGETDURATION:") {
+                p.seconds = n;
+            } else if l.starts_with("#EXT-X-KEY:") && !l.contains("METHOD=NONE") {
+                return Err("this channel is encrypted".into());
+            } else if l.starts_with("#EXT-X-MAP") {
+                return Err("this channel comes in a form that can't be recorded".into());
+            } else if l == "#EXT-X-ENDLIST" {
+                p.ended = true;
+            } else if !l.is_empty() && !l.starts_with('#') {
+                p.links.push(l.into());
+            }
+        }
+        Ok(p)
+    }
+}
+
+/// The whole address of a link in a list that came from `base`.
+fn join(base: &str, link: &str) -> String {
+    if data::is_web_link(link) {
+        return link.into();
+    }
+    let (scheme, rest) = base.split_once("://").unwrap_or(("http", base));
+    let path = rest.split(['?', '#']).next().unwrap_or(rest);
+    let server = path.split('/').next().unwrap_or("");
+    if let Some(l) = link.strip_prefix("//") {
+        format!("{scheme}://{l}")
+    } else if link.starts_with('/') {
+        format!("{scheme}://{server}{link}")
+    } else {
+        let folder = path.rsplit_once('/').map_or(path, |p| p.0);
+        format!("{scheme}://{folder}/{link}")
+    }
+}
+
+/// Finds out by its files how long and how large a recording is that was cut off.
+fn mend(r: &mut Recording) {
+    let sizes: Vec<u64> = r.files().map(|f| std::fs::metadata(f).map_or(0, |m| m.len())).collect();
+    r.size = sizes.iter().sum();
+    let end = r.files().zip(sizes).filter(|(_, n)| *n > 0).last();
+    let tail = end.and_then(|(path, n)| {
+        let mut f = File::open(path).ok()?;
+        // Whole packets only: the last one may have been cut.
+        let whole = n - n % PACKET as u64;
+        let from = whole.saturating_sub(PACKET as u64 * 8000);
+        f.seek(SeekFrom::Start(from)).ok()?;
+        let mut b = vec![];
+        f.take(whole - from).read_to_end(&mut b).ok()?;
+        stream::length(&b)
+    });
+    r.length = tail.unwrap_or(r.length);
+}
+
+/// "4.5 GB"
+pub fn size(bytes: u64) -> String {
+    if bytes >= 1_000_000_000 { format!("{:.1} GB", bytes as f64 / 1e9) } else { format!("{} MB", bytes / 1_000_000) }
+}
+
+/// "12.3 GB free, about 5 h in HD"
+pub fn room(folder: &Path) -> String {
+    match free(folder) {
+        // Channels in HD have some 5 Mbit/s.
+        Some(f) => format!("{} free, about {:.0} h in HD", size(f), f.saturating_sub(LEAVE) as f64 / (5e6 / 8.0 * 3600.0)),
+        None => "can't be reached now".into(),
+    }
+}
+
+/// The folder itself or the nearest one that is there already.
+fn nearest(folder: &Path) -> Option<&Path> {
+    folder.ancestors().find(|f| f.exists() && !f.as_os_str().is_empty())
+}
+
+#[cfg(windows)]
+fn wide(p: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    p.as_os_str().encode_wide().chain([0]).collect()
+}
+
+/// The bytes that are free where this folder is.
+#[cfg(windows)]
+pub fn free(folder: &Path) -> Option<u64> {
+    let mut free = 0;
+    let ok = unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(wide(nearest(folder)?).as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
+    (ok != 0).then_some(free)
+}
+
+/// Whether files there have to stay below 4 GB.
+#[cfg(windows)]
+fn splits(folder: &Path) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::{GetVolumeInformationW, GetVolumePathNameW};
+    let (mut root, mut name) = ([0u16; 512], [0u16; 64]);
+    unsafe {
+        GetVolumePathNameW(wide(folder).as_ptr(), root.as_mut_ptr(), root.len() as u32) != 0
+            && GetVolumeInformationW(root.as_ptr(), std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), name.as_mut_ptr(), name.len() as u32) != 0
+            && String::from_utf16_lossy(&name).trim_end_matches('\0').to_uppercase().starts_with("FAT")
+    }
+}
+
+#[cfg(not(windows))]
+pub fn free(folder: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(nearest(folder)?.as_os_str().as_bytes()).ok()?;
+    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+    (unsafe { libc::statvfs(path.as_ptr(), &mut s) } == 0).then(|| s.f_bavail as u64 * s.f_frsize as u64)
+}
+
+/// What a drive in an Android device is formatted as is not told, so it is taken for one that has to.
+#[cfg(not(windows))]
+fn splits(_: &Path) -> bool {
+    true
+}
+
+/// Keeps the computer from sleeping while the recording's thread lives. The screen may go dark. On
+/// Android the service that the app starts does this.
+struct Awake;
+
+impl Awake {
+    fn new() -> Self {
+        #[cfg(windows)]
+        unsafe {
+            use windows_sys::Win32::System::Power::*;
+            SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
+        }
+        Awake
+    }
+}
+
+impl Drop for Awake {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        unsafe {
+            windows_sys::Win32::System::Power::SetThreadExecutionState(windows_sys::Win32::System::Power::ES_CONTINUOUS);
+        }
+    }
+}

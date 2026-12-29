@@ -224,7 +224,7 @@ impl Images {
         }
         let failed = !data::is_web_link(url) || matches!(self.known.get(url), Some(Image::Missing));
         let key = self.find.clone().filter(|_| self.enabled && failed)?;
-        let about = about().filter(|a| a.possible(&key))?;
+        let about = about()?;
         let id = about.id(&key);
         match self.known.get_mut(&id) {
             Some(Image::Ready(texture, used)) => {

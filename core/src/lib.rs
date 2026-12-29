@@ -14,16 +14,20 @@ pub mod names;
 pub mod net;
 pub mod order;
 pub mod past;
+pub mod phone;
 pub mod ratings;
+pub mod recorder;
 pub mod secret;
 pub mod shows;
 pub mod skip;
 pub mod store;
+pub mod stream;
 pub mod sync;
 #[cfg(test)]
 mod tests;
 pub mod themes;
 pub mod tv;
+pub mod wiki;
 
 use chrono::{Local, TimeZone};
 

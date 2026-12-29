@@ -1,5 +1,24 @@
 # Changes
 
+## 1.16.0
+
+- **Recording.** Right-click a channel and choose **Record**, or press the round button while it plays: until the programme ends, for some hours, or until you stop it. **Recordings** has a place of its own at the left
+  - They go to the folder or USB drive that you choose in Settings, **Recordings**, as ordinary video files that other players open too. They are not encrypted
+  - The channel that is recorded can be watched meanwhile with the same one connection to your provider. So can the recording itself, from its beginning, while it still goes on. It resumes like a film
+  - A recording is never ended without a question: the app asks before it plays something else that needs the connection, and before it closes
+  - The computer does not go to sleep by itself during a recording. The app has to stay open
+  - A stream that breaks off is tried again, and goes on in the same recording. If the power goes, all but the last moments are kept. Some room is always left free, and drives that take no files over 4 GB get several
+  - Recording at a planned time, to a network share and to a cloud drive are still to come
+- **Covers, descriptions and age ratings need no account or key any more.** Turn them on in Settings, **Covers and texts**. Series are looked for at TVmaze and then Wikipedia, films at Wikipedia, and age ratings in Wikidata
+  - A key of your own for TMDB is now a choice that finds more titles, and ratings for more countries. Only the scores from IMDb and Rotten Tomatoes still need one, from OMDb
+- **A missing description is looked for in the same places as a missing cover**, for films and series. It is looked for again when you turn this on, or add a key, after a title has been opened
+
+On Android TV also:
+- **Type on your phone.** Where a TV asks for a playlist, a login, a key, a password or words to search for, it also shows a QR code. Point the camera of a phone in the same Wi-Fi at it, type or paste there, and it is on the TV. Nothing has to be installed. What you type is encrypted and goes straight to the TV, never over the internet
+- QR codes also for the address of Google's sign-in and for bringing a backup over
+- **The settings have pages** at the left, with the same names as on Windows, in place of one long list
+- Hold OK on a channel to record it. It goes on when you leave the app or the TV goes to standby, with a notice that can stop it. A TV or stick whose power is cut can't record
+
 ## 1.15.0
 
 - **Watch next**: a mark for single films and episodes that you want to see soon, apart from the favourites, which are for whole series. Right-click a title, press W, or use the button beside its description. They have an entry of their own under Movies and Series, in the order you added them

@@ -35,6 +35,8 @@ pub struct Info {
     pub added: i64,
     /// The `MADE` it was read with. An older answer may lack something.
     made: u32,
+    /// Where a description was looked for that the provider lacks, as `Ask::looks`.
+    looked: u8,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]
@@ -58,6 +60,8 @@ pub struct Ask {
     pub what: What,
     /// For a public database, if the user has turned that on and the provider knows nothing.
     pub about: Option<About>,
+    /// Where that is: 0 nowhere, 1 where no key is needed, and 2 at TMDB.
+    pub looks: u8,
 }
 
 #[derive(Clone)]
@@ -119,11 +123,27 @@ fn read(info: &Value) -> Info {
         tmdb: ["tmdb_id", "tmdb"].iter().find_map(|n| whole(&info[*n])).unwrap_or(0),
         added: 0,
         made: MADE,
+        looked: 0,
     }
+}
+
+impl Info {
+    /// Whether the provider has answered. What is only known from elsewhere is for now.
+    pub fn to_keep(&self) -> bool {
+        self.made > 0
+    }
+}
+
+/// Some providers answer with an empty list about what they have nothing to tell of.
+fn knows_nothing(answer: &Value) -> bool {
+    answer.as_array().is_some_and(Vec::is_empty)
 }
 
 pub fn read_film(json: &[u8]) -> Option<Info> {
     let v: Value = serde_json::from_slice(json).ok()?;
+    if knows_nothing(&v) {
+        return Some(Info { made: MADE, ..Default::default() });
+    }
     // An empty answer is a list instead of a table. That is an answer too.
     v.get("info").map(read).map(|i| Info { added: time(&v["movie_data"]["added"]), ..i })
 }
@@ -152,6 +172,9 @@ pub fn episode_number(e: &Value) -> Option<u64> {
 
 pub fn read_series(json: &[u8]) -> Option<Info> {
     let v: Value = serde_json::from_slice(json).ok()?;
+    if knows_nothing(&v) {
+        return Some(Info { made: MADE, ..Default::default() });
+    }
     let mut out = read(v.get("info")?);
     for (under, e) in episodes(&v) {
         let Some(id) = episode_number(e) else { continue };
@@ -263,7 +286,17 @@ impl Asker {
 
     /// None if it could not be found out now.
     fn ask(&mut self, ask: &Ask, quiet: bool, key: Option<&str>) -> Option<Info> {
-        let mut info = match &ask.what {
+        let told = self.told(ask, quiet);
+        complete(told, ask.looks, || {
+            let (about, key) = (ask.about.as_ref()?, key?);
+            std::thread::sleep(Duration::from_millis(600));
+            finder::find_plot(about, key).ok().map(Option::unwrap_or_default)
+        })
+    }
+
+    /// What the provider tells.
+    fn told(&mut self, ask: &Ask, quiet: bool) -> Option<Info> {
+        Some(match &ask.what {
             _ if self.account.status_link().is_none() => Info { made: MADE, ..Default::default() },
             What::Film(id) => read_film(&self.fetch(&format!("get_vod_info&vod_id={id}"))?)?,
             What::Series(name, last) => {
@@ -279,22 +312,29 @@ impl Asker {
                 found
             }
             What::Known(series, _) => series.iter().take(4).find_map(|id| read_series(&self.fetch(&format!("get_series_info&series_id={id}"))?))?,
-        };
-        if info.plot.is_empty()
-            && let (Some(about), Some(key)) = (&ask.about, key)
-            && about.possible(key)
-        {
-            std::thread::sleep(Duration::from_millis(600));
-            info.plot = tidy(&finder::find_plot(about, key).ok()?.unwrap_or_default(), 2000);
-        }
-        Some(info)
+        })
     }
+}
+
+/// Adds a description from elsewhere where the provider has none. `find` gives nothing if nobody could
+/// be asked, and an empty text if nobody knows one.
+pub fn complete(told: Option<Info>, looks: u8, find: impl FnOnce() -> Option<String>) -> Option<Info> {
+    // Without an answer from the provider this is not saved, so that it is asked again another time.
+    let silent = told.is_none();
+    let mut info = told.unwrap_or_default();
+    if info.plot.is_empty()
+        && let Some(plot) = find()
+    {
+        (info.plot, info.looked) = (tidy(&plot, 2000), looks);
+    }
+    (!silent || !info.plot.is_empty()).then_some(info)
 }
 
 /// Whether a saved answer is good enough. An empty one is asked again after a while, and so is that
 /// of a series that has gone on.
 fn fresh(info: &Info, ask: &Ask, path: &std::path::Path) -> bool {
-    if info.made < MADE {
+    // Or the user has allowed to look elsewhere since then.
+    if info.made < MADE || info.plot.is_empty() && info.looked < ask.looks {
         return false;
     }
     match &ask.what {
@@ -330,6 +370,8 @@ pub struct Infos {
     /// Asked for without an answer, and whether something played. Not again before that changes or
     /// something else is looked at.
     failed: Option<(String, bool)>,
+    /// Whether to look elsewhere too, and with what key.
+    find: Option<String>,
 }
 
 impl Infos {
@@ -360,7 +402,9 @@ impl Infos {
                     had if job.saved => State::Unknown(had.map(Arc::new)),
                     had => match asker.ask(&job.ask, job.quiet, job.find.as_deref()) {
                         Some(i) => {
-                            save(&path, &i);
+                            if i.to_keep() {
+                                save(&path, &i);
+                            }
                             State::Known(i.into())
                         }
                         None => State::Unknown(had.map(Arc::new)),
@@ -372,7 +416,16 @@ impl Infos {
                 wake();
             }
         });
-        Self { known: HashMap::new(), jobs, inbox, failed: None }
+        Self { known: HashMap::new(), jobs, inbox, failed: None, find: None }
+    }
+
+    /// Whether others may be asked where the provider has nothing, with this key. After a change what
+    /// is known has to be looked at again.
+    pub fn set_find(&mut self, find: Option<&str>) {
+        if self.find.as_deref() != find {
+            self.find = find.map(str::to_string);
+            self.clear();
+        }
     }
 
     pub fn clear(&mut self) {

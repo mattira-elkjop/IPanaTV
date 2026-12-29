@@ -12,13 +12,14 @@ pub enum Page {
     Channels,
     Playlists,
     Pictures,
+    Recordings,
     Devices,
     Privacy,
     Updates,
     About,
 }
 
-const PAGES: [(Page, &str); 9] = [(Page::Appearance, "Appearance"), (Page::Playback, "Playback"), (Page::Channels, "Channels and guide"), (Page::Playlists, "Playlists"), (Page::Pictures, "Covers and texts"), (Page::Devices, "Backup and sync"), (Page::Privacy, "Privacy"), (Page::Updates, "Updates"), (Page::About, "About")];
+const PAGES: [(Page, &str); 10] = [(Page::Appearance, "Appearance"), (Page::Playback, "Playback"), (Page::Channels, "Channels and guide"), (Page::Playlists, "Playlists"), (Page::Pictures, "Covers and texts"), (Page::Recordings, "Recordings"), (Page::Devices, "Backup and sync"), (Page::Privacy, "Privacy"), (Page::Updates, "Updates"), (Page::About, "About")];
 
 /// How far the download of a new version is.
 fn update_bar(ui: &mut Ui, look: &look::Look, got: u64, size: u64) {
@@ -43,6 +44,12 @@ pub fn title(ui: &mut Ui, look: &look::Look, text: &str) {
 /// A few words of explanation.
 pub fn note(ui: &mut Ui, text: &str) {
     ui.add(Label::new(RichText::new(text).weak()).wrap());
+}
+
+/// Opens a page in the user's own browser.
+fn open_page(link: &str) {
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    unsafe { windows_sys::Win32::UI::Shell::ShellExecuteW(std::ptr::null_mut(), wide("open").as_ptr(), wide(link).as_ptr(), std::ptr::null(), std::ptr::null(), 1) };
 }
 
 fn of(rgb: Rgb) -> Color32 {
@@ -99,6 +106,7 @@ impl App {
                     self.playlists = w;
                 }
                 Page::Pictures => self.pictures(ui),
+                Page::Recordings => self.recordings_page(ui),
                 Page::Updates => self.update_page(ui),
                 Page::About => self.about_page(ui),
             }
@@ -251,26 +259,13 @@ impl App {
             self.ratings.clear();
             self.status = "The saved descriptions of films and series are gone.".into();
         }
-        title(ui, &look, "When your provider has none");
-        ui.checkbox(&mut self.settings.find_covers, "Look in public film databases");
-        note(ui, "Off unless you turn it on. It finds missing covers and descriptions. For that it sends the names of the titles you scroll past or choose, for example \"Alex\", to TVmaze or TMDB. Your playlist, links, username, password and history are never sent.");
-        if self.settings.find_covers {
-            ui.horizontal(|ui| {
-                ui.label("TMDB API key (optional)");
-                ui.add(TextEdit::singleline(&mut self.settings.tmdb_key).password(true).hint_text("only series are found without it").desired_width(240.0));
-            });
-            note(ui, "Series come from TVmaze (tvmaze.com) without a key. Films need a free key of your own from themoviedb.org, which is then used for series too. This product uses the TMDB API but is not endorsed or certified by TMDB.");
-        }
-        title(ui, &look, "Age ratings");
+        title(ui, &look, "More from public film databases");
+        note(ui, "Off unless you turn it on. This needs no account and no key: it comes from TVmaze, Wikipedia and Wikidata. They are sent the names of the titles that you look at, for example \"Alex\", and never your playlist, links, login or history.");
+        ui.checkbox(&mut self.settings.find_covers, "Look for covers and descriptions that your provider lacks");
         ui.checkbox(&mut self.settings.ages, "Show from what age films and series are suitable");
-        note(ui, "Off unless you turn it on. When you stay on a title, its name is sent to TMDB, and nothing else about you or your playlist. Episodes have the rating of their series.");
         if self.settings.ages {
             ui.horizontal(|ui| {
-                look::label(ui, "Your TMDB API key", Some(150.0), 30.0);
-                ui.add(TextEdit::singleline(&mut self.settings.tmdb_key).password(true).hint_text("free, from themoviedb.org").desired_width(240.0));
-            });
-            ui.horizontal(|ui| {
-                look::label(ui, "Country", Some(150.0), 30.0);
+                look::label(ui, "Country", Some(110.0), 30.0);
                 let own = if self.lib.country.is_empty() { "As in Windows".to_string() } else { format!("As in Windows: {}", ratings::country(&self.lib.country)) };
                 let region = &mut self.lib.settings.region;
                 egui::ComboBox::from_id_salt("region").width(240.0).selected_text(if region.is_empty() { own.clone() } else { ratings::country(region).to_string() }).show_ui(ui, |ui| {
@@ -280,20 +275,46 @@ impl App {
                     }
                 });
             });
-            note(ui, "Windows' own setting for the country is enough, and the app never asks where the computer is. A title without a rating there shows that of another country, by name. This product uses the TMDB API but is not endorsed or certified by TMDB.");
+            note(ui, "The app never asks where the computer is. A title without a rating in that country shows that of another one, by name. Episodes have the rating of their series.");
         }
-        title(ui, &look, "Scores");
-        ui.checkbox(&mut self.settings.scores, "Show the scores at IMDb and Rotten Tomatoes");
-        note(ui, "Off unless you turn it on. They come from OMDb, which is sent the names of titles that you stay on. Rotten Tomatoes has a score for most films there, but for few series, and for no single episodes.");
-        if self.settings.scores {
-            ui.horizontal(|ui| {
-                look::label(ui, "Your OMDb API key", Some(150.0), 30.0);
-                ui.add(TextEdit::singleline(&mut self.settings.omdb_key).password(true).hint_text("free, from omdbapi.com").desired_width(240.0));
-            });
-            note(ui, "The free key comes by e-mail and is enough for 1,000 questions a day. Each title is asked about once in two weeks at most. The app has nothing to do with OMDb, IMDb or Rotten Tomatoes.");
-        }
+        title(ui, &look, "Find more, with a key from TMDB (not needed)");
+        self.key_field(ui, true);
+        note(ui, "TMDB knows more films and series, and the age ratings of more countries. With this key it is asked in place of the others. This product uses the TMDB API but is not endorsed or certified by TMDB.");
+        title(ui, &look, "Scores at IMDb and Rotten Tomatoes, with a key from OMDb");
+        self.key_field(ui, false);
+        let key = !self.settings.omdb_key.trim().is_empty();
+        ui.add_enabled(key, egui::Checkbox::new(&mut self.settings.scores, "Show the scores")).on_disabled_hover_text("Needs the key above");
+        note(ui, "There is no source for these without a key. The free one comes by e-mail and is enough for 1,000 questions a day. Rotten Tomatoes has a score for most films there, but for few series, and for no single episodes. The app has nothing to do with OMDb, IMDb or Rotten Tomatoes.");
         if let Some(problem) = self.ratings.problem.filter(|_| self.settings.ages || self.settings.scores) {
             ui.label(RichText::new(problem).color(look.accent_line));
+        }
+    }
+
+    /// The only place where this key is entered, and the way to get one.
+    fn key_field(&mut self, ui: &mut Ui, tmdb: bool) {
+        let look = self.look;
+        let s = &mut self.lib.settings;
+        let (name, key, hint, page) = if tmdb { ("TMDB API key", &mut s.tmdb_key, "letters and digits", "https://www.themoviedb.org/settings/api") } else { ("OMDb API key", &mut s.omdb_key, "letters and digits", "https://www.omdbapi.com/apikey.aspx") };
+        let before = key.trim().is_empty();
+        ui.horizontal(|ui| {
+            look::label(ui, name, Some(110.0), 30.0);
+            ui.add(TextEdit::singleline(key).password(true).hint_text(hint).desired_width(240.0));
+            if key.trim().is_empty() && look::small_button(ui, &look, "Get a free key").on_hover_text(page).clicked() {
+                open_page(page);
+            }
+        });
+        let now = key.trim().to_string();
+        if tmdb && ratings::is_token(&now) {
+            ui.label(RichText::new(ratings::TOKEN).color(look.accent_line));
+        } else if tmdb && now.is_empty() {
+            note(ui, "Make an account on that page, and copy the “API Key” that it shows under Settings, API. Only that goes in here, and no user name or password.");
+        }
+        // A key is entered for what stands below it.
+        match (before, now.is_empty(), tmdb) {
+            (true, false, true) if !s.find_covers && !s.ages => (s.find_covers, s.ages) = (true, true),
+            (true, false, false) => s.scores = true,
+            (false, true, false) => s.scores = false,
+            _ => {}
         }
     }
 
@@ -369,7 +390,7 @@ impl App {
     /// by itself. If something started to play meanwhile, it waits for that.
     pub(crate) fn restart_when_ready(&mut self, ctx: &egui::Context) {
         self.updates.streaming.store(self.playing.is_some(), std::sync::atomic::Ordering::Relaxed);
-        if self.updates.now && self.playing.is_none() && matches!(self.updates.stage(), update::Stage::Ready(_)) {
+        if self.updates.now && self.playing.is_none() && self.lib.recorder.running().is_none() && matches!(self.updates.stage(), update::Stage::Ready(_)) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
@@ -392,6 +413,7 @@ impl App {
             Stage::Downloading(..) => {
                 ui.checkbox(&mut self.updates.now, "Restart when it is ready").on_hover_text("If something is playing then, it waits until you stop it");
             }
+            Stage::Ready(_) if self.lib.recorder.running().is_some() => drop(ui.weak("It is installed after the recording, when you close the app.")),
             Stage::Ready(_) if look::button(ui, &look, None, "Restart now", true).on_hover_text("Installs the update and opens the app again. If something is playing, your place is kept").clicked() => {
                 if self.playing.is_some() {
                     self.close_player();

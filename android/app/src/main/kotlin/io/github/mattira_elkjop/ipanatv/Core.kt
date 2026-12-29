@@ -75,6 +75,23 @@ object Core {
     external fun record(key: String, title: String, live: Boolean, position: Long, length: Long)
     external fun played(key: String, row: Int): Int
 
+    // Recording. `recording` and `recordStop` may be asked at any time.
+    external fun recordPlaces(all: Array<String>)
+    external fun makesWay(playing: String): Int
+    external fun recordStart(): Boolean
+    external fun recording(): String
+    external fun recordStop()
+    external fun source(key: String, url: String): String
+    /** The byte of a recording at which a moment is, or with -1 how many there are. */
+    external fun byteAt(key: String, position: Long): Long
+    external fun grown(key: String, position: Long): Long
+
+    // Typing on a phone. None of these wait for the lists.
+    external fun phone(address: String, title: String, text: String, names: Array<String>): String
+    external fun phoneTook(): Array<String>
+    external fun phoneClose()
+    external fun qr(what: String): IntArray
+
     // What the user has to type, the PIN, and other devices
     external fun ask(what: Int)
     external fun question(): String
@@ -116,6 +133,7 @@ const val READY = 10
 const val SIGN_IN = 11
 const val BACKUP = 12
 const val RESTORE = 13
+const val RECORD = 14
 
 /** What `Core.ask` makes ready to ask for. */
 const val ASK_PIN = 0
@@ -154,7 +172,7 @@ class Side(s: String) {
     val news = f[2].isNotEmpty()
 }
 
-/** Something to play. */
+/** Something to play. Without an address the core has a question first, in the menu. */
 class Play(s: String) {
     private val f = fields(s)
     val row = f[0].toInt()
@@ -179,6 +197,8 @@ class Play(s: String) {
     /** For a programme of the past: how far into it the address begins. A jump needs another address. */
     val from = f[14].toLongOrNull()
     val past get() = from != null
+    /** A recording of this device, which may still be growing. */
+    val recorded = key.split('/').getOrNull(1) == "rec"
 }
 
 /** Where a skip leads: -1 is the next episode. */

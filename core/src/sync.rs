@@ -340,7 +340,7 @@ impl Bundle {
             }
             // Joined playlists have an address on each device, and only one can go along.
             let another = read::<Account>(&list.login.v).is_some_and(|a| a.who() != account.who());
-            let login = if logins && !another { json(&Account { id: String::new(), expires: None, ..account.clone() }) } else { list.login.v.clone() };
+            let login = if logins && !another { json(&Account { id: String::new(), expires: None, connections: 0, ..account.clone() }) } else { list.login.v.clone() };
             if list.login.v != login {
                 (list.login, changed) = (Cell { v: login, t: time.max(self.no_logins + 1) }, true);
             }
@@ -355,7 +355,8 @@ impl Bundle {
             changed |= note_all(&mut list.cells, picks, first, |k| shared && !k.starts_with("seen/"));
             let own = format!("{id}/");
             for e in &lib.history.entries {
-                let Some(key) = e.key.strip_prefix(&own) else { continue };
+                // A recording is a file of this device, and of no use to the others.
+                let Some(key) = e.key.strip_prefix(&own).filter(|k| !k.starts_with("rec/")) else { continue };
                 let v = json(&Watched { key: String::new(), ..e.clone() });
                 let cell = list.cells.entry(format!("seen/{key}")).or_default();
                 if cell.v != v {

@@ -83,6 +83,16 @@ pub fn source(link: &str) -> Result<Box<dyn Read>, String> {
     Ok(Box::new(response.into_body().into_reader()))
 }
 
+/// A stream that may go on for hours, and the address that it really came from.
+pub fn stream(link: &str, silence: Duration) -> Result<(String, Box<dyn Read + Send>), String> {
+    let response = AGENT.get(encode(link)).config().timeout_per_read(Some(silence)).timeout_recv_response(Some(silence)).build().call().map_err(|e| reason(&e))?;
+    if !response.status().is_success() {
+        return Err(format!("the provider refused the stream ({})", response.status().as_u16()));
+    }
+    let from = ureq::ResponseExt::get_uri(&response).to_string();
+    Ok((from, Box::new(response.into_body().into_reader())))
+}
+
 const LOST: &str = "the connection was lost";
 
 /// The playlist holds the login in every address, so it only ever reaches the disk encrypted.
@@ -145,10 +155,18 @@ pub fn read_expiry(json: &[u8]) -> Option<i64> {
     }
 }
 
-pub fn fetch_expiry(account: &Account) -> Option<i64> {
+/// How many streams an Xtream server allows at once, in the same answer. 0 if it does not tell.
+pub fn read_connections(json: &[u8]) -> u32 {
+    let v: Value = serde_json::from_slice(json).unwrap_or_default();
+    let n = &v["user_info"]["max_connections"];
+    n.as_u64().or_else(|| n.as_str()?.trim().parse().ok()).map_or(0, |n| n.min(999) as u32)
+}
+
+/// The end of the subscription, and how many streams it allows at once.
+pub fn fetch_expiry(account: &Account) -> Option<(i64, u32)> {
     let mut answer = vec![];
     source(&account.status_link()?).ok()?.take(1 << 20).read_to_end(&mut answer).ok()?;
-    read_expiry(&answer)
+    Some((read_expiry(&answer)?, read_connections(&answer)))
 }
 
 /// Channels, films and the names of series from the Xtream interface, written as a playlist so that the

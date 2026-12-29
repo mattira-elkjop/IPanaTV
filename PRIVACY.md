@@ -7,15 +7,20 @@ IPanaTV is a media player for Windows and Android TV. It is free and open source
 ## What stays on your device
 Your playlists with their links and logins, watch history, favourites, what you want to watch next, the words you follow, categories, settings and your keys for other services are saved on your device, encrypted. If you delete the app's data, they are gone.
 
+Recordings and downloads are different: they are ordinary video files in the folder that you choose, and are not encrypted. They stay there until you delete them.
+
 ## Whom the app contacts
 - **Your own provider**, and the servers named in your playlist: to fetch the playlist, the TV guide, pictures, descriptions and what you play. Your login goes only to your provider. Like every server on the internet, they see your IP address.
 - **GitHub**: to look for a new version and to download it. Nothing about you or your use is sent along. You can turn the check off in the settings.
-- **TVmaze or TMDB**, only if you let the app look for missing covers and descriptions in public film databases: they get the names of titles that lack a cover or description. This is off until you turn it on.
-- **TMDB**, only if you turn on age ratings: it gets the names of films and series that you stay on, their year or their number there, and your own key for it. The app compares the answer with the country that is set on your device, or that you choose. The country is not sent, and your location is never looked up. This is off until you turn it on.
+- **TVmaze and Wikipedia, or TMDB if you add a key of your own**, only if you let the app look for missing covers and descriptions in public film databases: they get the names of titles that lack a cover or description. This is off until you turn it on.
+- **Wikipedia and Wikidata, or TMDB if you add a key of your own**, only if you turn on age ratings: they get the names of films and series that you stay on, their year or their number there, and TMDB your key. The app compares the answer with the country that is set on your device, or that you choose. The country is not sent, and your location is never looked up. This is off until you turn it on.
 - **OMDb**, only if you turn on scores: it gets the same, and the season of an episode, with your own key for it. The scores are those of IMDb and Rotten Tomatoes, which are not contacted. This is off until you turn it on.
 - **Google Drive**, only if you turn on the sync and sign in: see below.
 
 These services handle what they receive by their own privacy policies.
+
+## Typing on your phone
+Android TV can show a QR code, so that you can type a link, login, key or password on your phone. The page that opens comes from the TV itself, and only devices in your own network reach it. It is there only while the TV asks. What you type is encrypted with a key that is in the QR code and is not sent over the network. Nothing of it goes to the internet, or to us.
 
 ## Google Drive
 Syncing through Google Drive is a choice, and is off until you turn it on. It keeps your watch history the same on your devices.

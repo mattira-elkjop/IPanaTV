@@ -180,9 +180,10 @@ pub struct Settings {
     pub find_covers: bool,
     /// Asks the provider what films, series and episodes are about.
     pub descriptions: bool,
-    /// The user's own key for TMDB. Without it only series are looked up, at TVmaze.
+    /// The user's own key for TMDB, which knows most. Without it TVmaze and Wikipedia are asked.
     pub tmdb_key: String,
-    /// Asks TMDB for age ratings, and OMDb for the scores at IMDb and Rotten Tomatoes. Each needs a key.
+    /// Looks for age ratings in the same places, and at OMDb for the scores at IMDb and Rotten Tomatoes,
+    /// which needs a key.
     pub ages: bool,
     pub scores: bool,
     pub omdb_key: String,
@@ -201,6 +202,10 @@ pub struct Settings {
     pub start_last: bool,
     /// Minutes that the TV guide is moved by, where a channel or category has no own.
     pub guide_shift: i32,
+    /// Where recordings go. Empty for the usual place.
+    pub record_folder: String,
+    /// Minutes that a recording goes on after the end of its programme, which is often late.
+    pub record_more: u32,
     /// A PIN as `secret::hide_code` keeps it, or nothing.
     pub pin: String,
     /// The app asks for the PIN when it opens. Otherwise only locked categories do.
@@ -211,7 +216,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { accounts: vec![], active: String::new(), volume: 100, background: THEMES[0].1, accent: THEMES[0].2, size: 80, zoom: 100, compact: false, film_list: false, guide_view: false, subtitle: None, images: true, section: Section::Live, side: 0.42, live_buffer: 2.0, film_buffer: 10.0, refresh_hours: 12, next_episode: false, skip_intro: true, audio: None, sort: Sort::Playlist, descending: false, loved: Default::default(), find_covers: false, descriptions: true, tmdb_key: String::new(), ages: false, scores: false, omdb_key: String::new(), region: String::new(), update_check: true, update_auto: false, tidy_names: false, hide_new: false, recent: false, start_last: false, guide_shift: 0, pin: String::new(), lock_app: false, shared: false }
+        Self { accounts: vec![], active: String::new(), volume: 100, background: THEMES[0].1, accent: THEMES[0].2, size: 80, zoom: 100, compact: false, film_list: false, guide_view: false, subtitle: None, images: true, section: Section::Live, side: 0.42, live_buffer: 2.0, film_buffer: 10.0, refresh_hours: 12, next_episode: false, skip_intro: true, audio: None, sort: Sort::Playlist, descending: false, loved: Default::default(), find_covers: false, descriptions: true, tmdb_key: String::new(), ages: false, scores: false, omdb_key: String::new(), region: String::new(), update_check: true, update_auto: false, tidy_names: false, hide_new: false, recent: false, start_last: false, guide_shift: 0, record_folder: String::new(), record_more: 5, pin: String::new(), lock_app: false, shared: false }
     }
 }
 
@@ -226,6 +231,8 @@ pub fn shift_name(minutes: i32) -> String {
 /// How far a TV guide can be moved, in minutes.
 pub const SHIFT_STEP: i32 = 30;
 pub const SHIFT_MOST: i32 = 14 * 60;
+
+pub const RECORD_MORE: [u32; 6] = [0, 2, 5, 10, 20, 30];
 
 /// Only when the user asks.
 pub const BY_HAND: u32 = u32::MAX;
@@ -336,6 +343,14 @@ impl Gone {
 pub fn load_sync<T: DeserializeOwned + Default>() -> T {
     load("sync")
 }
+/// Recordings are files of this device, so their list stays here too.
+pub fn load_recordings() -> Vec<crate::recorder::Recording> {
+    load("recordings")
+}
+pub fn save_recordings(list: &[crate::recorder::Recording]) {
+    save("recordings", &list);
+}
+
 /// Where the lists were left. Only for this device, and nothing is lost with it.
 pub fn load_places<T: DeserializeOwned + Default>() -> T {
     load("places")

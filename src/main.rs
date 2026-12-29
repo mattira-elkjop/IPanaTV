@@ -17,6 +17,7 @@ mod skip;
 mod tests;
 mod timeline;
 mod update;
+mod record;
 mod vlc;
 
 pub(crate) use ipanatv_core::{accounts, data, finder, guide, info, library, media, names, net, now, order, secret, shows, store, subscription, when};
@@ -47,8 +48,8 @@ struct Loaded {
 enum What {
     Playlist(Result<Playlist, String>),
     Guide(Result<Guide, String>),
-    /// When the subscription ends.
-    Expiry(i64),
+    /// When the subscription ends, and how many streams it allows at a time.
+    Expiry(i64, u32),
     /// Of series, from the provider's lists.
     Names(names::Names),
     /// Those of the series with this name could be fetched, or not.
@@ -79,6 +80,14 @@ enum Act {
     Play { row: usize, start: Start },
     /// The download with this key.
     PlayFile(String),
+    /// A recording by its key.
+    PlayRecording(String, Start),
+    /// A channel by its number in the playlist, the title of the programme, and until when, or 0.
+    Record(usize, String, i64),
+    RecordUntil(i64),
+    StopRecording,
+    /// Asks before it does it. The key and the title.
+    DeleteRecording(String, String),
     /// A title or a series, not an entry of the history.
     Favourite(Row),
     /// Puts a film or an episode among those to watch next, or takes it out.
@@ -207,6 +216,9 @@ struct App {
     confirm_clear: bool,
     dialog: Option<series::Dialog>,
     asking: Option<mine::Dialog>,
+    recordings: record::Recordings,
+    /// How much room there is where recordings go, and when that was looked up.
+    room: Option<(PathBuf, Instant, String)>,
     /// Keeps other devices in step.
     sync: ipanatv_core::sync::Sync,
     /// A programme that begins, and since when that is told.
@@ -359,6 +371,8 @@ impl App {
             lib,
             dialog: None,
             asking: None,
+            recordings: Default::default(),
+            room: None,
             sync: ipanatv_core::sync::Sync::load(),
             reminder: None,
             digits: None,
@@ -484,7 +498,7 @@ impl App {
     fn refresh_when_due(&mut self) {
         let hours = self.settings.refresh_hours;
         let due = |tried: Option<Instant>, file: PathBuf| tried.is_none_or(|t| t.elapsed() > RETRY) && store::refresh_due(hours, age(file), false);
-        if self.playing.is_some() || self.download.is_some() || self.loading != [false; 2] || self.account.link.is_empty() || self.playlists.editing() {
+        if self.playing.is_some() || self.download.is_some() || self.lib.recorder.running().is_some() || self.loading != [false; 2] || self.account.link.is_empty() || self.playlists.editing() {
             return;
         }
         if std::mem::take(&mut self.late[0]) || due(self.tried[0], self.account.playlist_file()) {
@@ -515,10 +529,10 @@ impl App {
             if account != self.account.id {
                 continue;
             }
-            if let What::Expiry(end) = what {
+            if let What::Expiry(end, connections) = what {
                 let own = self.lib.settings.accounts.iter_mut().filter(|a| a.id == account);
                 for a in own.chain([&mut self.lib.account]) {
-                    a.expires = Some(end);
+                    (a.expires, a.connections) = (Some(end), connections);
                 }
                 self.settings.save();
                 continue;
@@ -549,7 +563,7 @@ impl App {
                     self.guide = guide;
                     self.texts.clear();
                 }),
-                What::Expiry(_) | What::Names(_) | What::Episodes(..) => continue,
+                What::Expiry(..) | What::Names(_) | What::Episodes(..) => continue,
             };
             match result {
                 _ if saved => {}
@@ -562,7 +576,7 @@ impl App {
                     self.late[0] = stale(self.account.playlist_file());
                 } else if stale(self.account.playlist_file()) {
                     self.refresh_playlist();
-                } else if self.account.expires.is_none() {
+                } else if self.account.expires.is_none() || self.account.connections == 0 {
                     let account = self.account.clone();
                     self.background([false; 2], move |send| tell_expiry(&account, send));
                 }
@@ -912,6 +926,18 @@ impl App {
                 self.selected = Some(row);
                 self.act(Act::PlayFile(self.key_of(self.rows[row])));
             }
+            Act::Play { row, start } if self.rows.get(row).is_some_and(|r| ipanatv_core::recorder::is_key(&self.key_of(*r))) => {
+                self.selected = Some(row);
+                self.play_recording(self.key_of(self.rows[row]), start);
+            }
+            Act::PlayRecording(key, start) => self.play_recording(key, start),
+            Act::Record(n, title, until) => self.record(n, &title, until),
+            Act::RecordUntil(until) => {
+                self.lib.recorder.set_end(until);
+                self.status = if until > 0 { format!("It is recorded until {}.", when(until, "%H:%M")) } else { "It is recorded until you stop it.".into() };
+            }
+            Act::StopRecording => self.stop_recording(),
+            Act::DeleteRecording(key, title) => self.ask_to_delete(key, title),
             Act::Play { row, start } => match self.item_at(row) {
                 Some(n) => {
                     self.selected = Some(row);
@@ -983,6 +1009,7 @@ impl App {
                 let start = now.or_else(left).map_or(Start::Resume, Start::At);
                 self.play_item(n, start);
             }
+            Act::CheckSpeed(_) if self.lib.disturbs(&self.account.id) => self.status = "Not while something is being recorded: it would take part of the connection.".into(),
             Act::CheckSpeed(n) => {
                 let i = self.playlist.item(n);
                 let (url, ctx) = (i.url.to_string(), self.ctx.clone());
@@ -1094,6 +1121,10 @@ impl App {
             return;
         }
         let key = data::key(&self.account.id, i.url);
+        if self.lib.disturbs(&key) {
+            self.status = "Not while something is being recorded: most providers allow one stream at a time.".into();
+            return;
+        }
         let known = self.downloads.get(&key);
         if known.is_some_and(|f| f.done) {
             self.status = "Already downloaded. Press Watch download.".into();
@@ -1135,6 +1166,7 @@ impl eframe::App for App {
         }
         self.refresh_when_due();
         self.keep_in_step();
+        self.follow_recording(&ui.ctx().clone());
         self.find_names();
         if self.opened[0].is_none() {
             self.opened[0] = running_for();
@@ -1142,7 +1174,9 @@ impl eframe::App for App {
         self.images.enabled = self.settings.images;
         // Not while the key is being typed.
         if self.page != Some(settings::Page::Pictures) {
-            self.images.set_find(self.lib.settings.find_covers.then_some(self.lib.settings.tmdb_key.trim()));
+            let find = self.lib.settings.find_covers.then_some(self.lib.settings.tmdb_key.trim());
+            self.images.set_find(find);
+            self.infos.set_find(find);
         }
         if self.images.account != self.account {
             self.images.account = self.account.clone();
@@ -1178,9 +1212,12 @@ impl eframe::App for App {
         self.listened();
         self.note_place();
         self.settings.save();
+        // The window goes at once, and the rest is still done.
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(self.window as _, 0) };
+        self.lib.recorder.stop();
+        self.lib.recorder.await_end(Duration::from_secs(5));
         if self.sync.on() {
-            // The window goes at once, and what was watched last is still shared.
-            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(self.window as _, 0) };
+            // What was watched last is shared.
             self.send_stop();
             self.sync.last_call(&mut self.lib, Duration::from_secs(5));
         }
@@ -1197,8 +1234,8 @@ fn age(file: PathBuf) -> Option<Duration> {
 }
 
 fn tell_expiry(account: &Account, send: &dyn Fn(bool, What)) {
-    if let Some(end) = net::fetch_expiry(account) {
-        send(false, What::Expiry(end));
+    if let Some((end, connections)) = net::fetch_expiry(account) {
+        send(false, What::Expiry(end, connections));
     }
 }
 

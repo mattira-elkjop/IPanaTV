@@ -371,7 +371,7 @@ pub fn ages_and_scores_are_asked_for() {
         panic!("no end");
     };
     // Without a key, or without staying on a title, nobody is asked.
-    assert_eq!(r.get(&ask(0, None), &look("", ""), true), (None, false));
+    assert_eq!(r.get(&ask(0, None), &Look { ages: false, ..look("", "") }, true), (None, false));
     get(&mut r, &ask(0, None), &look("good", "good"), false);
     assert!(asked.lock().unwrap().is_empty());
     // The provider's number is wrong here, so the name is looked for.
@@ -404,8 +404,14 @@ pub fn ages_and_scores_are_asked_for() {
     tv.lib.country = "FI".into();
     tv.go(Place::Series);
     let line = tv.settings().iter().position(|s| s.name.starts_with("Show age ratings")).unwrap();
-    assert_eq!(tv.change(line), Then::Ask);
+    let value = |tv: &Tv, name: &str| tv.settings().iter().find(|s| s.name.starts_with(name)).unwrap().value.clone().unwrap();
+    // No key is needed for the ages, and a score can't be had without one.
+    assert_eq!((value(&tv, "Show IMDb"), tv.change(line)), ("Needs a free key".into(), Then::Settings));
+    assert!(tv.lib.settings.ages);
+    let key = tv.settings().iter().position(|s| s.name.starts_with("Your own TMDB key")).unwrap();
+    assert_eq!((value(&tv, "Your own TMDB"), tv.change(key)), ("Not needed".into(), Then::Ask));
     assert!(tv.answer("no key!", 0).is_err());
+    assert!(tv.answer("eyJhbGciOi.eyJhdWQi.abc", 0).unwrap_err().contains("API Key"));
     assert_eq!((tv.answer(" good ", 0), tv.lib.settings.ages, tv.lib.settings.tmdb_key.as_str()), (Ok(Then::Settings), true, "good"));
     let region = &tv.settings()[line + 1];
     assert_eq!(region.value.as_deref(), Some("As this device: Finland"));
@@ -423,22 +429,63 @@ pub fn ages_and_scores_are_asked_for() {
     let facts = tv.about(0, false).facts;
     assert!(facts.starts_with("Rated 12 in Finland"), "{facts}");
     unsafe { std::env::remove_var("IPANATV_FINDER") };
+    // Each key has one place, and taking it away leaves what works without it.
+    let on = |tv: &Tv| (tv.lib.settings.find_covers, tv.lib.settings.ages, tv.lib.settings.scores);
+    assert_eq!((tv.change(key), tv.answer("", 0), on(&tv)), (Then::Ask, Ok(Then::Settings), (false, true, false)));
+    tv.lib.settings.ages = false;
+    assert_eq!((tv.change(key), tv.answer("one", 0), on(&tv)), (Then::Ask, Ok(Then::Settings), (true, true, false)));
+    let omdb = tv.settings().iter().position(|s| s.name.starts_with("Your own OMDb")).unwrap();
+    assert_eq!((tv.change(omdb), tv.answer("three", 0), on(&tv)), (Then::Ask, Ok(Then::Settings), (true, true, true)));
 }
 
-/// The TV looks for missing covers too, but only once that is turned on, and never with a login.
+pub fn covers_and_ages_without_a_key() {
+    afresh();
+    let (server, asked) = answers(|line| {
+        Ok(match line {
+            l if l.contains("generator=search") && l.contains("Kaleva") => r#"{"query":{"pages":[
+                {"index":3,"title":"Kaleva","description":"Finnish newspaper","extract":"No."},
+                {"index":2,"title":"Kaleva (2011 film)","description":"2011 film by A. Person","extract":"Another."},
+                {"index":4,"title":"Kaleva (2021 film)","description":"2021 Finnish film","extract":"A film about a lake.","thumbnail":{"source":"https://upload.test/k.jpg","width":250},"pageprops":{"wikibase_item":"Q7"}},
+                {"index":1,"title":"Kaleva (soundtrack)","description":"2021 film soundtrack"}]}}"#.into(),
+            l if l.contains("props=claims&ids=Q7") => r#"{"entities":{"Q7":{"claims":{
+                "P5152":[{"rank":"normal","mainsnak":{"datavalue":{"value":{"id":"Q12"}}}}],
+                "P1981":[{"rank":"deprecated","mainsnak":{"datavalue":{"value":{"id":"Q99"}}}},{"rank":"normal","mainsnak":{"datavalue":{"value":{"id":"Q16"}}}}],
+                "P1657":[{"rank":"normal","mainsnak":{"snaktype":"novalue"}}],"P31":[]}}}}"#.into(),
+            l if l.contains("props=labels") && l.contains("Q12%7CQ16") => r#"{"entities":{"Q12":{"labels":{"en":{"value":"12"}}},"Q16":{"labels":{"en":{"value":"FSK 16"}}}}}"#.into(),
+            l if l.starts_with("/search/shows") => "[]".into(),
+            _ => "{}".into(),
+        })
+    });
+    unsafe { std::env::set_var("IPANATV_FINDER", &server) };
+    let film = About::film("SE - Kaleva (2021) 4K").unwrap();
+    assert_eq!(crate::finder::find(&film, "").unwrap().as_deref(), Some("https://upload.test/k.jpg"));
+    let plot = crate::finder::find_plot(&film, "").unwrap().unwrap();
+    assert!(plot.starts_with("A film about a lake.") && plot.contains("Wikipedia, CC BY-SA"), "{plot}");
+    let ages = crate::wiki::ages(&film).unwrap();
+    assert_eq!(ages.iter().map(|(c, a)| format!("{c} {a}")).collect::<Vec<_>>(), ["DE 16", "FI 12"]);
+    // A film of another year is another film, and a wrong cover is worse than none.
+    assert_eq!(crate::finder::find(&About::film("Kaleva (1999)").unwrap(), "").unwrap(), None);
+    // A series that the first one does not know is looked for at the second one, and is no film.
+    assert_eq!(crate::finder::find(&About::show("Kaleva").unwrap(), "").unwrap(), None);
+    assert_eq!(crate::finder::find(&About::film("Nothing").unwrap(), "").unwrap(), None);
+    let asked = asked.lock().unwrap();
+    assert!(asked.iter().any(|a| a.starts_with("/search/shows")) && !asked.iter().any(|a| a.contains("api_key")));
+    for (label, short) in [("PG-13", "PG-13"), ("12A certificate", "12A"), ("For ages 15 and up", "15"), ("K-7", "K-7"), ("U", "U"), ("suitable for all", "for all ages")] {
+        assert_eq!(crate::wiki::short(label).as_deref(), Some(short));
+    }
+    assert_eq!(crate::wiki::short("not known"), None);
+    unsafe { std::env::remove_var("IPANATV_FINDER") };
+}
 pub fn the_tv_looks_for_missing_covers() {
     let mut tv = Tv::default();
     tv.lib = library(&series(&[(1, "Alex (2019) S01E01"), (2, "Alex (2019) S01E02")]));
     tv.go(Place::Series);
     assert_eq!((tv.picture(0, "https://img.test/a.jpg"), tv.picture(0, "")), ("https://img.test/a.jpg".into(), String::new()));
     let line = tv.settings().iter().position(|s| s.name.starts_with("Look for missing covers")).unwrap();
-    // It is told first what is sent, and works without a key for series only.
-    assert_eq!(tv.change(line), Then::Ask);
-    assert!(!tv.lib.settings.find_covers);
-    assert_eq!((tv.answer("", 0), tv.lib.settings.find_covers, tv.lib.settings.ages), (Ok(Then::Settings), true, false));
+    assert_eq!((tv.change(line), tv.lib.settings.find_covers, tv.lib.settings.ages), (Then::Settings, true, false));
     let both = tv.picture(0, "https://img.test/a.jpg");
     let (own, what) = both.split_once('\n').unwrap();
-    assert!(own == "https://img.test/a.jpg" && what.starts_with("tvmaze\ttv\t"), "{both}");
+    assert!(own == "https://img.test/a.jpg" && what.starts_with("free\ttv\t"), "{both}");
     let about = About::from_text(what).unwrap();
     assert_eq!((about.series, about.name.as_str()), (true, "Alex"));
     assert_eq!(Some(about), About::show(&tv.lib.playlist.shows[0].name));
@@ -446,14 +493,14 @@ pub fn the_tv_looks_for_missing_covers() {
     tv.lib.settings.tmdb_key = "secret".into();
     let what = tv.picture(0, "");
     assert!(what.starts_with("\ntmdb\t") && !what.contains("secret"));
-    // Without a key films are not looked for, and channels never.
-    for (key, there) in [("", false), ("k", true)] {
+    // Films are looked for with and without a key, and channels never.
+    for key in ["", "k"] {
         tv.lib.settings.tmdb_key = key.into();
         let settings = tv.lib.settings.clone();
         tv.lib = library("#EXTM3U\n#EXTINF:-1,The Film (2001)\nhttp://h.test/movie/u/p/1.mkv\n#EXTINF:-1,News\nhttp://h.test/live/u/p/2.ts\n");
         tv.lib.settings = settings;
         tv.go(Place::Movies);
-        assert_eq!(!tv.picture(0, "").is_empty(), there);
+        assert!(!tv.picture(0, "").is_empty());
         tv.go(Place::Live);
         assert_eq!(tv.picture(0, ""), "");
     }

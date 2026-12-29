@@ -215,7 +215,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
  "x11rb",
 ]
 
@@ -1563,7 +1563,7 @@ dependencies = [
 
 [[package]]
 name = "ipanatv"
-version = "1.15.0"
+version = "1.16.0"
 dependencies = [
  "chrono",
  "eframe",
@@ -1582,6 +1582,7 @@ version = "0.0.0"
 dependencies = [
  "ipanatv-core",
  "jni 0.21.1",
+ "qrcode",
 ]
 
 [[package]]
@@ -1592,6 +1593,7 @@ dependencies = [
  "chrono",
  "flate2",
  "getrandom 0.3.4",
+ "libc",
  "quick-xml 0.43.0",
  "serde",
  "serde_json",
@@ -2519,6 +2521,12 @@ name = "pxfm"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "26c301690eb006f320690710c034b16ae9951e083276b5c0adc6dce26be3d1ae"
+
+[[package]]
+name = "qrcode"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ace1a365f55004297f2cf24acfd96d02966246ca423385273b58a7dc873ee14d"
 
 [[package]]
 name = "quick-error"

@@ -157,12 +157,33 @@ abstract class Engine(val name: String) {
 }
 
 /** VLC can wait for the network in nearly every call, so each has a thread of its own. */
-class Vlc(context: Context, view: SurfaceView, link: String, from: Long, ahead: Int, private val wish: Wish, @Volatile private var tune: Tune) : Engine("VLC") {
+class Vlc(context: Context, view: SurfaceView, link: String, from: Long, ahead: Int, private val wish: Wish, @Volatile private var tune: Tune, private val byteAt: ((Long) -> Long)? = null) : Engine("VLC") {
     private val app = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val thread = HandlerThread("vlc").apply { start() }
     private val own = Handler(thread.looper)
     private val done = CountDownLatch(1)
+
+    // VLC can't find a time in a recording that comes through an address, but it can go to a part of
+    // it. The core knows at which byte a moment is, and with -1 how many there are.
+    private var bytes = 0L
+    private var aim = if (byteAt != null && from > 5000) from else -1L
+    private var aimed = 0L
+
+    private fun go(p: MediaPlayer, to: Long) {
+        aim = to
+        aimed = SystemClock.elapsedRealtime()
+        val byte = byteAt?.invoke(to) ?: 0
+        if (bytes > 0 && byte >= 0) p.position = (byte / bytes.toDouble()).toFloat().coerceIn(0f, 0.999f)
+    }
+
+    /** Whether what the engine tells is the time after the jump. */
+    private fun arrived(p: MediaPlayer, time: Long): Boolean {
+        if (aim < 0) return true
+        if (aimed == 0L) go(p, aim)
+        else if (kotlin.math.abs(aim - time) < 5000 || SystemClock.elapsedRealtime() - aimed > 20_000) aim = -1
+        return aim < 0
+    }
 
     // Only used on the thread, apart from the view's part.
     private var player: MediaPlayer? = null
@@ -206,7 +227,8 @@ class Vlc(context: Context, view: SurfaceView, link: String, from: Long, ahead: 
             val media = Media(vlc, Uri.parse(link))
             media.setHWDecoderEnabled(true, false)
             media.addOption(":network-caching=$ahead")
-            if (from > 0) media.addOption(":start-time=${from / 1000}")
+            bytes = byteAt?.invoke(-1) ?: 0
+            if (from > 0 && byteAt == null) media.addOption(":start-time=${from / 1000}")
             p.media = media
             media.release()
             main.post {
@@ -245,7 +267,7 @@ class Vlc(context: Context, view: SurfaceView, link: String, from: Long, ahead: 
                 // It can't be paused before it plays.
                 if (resting && first > 0 && p.isPlaying) p.pause()
             }
-            if (first > 0 && time > 0) position = time
+            if (first > 0 && time > 0 && arrived(p, time)) position = time
             if (p.length > 0) length = p.length
             own.postDelayed(this, if (first == 0L) 50 else 400)
         }
@@ -329,7 +351,11 @@ class Vlc(context: Context, view: SurfaceView, link: String, from: Long, ahead: 
     private var resting = false
 
     override fun seek(to: Long) {
-        own.post { player?.let { if (!stopped) it.time = to } }
+        own.post {
+            val p = player
+            if (stopped || p == null) return@post
+            if (byteAt == null) p.time = to else go(p, to)
+        }
     }
 
     override fun size(width: Int, height: Int) {

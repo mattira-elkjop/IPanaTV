@@ -76,6 +76,7 @@ api! {
     media_player_get_state(Ptr) -> c_int;
     media_player_get_time(Ptr) -> i64;
     media_player_set_time(Ptr, i64);
+    media_player_set_position(Ptr, f32);
     media_player_get_length(Ptr) -> i64;
     video_set_mouse_input(Ptr, u32);
     video_set_key_input(Ptr, u32);
@@ -204,6 +205,7 @@ impl Core {
     }
 }
 
+#[derive(Clone)]
 pub enum Source {
     Link(String),
     File(std::path::PathBuf),
@@ -215,6 +217,8 @@ pub enum Command {
     Play { id: u64, source: Source, start: i64, buffer: f32, listen: bool },
     Pause(bool),
     Seek(i64),
+    /// To a part of the whole, from 0 to 1, for what the engine can't find a time in.
+    Place(f32),
     Volume(i32),
     Audio(i32),
     Subtitle(i32),
@@ -539,6 +543,11 @@ fn work(window: isize, inbox: mpsc::Receiver<Command>, shared: &Mutex<Status>, l
                     Command::Pause(on) => (api.media_player_set_pause)(player, on as c_int),
                     Command::Seek(ms) => {
                         (api.media_player_set_time)(player, ms);
+                        HEARD.lock().unwrap().clear();
+                        places.jump();
+                    }
+                    Command::Place(part) => {
+                        (api.media_player_set_position)(player, part);
                         HEARD.lock().unwrap().clear();
                         places.jump();
                     }

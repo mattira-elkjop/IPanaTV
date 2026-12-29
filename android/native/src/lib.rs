@@ -1,6 +1,6 @@
 //! The core for the Android app: what `Core.kt` calls, and Android's safe for the key.
 #![cfg(target_os = "android")]
-use ipanatv_core::{accounts::{Account, Kind}, data::{self, Playlist}, drive::Step, finder, media::Details, names::{self, Names}, net, secret::{self, Closed, Keeper}, store, tv::{About, Deed, Offer, Place, Play, Then, Tv}};
+use ipanatv_core::{accounts::{Account, Kind}, data::{self, Playlist}, drive::Step, finder, media::Details, names::{self, Names}, net, phone::{Kind as Field, Phone}, recorder::Recorder, secret::{self, Closed, Keeper}, store, tv::{self, About, Deed, Offer, Place, Play, Then, Tv}};
 use jni::objects::{GlobalRef, JByteArray, JClass, JFloatArray, JLongArray, JObject, JObjectArray, JString, JValue};
 use jni::sys::{jboolean, jbyteArray, jint, jintArray, jlong, jobjectArray, jstring};
 use jni::{JNIEnv, JavaVM};
@@ -525,6 +525,7 @@ fn then(what: Option<Then>) -> [i32; 2] {
         Some(Then::SignIn) => [11, 0],
         Some(Then::Backup) => [12, 0],
         Some(Then::Restore) => [13, 0],
+        Some(Then::Record) => [14, 0],
     }
 }
 
@@ -598,6 +599,113 @@ fn play(env: &JNIEnv, find: impl FnOnce(&mut Tv) -> Option<Play>) -> jstring {
         Some(fields([&p.row.to_string(), &p.key, &p.title, yes(p.live), &p.start.to_string(), &p.length.to_string(), &p.url, &p.next, yes(p.earlier), yes(p.listen), yes(s.next_episode), &audio, &subtitle, &p.volume.to_string(), &p.from.map_or(String::new(), |f| f.to_string())]))
     });
     give(env, &p.unwrap_or_default())
+}
+
+export! {
+    /// Where this device can keep recordings, the usual place first: the name of each, and its folder.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_recordPlaces(env, all: JObjectArray) -> (), or (), {
+        let all: Vec<String> = (0..env.get_array_length(&all).unwrap_or(0)).filter_map(|n| { let s = env.get_object_array_element(&all, n).ok()?; Some(text(&mut env, &s.into())) }).collect();
+        let places = all.chunks_exact(2).map(|p| (p[0].clone(), p[1].clone().into())).collect();
+        with(|tv| tv.places = places)
+    }
+}
+
+/// The page for typing on a phone, and the title of what it asks for. It has nothing to do with the
+/// lists, so the screen never waits for them.
+static PHONE: Mutex<Option<(String, Phone)>> = Mutex::new(None);
+
+export! {
+    /// Lets the user type on a phone what this asks for, and returns the link for the QR code. One that is
+    /// open for the same stays, with its address: what was wrong can be sent again. Each name of a field
+    /// has a letter in front: l for a link, s for a secret, and t for other text.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_phone(env, address: JString, title: JString, about: JString, names: JObjectArray) -> jstring, or NOTHING, {
+        let [address, title, about] = [address, title, about].map(|s| text(&mut env, &s));
+        let names: Vec<String> = (0..env.get_array_length(&names).unwrap_or(0)).filter_map(|n| { let s = env.get_object_array_element(&names, n).ok()?; Some(text(&mut env, &s.into())) }).collect();
+        let fields: Vec<(&str, Field)> = names.iter().map(|n| (n.get(1..).unwrap_or(""), match n.as_bytes().first() { Some(b'l') => Field::Link, Some(b's') => Field::Secret, _ => Field::Text })).collect();
+        let mut now = locked(&PHONE);
+        if now.as_ref().is_none_or(|p| p.0 != title) {
+            *now = None;
+            *now = Phone::open(&title, &about, &fields).map(|p| (title, p));
+        }
+        give(&env, &now.as_ref().map_or(String::new(), |p| p.1.link(&address)))
+    }
+}
+
+export! {
+    /// What was typed there since the last call, or nothing at all.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_phoneTook(env) -> jobjectArray, or NOTHING, {
+        let typed = locked(&PHONE).as_ref().and_then(|p| p.1.take());
+        strings(&mut env, &typed.unwrap_or_default())
+    }
+}
+
+export! {
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_phoneClose(_env) -> (), or (), {
+        *locked(&PHONE) = None;
+    }
+}
+
+export! {
+    /// A QR code, row by row: 1 is dark. As many rows as columns, and without the empty edge.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_qr(env, what: JString) -> jintArray, or NOTHING, {
+        let what = text(&mut env, &what);
+        let code = qrcode::QrCode::with_error_correction_level(what, qrcode::EcLevel::M).map(|c| c.to_colors()).unwrap_or_default();
+        numbers(&env, &code.into_iter().map(|c| (c == qrcode::Color::Dark) as i32).collect::<Vec<_>>())
+    }
+}
+
+export! {
+    /// What the player has to do before `recordStart`, as `Tv::makes_way`.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_makesWay(env, playing: JString) -> jint, or 0, {
+        let playing = text(&mut env, &playing);
+        with(|tv| tv.makes_way(&playing))
+    }
+}
+
+export! {
+    /// Begins the recording that was chosen in the menu. Whether that worked: the bottom line says more.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_recordStart(_env) -> jboolean, or 0, {
+        with(|tv| tv.begin_recording(|| ())) as jboolean
+    }
+}
+
+export! {
+    /// What is being recorded and how that goes on, or nothing. This never waits for the lists.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_recording(env) -> jstring, or NOTHING, {
+        give(&env, &Recorder::the().running().map_or(String::new(), |(r, s)| fields([&r.name, &r.title, &tv::status_of(&r, &s)])))
+    }
+}
+
+export! {
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_recordStop(_env) -> (), or (), {
+        Recorder::the().stop()
+    }
+}
+
+export! {
+    /// The address of a channel now: from the recording, or from its provider.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_source(env, key: JString, url: JString) -> jstring, or NOTHING, {
+        let [key, url] = [key, url].map(|s| text(&mut env, &s));
+        give(&env, &with(|tv| tv.source(&key, &url)))
+    }
+}
+
+export! {
+    /// At which byte of a recording a moment is, or with -1 how many bytes it has.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_byteAt(env, key: JString, position: jlong) -> jlong, or 0, {
+        let key = text(&mut env, &key);
+        // Reading can take a moment, and nobody else shall wait for it.
+        let recorder = with(|tv| tv.lib.recorder.clone());
+        if position < 0 { recorder.bytes(&key) as jlong } else { recorder.byte_at(&key, position).map_or(-1, |b| b as jlong) }
+    }
+}
+
+export! {
+    /// How long a recording is by now, if that is more than was played of it, or else 0.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_grown(env, key: JString, position: jlong) -> jlong, or 0, {
+        let key = text(&mut env, &key);
+        with(|tv| tv.grown(&key, position))
+    }
 }
 
 export! {

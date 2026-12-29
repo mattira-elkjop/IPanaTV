@@ -3,6 +3,7 @@
 //! TMDB for the age ratings of each country, OMDb for the scores of IMDb and Rotten Tomatoes.
 use crate::accounts::escape;
 use crate::finder::{self, About};
+use crate::wiki;
 use crate::{info, net, now, shows};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -11,6 +12,13 @@ use std::sync::{Arc, mpsc};
 
 /// An answer is asked for again after this, when somebody looks at the title. Scores change.
 const OLD: i64 = 14 * 86_400;
+
+/// TMDB gives two codes, and only the short one is meant.
+pub const TOKEN: &str = "That is the long “API Read Access Token”. The short “API Key” beside it is needed";
+
+pub fn is_token(key: &str) -> bool {
+    key.contains('.') || key.len() > 64
+}
 
 /// By its code, and how it is called.
 pub const COUNTRIES: [(&str, &str); 58] = [
@@ -44,7 +52,7 @@ impl Look {
         self.wants_ages() || self.wants_scores()
     }
     fn wants_ages(&self) -> bool {
-        self.ages && !self.tmdb.is_empty()
+        self.ages
     }
     fn wants_scores(&self) -> bool {
         self.scores && !self.omdb.is_empty()
@@ -167,8 +175,9 @@ pub struct Ask {
 
 impl Ask {
     /// All copies of a film share an answer.
-    fn id(&self) -> String {
-        format!("rated:{}:{}:{}", if self.about.series { "tv" } else { "film" }, shows::plain(&self.about.name), self.about.year.unwrap_or(0))
+    fn id(&self, look: &Look) -> String {
+        // The two sources differ, so another key is another question.
+        format!("rated{}:{}:{}:{}", if look.tmdb.is_empty() { "-free" } else { "" }, if self.about.series { "tv" } else { "film" }, shows::plain(&self.about.name), self.about.year.unwrap_or(0))
     }
 }
 
@@ -232,6 +241,9 @@ fn fetch(ask: &Ask, look: &Look, had: &mut Rated) -> Problem {
 }
 
 fn ages(ask: &Ask, key: &str) -> Result<(BTreeMap<String, String>, String), String> {
+    if key.is_empty() {
+        return Ok((wiki::ages(&ask.about)?, String::new()));
+    }
     let (kind, more) = if ask.about.series { ("tv", "content_ratings") } else { ("movie", "release_dates") };
     let of = |id: u64| {
         let link = format!("{}/3/{kind}/{id}?api_key={}&append_to_response={more},external_ids", server("https://api.themoviedb.org"), escape(key));
@@ -295,7 +307,7 @@ impl Ratings {
         let (out, inbox) = mpsc::channel();
         std::thread::spawn(move || {
             while let Ok(job) = todo.recv() {
-                let id = job.ask.id();
+                let id = job.ask.id(&job.look);
                 let path = info::file(&id);
                 let mut rated: Rated = info::load(&path).unwrap_or_default();
                 let ask = !job.saved && rated.lacks(&job.look, job.ask.season);
@@ -347,7 +359,7 @@ impl Ratings {
         if self.known.len() > 400 {
             self.known.clear();
         }
-        let state = self.known.entry(what.id()).or_default();
+        let state = self.known.entry(what.id(look)).or_default();
         let first = state.had.is_none();
         let lacks = || state.had.as_ref().is_some_and(|h| h.lacks(look, what.season));
         if !state.waits && (first || ask && !state.tried.contains(&what.season) && lacks()) {

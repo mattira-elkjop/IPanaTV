@@ -10,12 +10,14 @@ use crate::library::{self, Library, Line, Replay, Row, View, count};
 use crate::names::{Names, Wanted};
 use crate::order::{self, Loved, Only, Order, Sort};
 use crate::ratings::{self, Ratings};
+use crate::recorder::{self, How, Order as Recorded};
 use crate::skip::{Chapter, Part, Skip};
-use crate::store::{self, Follow, LIVE_BUFFERS, REFRESH_HOURS, Reminder, SHIFT_MOST, SHIFT_STEP, Watched, refresh_name, shift_name};
+use crate::store::{self, Follow, LIVE_BUFFERS, RECORD_MORE, REFRESH_HOURS, Reminder, SHIFT_MOST, SHIFT_STEP, Watched, refresh_name, shift_name};
 use crate::sync::{self, Change, Sync};
 use crate::themes::{Colours, THEMES};
 use crate::{now, shows, subscription, when};
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -44,6 +46,7 @@ enum Spot {
     Begun,
     /// What to watch next.
     Next,
+    Recordings,
     All,
     Own(String),
     /// A category by its number in the playlist.
@@ -59,7 +62,7 @@ pub struct Side {
     pub news: bool,
 }
 
-/// Something to play, and where it starts.
+/// Something to play, and where it starts. Without an address it has to be asked first: show the menu.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Play {
     pub row: usize,
@@ -139,7 +142,10 @@ const SIZES: [(u32, &str); 6] = [(60, "Smallest"), (70, "Smaller"), (80, "Usual"
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum What {
+    /// The name of a page, with all that follows until the next one.
     Heading(&'static str),
+    /// A few words of explanation.
+    Note(&'static str),
     Colours,
     Size,
     Covers,
@@ -166,17 +172,24 @@ enum What {
     Pin,
     LockApp,
     Sync,
+    RecordTo,
+    RecordMore,
 }
 
-/// The settings in their order.
-const SETTINGS: [What; 33] = [
-    What::Heading("How it looks"), What::Colours, What::Size, What::Covers, What::Images, What::Details, What::Tidy,
-    What::Heading("Playing"), What::StartLast, What::Next, What::Intro, What::Buffer,
-    What::Heading("The app"), What::Updates,
-    What::Heading("Playlist"), What::Refresh, What::Descriptions, What::HideNew, What::Recent, What::Shift,
-    What::Heading("From public film databases"), What::Find, What::Ages, What::Region, What::Tmdb, What::Scores, What::Omdb,
+/// The settings in their order, by page.
+const SETTINGS: [What; 41] = [
+    What::Heading("Appearance"), What::Colours, What::Size, What::Covers, What::Details,
+    What::Heading("Playback"), What::StartLast, What::Next, What::Intro, What::Buffer,
+    What::Heading("Channels and guide"), What::Tidy, What::Recent, What::HideNew, What::Shift,
+    What::Heading("Covers and texts"), What::Images, What::Descriptions, What::Find, What::Ages, What::Region,
+    What::Note("These need no account and no key. TVmaze, Wikipedia and Wikidata"), What::Note("are sent the names of titles that you look at, and nothing else."),
+    What::Tmdb, What::Scores, What::Omdb,
+    What::Heading("Recordings"), What::RecordTo, What::RecordMore,
+    What::Note("Hold OK on a channel and choose Record. A drive on the USB port has more"), What::Note("room than this device. Removing the app deletes recordings, there too."),
+    What::Heading("Playlists"), What::Refresh,
+    What::Heading("Backup and sync"), What::Sync,
     What::Heading("Privacy"), What::Private, What::Pin, What::LockApp,
-    What::Heading("Your other devices"), What::Sync,
+    What::Heading("About"), What::Updates,
 ];
 
 /// An entry of the menu that opens when OK is held.
@@ -221,6 +234,8 @@ pub enum Deed {
     /// Removes the playlist in use.
     Remove,
     Nothing,
+    /// Closes the menu, and everything stays as it is.
+    Stay,
     /// A channel's own volume, by its key.
     Volume(String, i32),
     /// A channel's name in the TV guide, or the playlist's.
@@ -249,6 +264,16 @@ pub enum Deed {
     SyncBack(String, bool),
     SignIn,
     SyncOff,
+    /// Records a channel: its number, the programme, and until when, or 0. `sure` if it may end what plays.
+    Record { item: usize, title: String, until: i64, sure: bool },
+    RecordUntil(i64),
+    StopRecording,
+    /// Deletes a recording with its files.
+    Erase(String),
+    /// Ends the recording, and then does this.
+    Instead(Box<Deed>),
+    /// Does this while the recording goes on.
+    Both(Box<Deed>),
     /// Asks for something to be typed.
     Ask(Box<Typed>),
 }
@@ -281,6 +306,8 @@ pub enum Then {
     /// Write a backup, or read one: the password is known.
     Backup,
     Restore,
+    /// End what plays, so that its connection is free, and then call `Tv::begin_recording`.
+    Record,
 }
 
 const NOT_SAVED: &str = "Your watch history or favourites could not be saved. Is the storage full? The earlier copy is kept.";
@@ -327,6 +354,10 @@ pub struct Tv {
     logins: bool,
     /// Typed for the sync or a backup, until that is done.
     password: String,
+    /// Where this device can keep recordings, the usual place first: what each is called, and its folder.
+    pub places: Vec<(String, PathBuf)>,
+    /// What is to be recorded next.
+    order: Option<Recorded>,
 }
 
 /// Menus of a channel or title that make sense while it plays, too.
@@ -341,7 +372,8 @@ const FOLDERS: &str = "Put into my categories";
 /// Before what can be ticked. The menu stays open and the screen keeps its place in it.
 const OFF: &str = "+  ";
 const ON: &str = "✓  ";
-const KEPT: [&str; 5] = [PAST, VOLUME, GUIDE, TIMES, FOLDERS];
+const RECORD: &str = "Record";
+const KEPT: [&str; 6] = [RECORD, PAST, VOLUME, GUIDE, TIMES, FOLDERS];
 
 /// All that the guide can be moved by, in minutes.
 fn shifts() -> Vec<i32> {
@@ -367,11 +399,24 @@ fn question(asked: &Asked) -> Question {
         Asked::Backup(true) => ("A password for the file", "At least 8 characters. The file has your playlists with their logins, favourites, categories and watch history, encrypted with this password. Nobody can bring it back if you forget it.", false, false),
         Asked::Backup(false) => ("A password for the file", "At least 8 characters. The file has your favourites, categories and watch history, but no playlists and logins, encrypted with this password. Nobody can bring it back if you forget it.", false, false),
         Asked::Restore => ("The password of the file", "", false, true),
-        Asked::Key(What::Find) => ("Look for missing covers and texts", "The names of films and series that you scroll past are then sent to a public film database, and nothing else. With a free key of your own that is TMDB: make an account at themoviedb.org, and look under Settings, API for “API Key”. If you leave this empty it is TVmaze, which knows series only. This product uses the TMDB API but is not endorsed or certified by TMDB.", false, false),
-        Asked::Key(What::Ages | What::Tmdb) => ("Your key for TMDB", "A free one of your own: make an account at themoviedb.org, and look under Settings, API for “API Key”. This product uses the TMDB API but is not endorsed or certified by TMDB. The names of films and series that you stay on are then sent to TMDB, and nothing else. With the sync and “Include logins” it comes from your computer by itself. Leave it empty to turn this off.", false, false),
-        Asked::Key(_) => ("Your key for OMDb", "A free one of your own comes by e-mail from omdbapi.com. The names of films and series that you stay on are then sent to OMDb, and nothing else. With the sync and “Include logins” it comes from your computer by itself. Leave it empty to turn this off.", false, false),
+        Asked::Key(What::Tmdb) => ("Your own TMDB key", "Not needed: covers, descriptions and age ratings are found without it. With it more of them are. It is an “API Key”, a line of letters and digits, and never a user name or password. Make a free account at themoviedb.org on a phone or PC, and find it there under Settings, API. Leave it empty to remove it. This product uses the TMDB API but is not endorsed or certified by TMDB.", false, false),
+        Asked::Key(_) => ("Your OMDb key", "Only needed for the scores at IMDb and Rotten Tomatoes. It is an “API key”, a few letters and digits, and never a user name or password. It is free, and comes by e-mail from omdbapi.com: choose FREE there, and open the link in the e-mail once. The names of titles that you stay on are then sent to OMDb, and nothing else. Leave it empty to remove it.", false, false),
     };
     Question { title, text, digits, secret }
+}
+
+/// How a recording is doing, in a line.
+pub fn status_of(r: &recorder::Recording, s: &recorder::Status) -> String {
+    let mut all = vec![data::clock(s.length), recorder::size(s.size)];
+    if !s.problem.is_empty() {
+        all.push(format!("{}. Trying again", s.problem));
+    } else if s.full > 0 {
+        all.push(format!("the drive will be full at about {}", when(s.full, "%H:%M")));
+    }
+    if r.until > 0 {
+        all.push(format!("until {}", when(r.until, "%H:%M")));
+    }
+    all.join("  ·  ")
 }
 
 const LOUD: [i32; 11] = [40, 50, 60, 70, 80, 90, 100, 110, 125, 150, 175];
@@ -381,7 +426,7 @@ const MANY: usize = 60;
 impl Tv {
     /// With everything that is saved, apart from the playlist. Returns the playlist's account.
     pub fn open(&mut self) -> Option<Account> {
-        *self = Tv { lib: Library::open(), sync: Sync::load(), ..Default::default() };
+        *self = Tv { lib: Library::open(), sync: Sync::load(), places: std::mem::take(&mut self.places), ..Default::default() };
         self.lib.sharing = self.sync.on();
         let s = &mut self.lib.settings;
         // The search looks in everything, but nobody wants to begin with that.
@@ -454,6 +499,9 @@ impl Tv {
 
     /// Whether the playlist should be fetched again now. Never ask this during playback.
     pub fn due(&mut self, starting: bool) -> bool {
+        if self.lib.recorder.running().is_some() {
+            return false;
+        }
         let age = std::fs::metadata(self.lib.account.playlist_file()).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
         let due = self.tried.is_none_or(|t| t.elapsed() > RETRY) && store::refresh_due(self.lib.settings.refresh_hours, age, starting);
         if due {
@@ -465,7 +513,7 @@ impl Tv {
     /// The same for the TV guide.
     pub fn guide_due(&mut self, starting: bool) -> bool {
         let account = &self.lib.account;
-        if account.link.is_empty() || account.guide_links(&self.lib.playlist.guide_link).is_empty() {
+        if self.lib.recorder.running().is_some() || account.link.is_empty() || account.guide_links(&self.lib.playlist.guide_link).is_empty() {
             return false;
         }
         let age = std::fs::metadata(account.guide_file(0)).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
@@ -489,7 +537,7 @@ impl Tv {
     /// Series whose names should be looked for now in the provider's lists, if any.
     pub fn nameless(&mut self) -> Option<(Vec<Wanted>, HashMap<String, HashSet<String>>)> {
         let tried = self.names_tried.is_some_and(|t| t.elapsed() < NAMES);
-        if tried || self.playing.is_some() || !self.lib.settings.descriptions || self.lib.playlist.shows.is_empty() {
+        if tried || self.is_busy() || !self.lib.settings.descriptions || self.lib.playlist.shows.is_empty() {
             return None;
         }
         self.names_tried = Some(Instant::now());
@@ -509,6 +557,11 @@ impl Tv {
         }
         self.update();
         Some(self.row_of(key).unwrap_or(0))
+    }
+
+    /// The provider's connection is in use.
+    fn is_busy(&self) -> bool {
+        self.playing.is_some() || self.lib.recorder.running().is_some()
     }
 
     fn update(&mut self) {
@@ -603,7 +656,7 @@ impl Tv {
     /// Whether the channels are shown with their programmes along the time. A list is better as long
     /// as there is no TV guide at all.
     pub fn guides(&self) -> bool {
-        self.place() == Place::Live && self.lib.section() == Section::Live && !self.guide.is_empty()
+        self.place() == Place::Live && self.lib.section() == Section::Live && !self.guide.is_empty() && self.lib.view != View::Recordings
     }
 
     /// Whether the list shows covers.
@@ -649,6 +702,9 @@ impl Tv {
         if !live && (self.lib.next_in(self.lib.section()) > 0 || self.lib.view == View::Next) {
             all.push(Spot::Next);
         }
+        if live && (self.lib.recorder.count() > 0 || self.lib.view == View::Recordings) {
+            all.push(Spot::Recordings);
+        }
         all.push(Spot::All);
         all.extend(self.folders().into_iter().map(|f| Spot::Own(f.into())));
         all.extend(self.groups().into_iter().map(Spot::Group));
@@ -665,6 +721,7 @@ impl Tv {
         match &self.lib.view {
             View::Continue => Spot::Begun,
             View::Next => Spot::Next,
+            View::Recordings => Spot::Recordings,
             View::Favourites => Spot::Loved,
             View::Own(name) => Spot::Own(name.clone()),
             View::Group(name) => self.groups().into_iter().find(|g| self.lib.playlist.groups[*g].name == *name).map_or(Spot::All, Spot::Group),
@@ -703,6 +760,7 @@ impl Tv {
                 self.spots().into_iter().map(|s| match s {
                     Spot::Begun => Side { news: section != Section::Live && !lib.news().is_empty(), ..entry(if section == Section::Live { "Recent channels" } else { "Continue" }, 0) },
                     Spot::Next => entry("Watch next", lib.next_in(section)),
+                    Spot::Recordings => entry("Recordings", lib.recorder.count()),
                     Spot::All => entry(all, lib.titles(section)),
                     Spot::Loved => Side { news: section != Section::Live && lib.favourite_news(), ..entry("Favourites", self.loved()) },
                     Spot::Own(name) => Side { name, note: "Yours".into(), news: false },
@@ -743,6 +801,7 @@ impl Tv {
                     Spot::Loved => View::Favourites,
                     Spot::Begun => View::Continue,
                     Spot::Next => View::Next,
+                    Spot::Recordings => View::Recordings,
                     Spot::All => View::All,
                     Spot::Own(name) => View::Own(name),
                     Spot::Group(g) => View::Group(self.lib.playlist.groups[g].name.clone()),
@@ -806,7 +865,8 @@ impl Tv {
 
     /// The channel to begin with, if the user wants that.
     pub fn first_channel(&mut self) -> Option<Play> {
-        let n = self.lib.first_channel();
+        // It would ask right away otherwise.
+        let n = self.lib.first_channel().filter(|n| !self.lib.disturbs(&self.lib.key_of(Row::Item(*n))));
         self.play_key(n)
     }
 
@@ -869,6 +929,9 @@ impl Tv {
 
     /// Rows may say something new when this has changed.
     pub fn news(&mut self) -> u32 {
+        if let Some(told) = self.lib.recorder.take_news() {
+            self.note = told;
+        }
         if self.infos.as_mut().is_some_and(Infos::update) {
             self.news += 1;
         }
@@ -891,11 +954,14 @@ impl Tv {
             row => row,
         };
         self.news();
+        let busy = self.is_busy();
         let infos = self.infos.get_or_insert_with(|| Infos::new(|| ()));
+        let find = self.lib.settings.find_covers.then(|| self.lib.settings.tmdb_key.trim().to_string());
+        infos.set_find(find.as_deref());
         let key = self.lib.info_key(row);
         let known = infos.saved(&self.lib.account, &key, || self.lib.ask_of(row));
         if ask && self.lib.settings.descriptions && !infos.waits(&key) && let Some(what) = self.lib.ask_of(row) {
-            infos.rest_on(&self.lib.account, what, self.playing.is_some(), None);
+            infos.rest_on(&self.lib.account, what, busy, find.as_deref());
         }
         (known, infos.waits(&key))
     }
@@ -954,6 +1020,20 @@ impl Tv {
         if let Row::Aired(n) = row {
             let (item, start) = (self.lib.aired[n].item, self.lib.aired[n].start);
             return self.about_channel(item, Some(start), whole);
+        }
+        if let Some(r) = self.recording_at(r) {
+            let mut facts = vec![r.name.clone(), when(r.start, "%A %d %B, %H:%M")];
+            // Of one that is running, the line at the bottom tells it as it grows.
+            if r.how != How::Running {
+                facts.extend([library::length((r.length / 1000) as u32), recorder::size(r.size)]);
+            }
+            let place = self.places.iter().find(|p| p.1 == r.folder).map_or_else(|| r.folder.display().to_string(), |p| p.0.clone());
+            let state = match &r.how {
+                How::Running => "It is being recorded now. What is there can be watched already.".into(),
+                How::Whole => String::new(),
+                How::Broken(why) => format!("It ended too soon: {why}."),
+            };
+            return About { title: r.title.clone(), facts: facts.join("  ·  "), text: format!("{state}\nKept on: {place}").trim_start().into(), ..Default::default() };
         }
         let row = self.lib.item_at(r).map_or(row, Row::Item);
         match row {
@@ -1085,7 +1165,114 @@ impl Tv {
         }
     }
 
+    // --- recordings ---
+
+    /// The recording in a row, also where it is under Continue.
+    fn recording_at(&self, row: usize) -> Option<recorder::Recording> {
+        match *self.lib.rows.get(row)? {
+            Row::Rec(n) => self.lib.recordings.get(n).cloned(),
+            Row::Past(n) => Some(&self.lib.history.entries[n].key).filter(|k| recorder::is_key(k)).and_then(|k| self.lib.recorder.get(k)),
+            _ => None,
+        }
+    }
+
+    fn play_recording(&mut self, key: &str, row: usize, begin: bool) -> Option<Play> {
+        let (r, url) = (self.lib.recorder.get(key), self.lib.recorder.address(key));
+        let Some((r, url)) = r.zip(url) else {
+            self.note = "That recording can't be reached. Is its drive connected?".into();
+            return None;
+        };
+        self.stopped();
+        self.at = row;
+        (self.playing, self.goes_on) = (Some(key.into()), false);
+        let start = self.lib.history.get(key).and_then(Watched::resume).filter(|_| !begin).unwrap_or(0);
+        Some(Play { row, key: key.into(), title: r.title, live: false, start, length: self.lib.recorder.length(key), url, next: String::new(), earlier: false, listen: false, volume: self.lib.volume_of(&r.channel), from: None })
+    }
+
+    /// If playing this now would end the recording that is running: a menu that asks what to do, and
+    /// nothing to play. `again` is what to do after that.
+    fn asks(&mut self, key: &str, again: Deed) -> Option<Play> {
+        if !self.lib.disturbs(key) {
+            return None;
+        }
+        self.ask_which(again);
+        Some(Play { row: 0, key: String::new(), title: String::new(), live: false, start: 0, length: 0, url: String::new(), next: String::new(), earlier: false, listen: false, volume: 100, from: None })
+    }
+
+    fn ask_which(&mut self, again: Deed) {
+        let name = self.lib.recorder.running().map_or(String::new(), |r| r.0.name);
+        let offer = |name: String, what: Deed| Offer { name, what };
+        self.offers = vec![
+            offer(format!("Go on recording {name}"), Deed::Stay),
+            offer("Stop the recording, and watch this".into(), Deed::Instead(Box::new(again.clone()))),
+            offer("Try both. Most providers allow one stream at a time".into(), Deed::Both(Box::new(again))),
+        ];
+    }
+
+    /// Where a player gets this from now. A channel that is being recorded comes from the recording,
+    /// so ask each time before it connects.
+    pub fn source(&self, key: &str, url: &str) -> String {
+        // The address may be the recording's from before.
+        let direct = if url.starts_with("http://127.0.0.1:") { self.lib.find(key).map(|n| self.lib.playlist.item(n).url.to_string()) } else { None };
+        self.lib.source_of(key, direct.as_deref().unwrap_or(url))
+    }
+
+    /// Whether there is more of this recording than when it was opened: how long it is now, or 0.
+    pub fn grown(&self, key: &str, position: i64) -> i64 {
+        let length = if recorder::is_key(key) { self.lib.recorder.length(key) } else { 0 };
+        if length > position + 5_000 { length } else { 0 }
+    }
+
+    fn record_folder(&self) -> PathBuf {
+        self.lib.record_folder(&self.places.first().map_or_else(|| store::folder().join("recordings"), |p| p.1.clone()))
+    }
+
+    /// What has to happen to what plays before `begin_recording`: 0 nothing, 1 it ends for a moment,
+    /// and goes on from the recording, and 2 it ends.
+    pub fn makes_way(&self, playing: &str) -> i32 {
+        match &self.order {
+            Some(o) if o.channel == playing => 1,
+            Some(o) if self.lib.is_disturbed(playing, &o.channel) => 2,
+            _ => 0,
+        }
+    }
+
+    /// Begins what the menu has ordered. Nothing else may use the connection by then.
+    pub fn begin_recording(&mut self, wake: impl Fn() + Send + 'static) -> bool {
+        let Some(order) = self.order.take() else { return false };
+        let name = order.name.clone();
+        let done = self.lib.recorder.start(order, wake);
+        let good = done.is_ok();
+        self.note = done.map_or_else(|e| e, |_| format!("Recording {name}"));
+        self.update();
+        good
+    }
+
+    /// The recording that is running: what it is, and how it is doing. Nothing if there is none.
+    pub fn recording(&self) -> Option<(String, String)> {
+        let (r, s) = self.lib.recorder.running()?;
+        let title = if r.title == r.name { r.name.clone() } else { format!("{}: {}", r.name, r.title) };
+        Some((title, status_of(&r, &s)))
+    }
+
+    fn record_offers(&self, item: usize) -> Vec<Offer> {
+        let ends = self.lib.record_ends(&self.guide, item);
+        if self.lib.recorder.records(&self.lib.key_of(Row::Item(item))) {
+            let more = ends.into_iter().map(|(name, until, _)| Offer { name, what: Deed::RecordUntil(until) }).collect();
+            return vec![Offer { name: "Stop recording".into(), what: Deed::StopRecording }, Offer { name: "Record until…".into(), what: Deed::More(more) }];
+        }
+        let all = ends.into_iter().map(|(name, until, title)| Offer { name, what: Deed::Record { item, title, until, sure: false } }).collect();
+        vec![Offer { name: RECORD.into(), what: Deed::More(all) }]
+    }
+
     pub fn play(&mut self, row: usize, begin: bool) -> Option<Play> {
+        if let Some(r) = self.recording_at(row) {
+            return self.play_recording(&r.key, row, begin);
+        }
+        let again = Deed::Play { row, begin };
+        if let Some(asks) = self.asks(&self.key_at(row), again) {
+            return Some(asks);
+        }
         let Some(n) = self.lib.item_at(row) else {
             // A programme of the past is in the history without being a title of the playlist.
             if let Some(e) = self.lib.entry_at(row).cloned()
@@ -1111,7 +1298,7 @@ impl Tv {
         let start = past.and_then(Watched::resume).filter(|_| !begin).unwrap_or(0);
         let next = self.lib.beside(n, true).map_or(String::new(), |n| self.lib.playlist.item(n).title.into());
         let show = self.lib.playlist.show_of(n).filter(|_| self.lib.settings.skip_intro);
-        let p = Play { row, title: self.lib.name_of(n), live, start, length: past.map_or(0, |e| e.length), url: i.url.into(), volume: if live { self.lib.volume_of(&key) } else { 100 }, from: None, next, earlier: self.lib.beside(n, false).is_some(), listen: show.is_some(), key };
+        let p = Play { row, title: self.lib.name_of(n), live, start, length: past.map_or(0, |e| e.length), url: if live { self.lib.source_of(&key, i.url) } else { i.url.into() }, volume: if live { self.lib.volume_of(&key) } else { 100 }, from: None, next, earlier: self.lib.beside(n, false).is_some(), listen: show.is_some(), key };
         if live && self.channels[0] != p.key {
             self.channels = [p.key.clone(), std::mem::take(&mut self.channels[0])];
         }
@@ -1159,6 +1346,9 @@ impl Tv {
 
     fn play_key(&mut self, n: Option<usize>) -> Option<Play> {
         let n = n?;
+        if let Some(asks) = self.asks(&self.lib.key_of(Row::Item(n)), Deed::Channel(n)) {
+            return Some(asks);
+        }
         let row = self.row_of(&self.lib.key_of(Row::Item(n))).unwrap_or(self.lib.rows.len());
         Some(self.play_item(n, row, false))
     }
@@ -1376,15 +1566,17 @@ impl Tv {
             Asked::Key(what) => {
                 let s = &mut self.lib.settings;
                 let key: String = text.split_whitespace().collect();
+                if what == What::Tmdb && ratings::is_token(&key) {
+                    return Err(ratings::TOKEN.into());
+                }
                 if !key.chars().all(|c| c.is_ascii_alphanumeric()) {
                     return Err("A key has only letters and digits".into());
                 }
                 let on = !key.is_empty();
                 match what {
-                    What::Find => (s.tmdb_key, s.find_covers) = (key, true),
-                    What::Ages => (s.tmdb_key, s.ages) = (key, on),
-                    // It is there for the covers too, so it need not turn on the ages.
-                    What::Tmdb => (s.tmdb_key, s.ages) = (key, on && (s.ages || !s.find_covers)),
+                    // The first one is entered for what it finds. Another one leaves that as it is.
+                    What::Tmdb if on && s.tmdb_key.is_empty() && !s.find_covers && !s.ages => (s.tmdb_key, s.find_covers, s.ages) = (key, true, true),
+                    What::Tmdb => s.tmdb_key = key,
                     _ => (s.omdb_key, s.scores) = (key, on),
                 }
                 s.save();
@@ -1512,7 +1704,7 @@ impl Tv {
     /// because the player goes on writing down where it is.
     pub fn menu_while_playing(&mut self, r: usize) -> &[Offer] {
         let mut offers = self.offers_of_row(r);
-        offers.retain(|o| matches!(o.what, Deed::Open(_) | Deed::Favourite(_)) || KEPT.contains(&o.name.as_str()));
+        offers.retain(|o| matches!(o.what, Deed::Open(_) | Deed::Favourite(_) | Deed::StopRecording) || o.name == "Record until…" || KEPT.contains(&o.name.as_str()));
         if self.lib.item_at(r).is_some_and(|n| !self.lib.playlist.item(n).is_live()) {
             offers.insert(0, Offer { name: "Play from the beginning".into(), what: Deed::Play { row: r, begin: true } });
         }
@@ -1617,6 +1809,25 @@ impl Tv {
             let whole = matches!(pick, Row::Show(_)) && !matches!(row, Row::Show(_));
             offer(&format!("{}  {}", if lib.is_favourite(pick) { STAR_FULL } else { STAR }, if whole { "Favourite series" } else { "Favourite" }), Deed::Favourite(pick));
         }
+        if let Some(rec) = self.recording_at(r) {
+            let running = lib.recorder.is_running(&rec.key);
+            let at = lib.history.get(&rec.key).and_then(Watched::resume);
+            if rec.there() || running {
+                if let Some(at) = at {
+                    offer(&format!("Continue from {}", data::clock(at)), Deed::Play { row: r, begin: false });
+                }
+                offer("Play from the beginning", Deed::Play { row: r, begin: true });
+            }
+            if running {
+                offer("Stop recording", Deed::StopRecording);
+            }
+            if lib.view == View::Continue {
+                offer("Remove from Continue", Deed::Leave(rec.key.clone()));
+            }
+            let sure = vec![Offer { name: "Keep it".into(), what: Deed::Stay }, Offer { name: format!("Delete it for good, {}", recorder::size(rec.size)), what: Deed::Erase(rec.key.clone()) }];
+            offer("Delete the recording", Deed::More(sure));
+            return all;
+        }
         let item = lib.item_at(r);
         let entry = match row {
             Row::Show(_) => None,
@@ -1646,6 +1857,10 @@ impl Tv {
         if let (Some(n), false) = (show, matches!(row, Row::Show(_)) || matches!(lib.view, View::Show(_))) {
             offer("Show all episodes", Deed::Open(n));
         }
+        if let Some(n) = item.filter(|n| lib.playlist.item(*n).is_live()) {
+            all.extend(self.record_offers(n));
+        }
+        let mut offer = |name: &str, what: Deed| all.push(Offer { name: name.into(), what });
         if let Some(pick) = lib.title_at(r) {
             offer(FOLDERS, Deed::More(self.folder_offers(&lib.key_of(pick), lib.title_of(pick))));
         }
@@ -1904,11 +2119,13 @@ impl Tv {
             }
             Deed::Remove => {
                 self.stopped();
+                self.lib.recorder.stop();
                 let id = self.lib.account.id.clone();
                 self.lib.remove_account(&id);
                 return Then::Begin;
             }
             Deed::Nothing => return Then::Settings,
+            Deed::Stay => return Then::Lists(row),
             Deed::Volume(key, percent) => self.lib.set_volume_of(&key, percent),
             Deed::GuideName(key, id) => {
                 self.lib.choose_guide(&key, id.as_deref());
@@ -1940,6 +2157,10 @@ impl Tv {
                 return Then::Settings;
             }
             Deed::Replay(item, title, start, stop) => {
+                let again = Deed::Replay(item, title.clone(), start, stop);
+                if self.asks("", again).is_some() {
+                    return Then::Menu;
+                }
                 let title = format!("{}: {title}", self.lib.name_of(item));
                 let known = crate::past::key(&self.lib.key_of(Row::Item(item)), start, stop).and_then(|k| self.lib.history.get(&k)).and_then(Watched::resume).unwrap_or(0);
                 match self.lib.replay(item, &title, start, stop, known) {
@@ -1952,7 +2173,11 @@ impl Tv {
             }
             Deed::Remind(item, title, start) => self.lib.toggle_reminder(item, &title, start),
             Deed::Channel(item) | Deed::Go(item) => {
-                self.ready = self.play_key(Some(item));
+                let play = self.play_key(Some(item));
+                if play.as_ref().is_some_and(|p| p.url.is_empty()) {
+                    return Then::Menu;
+                }
+                self.ready = play;
                 return Then::Ready;
             }
             Deed::SyncNow => {
@@ -1982,6 +2207,46 @@ impl Tv {
                 self.sync.turn_off(&mut self.lib);
                 return Then::Settings;
             }
+            Deed::Record { item, title, until, sure } => {
+                let key = self.lib.key_of(Row::Item(item));
+                if let Some((r, _)) = self.lib.recorder.running() {
+                    self.note = format!("One at a time: {} is being recorded", r.name);
+                    return Then::Lists(row);
+                }
+                if !sure && self.playing.as_ref().is_some_and(|p| self.lib.is_disturbed(p, &key)) {
+                    let offer = |name: &str, what: Deed| Offer { name: name.into(), what };
+                    self.offers = vec![offer("Record, and end what plays now", Deed::Record { item, title, until, sure: true }), offer("Do not record. Most providers allow one stream at a time", Deed::Stay)];
+                    return Then::Menu;
+                }
+                self.order = Some(self.lib.record_order(item, &title, until, self.record_folder()));
+                return Then::Record;
+            }
+            Deed::RecordUntil(until) => {
+                self.lib.recorder.set_end(until);
+                self.note = if until > 0 { format!("It is recorded until {}", when(until, "%H:%M")) } else { "It is recorded until you stop it".into() };
+            }
+            Deed::StopRecording => {
+                self.lib.recorder.stop();
+                self.lib.recorder.await_end(Duration::from_secs(3));
+                self.news();
+            }
+            Deed::Erase(key) => match self.lib.recorder.delete(&key) {
+                Ok(()) => {
+                    self.lib.forget(&key);
+                    self.note = "The recording is deleted".into();
+                }
+                Err(e) => self.note = e,
+            },
+            Deed::Instead(then) => {
+                self.lib.recorder.stop();
+                self.lib.recorder.await_end(Duration::from_secs(3));
+                self.news();
+                return self.does(*then, row);
+            }
+            Deed::Both(then) => {
+                self.lib.recorder.allow_both();
+                return self.does(*then, row);
+            }
             Deed::Ask(typed) => {
                 self.asked = Some(typed.0);
                 return Then::Ask;
@@ -1999,6 +2264,7 @@ impl Tv {
         let line = |w: What| {
             let name = match w {
                 What::Heading(name) => return Setting { name, value: None },
+                What::Note(text) => return Setting { name: "", value: Some(text.into()) },
                 What::Colours => "Colours",
                 What::Size => "Size of everything",
                 What::Covers => "Movies and series as",
@@ -2015,19 +2281,36 @@ impl Tv {
                 What::Recent => "Recent channels above the categories",
                 What::StartLast => "Begin with the last channel",
                 What::Find => "Look for missing covers and texts",
-                What::Ages => "Show age ratings, from TMDB",
+                What::Ages => "Show age ratings",
                 What::Region => "Country of the age ratings",
-                What::Tmdb => "Your key for TMDB",
-                What::Scores => "Show IMDb and Rotten Tomatoes, from OMDb",
-                What::Omdb => "Your key for OMDb",
+                What::Tmdb => "Your own TMDB key, which finds more",
+                What::Scores => "Show IMDb and Rotten Tomatoes",
+                What::Omdb => "Your own OMDb key, only for these scores",
                 What::Shift => "Move the times of the TV guide",
                 What::Private => "Private mode",
                 What::Pin => "PIN for locked categories",
                 What::LockApp => "Ask for the PIN when the app opens",
                 What::Sync => "Sync with Google Drive",
+                What::RecordTo => "Keep recordings on",
+                What::RecordMore => "Go on after the end of a programme",
             };
             if w == What::Sync {
                 return Setting { name, value: Some(if drive::possible() || self.sync.on() { self.sync.status() } else { "Not in this version".into() }) };
+            }
+            // What is still missing says more than that it is off.
+            let s = &self.lib.settings;
+            let lacks = match w {
+                What::Tmdb if s.tmdb_key.is_empty() => "Not needed",
+                What::Scores if s.omdb_key.is_empty() => "Needs a free key",
+                _ => "",
+            };
+            if !lacks.is_empty() {
+                return Setting { name, value: Some(lacks.into()) };
+            }
+            if w == What::RecordTo {
+                let to = self.record_folder();
+                let place = self.places.iter().find(|p| p.1 == to).map_or("A drive that is not there now".into(), |p| p.0.clone());
+                return Setting { name, value: Some(format!("{place}: {}", recorder::room(&to))) };
             }
             let (values, now) = self.values(w);
             Setting { name, value: Some(now.and_then(|n| values.get(n).cloned()).unwrap_or("Your own".into())) }
@@ -2041,7 +2324,7 @@ impl Tv {
         let either = |names: [&str; 2], on: bool| (names.map(String::from).into(), Some(on as usize));
         let on = |on: bool| either(["Off", "On"], on);
         match w {
-            What::Heading(_) => (vec![], None),
+            What::Heading(_) | What::Note(_) => (vec![], None),
             What::Colours => (THEMES.iter().map(|t| t.0.to_string()).collect(), THEMES.iter().position(|t| (t.1, t.2) == (s.background, s.accent))),
             What::Size => (SIZES.iter().map(|(n, name)| format!("{name}, {n} %")).collect(), SIZES.iter().position(|(n, _)| *n == s.size)),
             What::Covers => either(["Covers", "List"], s.film_list),
@@ -2064,13 +2347,15 @@ impl Tv {
                 let own = if self.lib.country.is_empty() { "As this device".into() } else { format!("As this device: {}", ratings::country(&self.lib.country)) };
                 (std::iter::once(own).chain(ratings::COUNTRIES.iter().map(|c| c.1.to_string())).collect(), if s.region.is_empty() { Some(0) } else { ratings::COUNTRIES.iter().position(|c| c.0 == s.region).map(|n| n + 1) })
             }
-            What::Tmdb => either(["None yet", "Entered"], !s.tmdb_key.is_empty()),
-            What::Omdb => either(["None yet", "Entered"], !s.omdb_key.is_empty()),
+            What::Tmdb => either(["Not entered", "Entered"], !s.tmdb_key.is_empty()),
+            What::Omdb => either(["Not entered", "Entered"], !s.omdb_key.is_empty()),
             What::Shift => (shifts().into_iter().map(shift_name).collect(), shifts().iter().position(|m| *m == s.guide_shift)),
             What::Private => either(["Off", "On until the app closes"], self.lib.private),
             What::Pin => on(self.lib.has_pin()),
             What::LockApp => on(s.lock_app && self.lib.has_pin()),
             What::Sync => (vec![], None),
+            What::RecordTo => (self.places.iter().map(|p| format!("{}: {}", p.0, recorder::room(&p.1))).collect(), self.places.iter().position(|p| p.1 == self.record_folder())),
+            What::RecordMore => (RECORD_MORE.iter().map(|m| if *m == 0 { "No".into() } else { format!("{m} minutes") }).collect(), RECORD_MORE.iter().position(|m| *m == s.record_more)),
         }
     }
 
@@ -2098,6 +2383,8 @@ impl Tv {
             Some(What::Scores) => s.scores = on,
             Some(What::Region) if n <= ratings::COUNTRIES.len() => s.region = n.checked_sub(1).map_or(String::new(), |n| ratings::COUNTRIES[n].0.into()),
             Some(What::Shift) if n < shifts().len() => (s.guide_shift, self.news) = (shifts()[n], self.news + 1),
+            Some(What::RecordTo) if n < self.places.len() => s.record_folder = if n == 0 { String::new() } else { self.places[n].1.to_string_lossy().into() },
+            Some(What::RecordMore) if n < RECORD_MORE.len() => s.record_more = RECORD_MORE[n],
             Some(What::LockApp) => s.lock_app = on,
             Some(What::Private) => return self.lib.private = on,
             _ => return,
@@ -2129,20 +2416,12 @@ impl Tv {
                 self.asked = Some(Asked::NewPin(again));
                 return Then::Ask;
             }
-            // Without a key they would show nothing.
             What::Tmdb | What::Omdb => {
                 self.asked = Some(Asked::Key(*w));
                 return Then::Ask;
             }
-            What::Find if !self.lib.settings.find_covers && self.lib.settings.tmdb_key.is_empty() => {
-                self.asked = Some(Asked::Key(*w));
-                return Then::Ask;
-            }
-            What::Ages if !self.lib.settings.ages && self.lib.settings.tmdb_key.is_empty() => {
-                self.asked = Some(Asked::Key(*w));
-                return Then::Ask;
-            }
-            What::Scores if !self.lib.settings.scores && self.lib.settings.omdb_key.is_empty() => {
+            // Without a key it would show nothing.
+            What::Scores if self.lib.settings.omdb_key.is_empty() => {
                 self.asked = Some(Asked::Key(*w));
                 return Then::Ask;
             }
@@ -2176,7 +2455,12 @@ impl Tv {
                 self.asked = Some(Asked::Sync);
                 return Then::Ask;
             }
-            What::Sync => return Then::Settings,
+            // Always a menu, so that the room of each is seen.
+            What::RecordTo => {
+                self.offers = values.into_iter().enumerate().map(|(n, v)| Offer { name: format!("{}{v}", if now == Some(n) { "✓  " } else { "" }), what: Deed::Set(line, n) }).collect();
+                return if self.offers.is_empty() { Then::Settings } else { Then::Menu };
+            }
+            What::Sync | What::Heading(_) | What::Note(_) => return Then::Settings,
             _ => {}
         }
         if values.len() <= 2 {
@@ -2218,7 +2502,7 @@ impl Tv {
                 Row::Item(n) => finder::About::of(list, n),
                 _ => None,
             };
-            Some(about.filter(|a| a.possible(&key))?.text(&key))
+            Some(about?.text(&key))
         });
         look_for.map_or(own.to_string(), |f| format!("{own}\n{f}"))
     }
@@ -2241,6 +2525,7 @@ impl Tv {
         let n = self.lib.count();
         let one = match (&self.lib.view, self.lib.section()) {
             (View::Show(_), _) => "episode",
+            (View::Recordings, _) => "recording",
             (View::All | View::Group(_) | View::Own(_), Section::Live) => "channel",
             (View::All | View::Group(_) | View::Own(_), Section::Movies) => "movie",
             (View::All | View::Group(_) | View::Own(_), Section::Series) => "series",
@@ -2256,10 +2541,10 @@ impl Tv {
     }
 
     /// When the subscription ends, as the provider tells.
-    pub fn expires(&mut self, end: i64) {
-        self.lib.account.expires = Some(end);
+    pub fn expires(&mut self, (end, connections): (i64, u32)) {
+        (self.lib.account.expires, self.lib.account.connections) = (Some(end), connections);
         let own = self.lib.account.id.clone();
-        self.lib.settings.accounts.iter_mut().filter(|a| a.id == own).for_each(|a| a.expires = Some(end));
+        self.lib.settings.accounts.iter_mut().filter(|a| a.id == own).for_each(|a| (a.expires, a.connections) = (Some(end), connections));
         self.lib.settings.save();
     }
 }

@@ -4,6 +4,7 @@ use crate::vlc::{Command, Player, Source, State, Status};
 use crate::icons::Icon;
 use crate::look::{self, bold, plain};
 use crate::{Act, App, Row, View, browse, data, media, net, now, overlay};
+use ipanatv_core::recorder::Recorder;
 use eframe::egui::{self, Align, Key, Label, Layout, Margin, RichText, Slider, Ui, ViewportCommand, pos2, vec2};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -13,6 +14,15 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 enum Origin {
     Link(String),
     File(std::path::PathBuf),
+}
+
+impl Playing {
+    /// The place of a moment as a part of the whole, for a recording in several files.
+    fn place(&self, ms: i64, recorder: &Recorder) -> Option<f32> {
+        let several = self.size > 0 && !self.live && matches!(self.origin, Origin::Link(_));
+        let byte = several.then(|| recorder.byte_at(&self.key, ms)).flatten()?;
+        Some((byte as f64 / self.size as f64).min(0.999) as f32)
+    }
 }
 
 /// Where a title starts.
@@ -96,6 +106,12 @@ pub struct Playing {
     /// A programme of the past: how far into it the stream has begun.
     replay: Option<i64>,
     origin: Origin,
+    /// It comes from the recording of this channel.
+    relayed: bool,
+    /// How long the recording was when it was opened, in milliseconds. The engine knows no more of it.
+    opened: i64,
+    /// Its size then, in bytes.
+    size: u64,
     pub(crate) position: i64,
     pub(crate) length: i64,
     /// Shown position while the slider is dragged, or until a jump has taken effect.
@@ -131,6 +147,9 @@ impl App {
         if start == Start::Resume && self.playing.as_ref().is_some_and(|p| p.key == key && p.saved.elapsed() < Duration::from_secs(1)) {
             return;
         }
+        if self.asks_before(&key, &title, live, &source, start) {
+            return;
+        }
         self.remember(true);
         self.listened();
         if live {
@@ -157,7 +176,7 @@ impl App {
         let time = Instant::now();
         self.playing = Some(Playing {
             replay: ipanatv_core::past::read_key(&key).map(|_| 0),
-            id: 0, key, title, live, origin, length, fullscreen,
+            relayed: false, opened: 0, size: 0, id: 0, key, title, live, origin, length, fullscreen,
             position: resume.unwrap_or(0),
             target: None, saved: time, retries: 0, retry_at: None, good_since: None, message: None,
             flow: media::Flow::new(time), lighter: None,
@@ -200,7 +219,7 @@ impl App {
     }
 
     /// Opens the current stream at the remembered position. Live channels always open at the live moment.
-    fn open(&mut self) {
+    pub(crate) fn open(&mut self) {
         // The provider is asked for the place in a programme of the past.
         let past = self.playing.as_ref().filter(|p| p.replay.is_some()).map(|p| (p.key.clone(), p.position));
         let past = past.and_then(|(key, at)| self.lib.replay_key(&key, "", at));
@@ -209,16 +228,27 @@ impl App {
 
     fn open_at(&mut self, past: Option<crate::library::Replay>) {
         self.next_id += 1;
+        // It can have got another part meanwhile.
+        let recording = self.playing.as_ref().and_then(|p| self.recording_source(&p.key));
         let Some(p) = &mut self.playing else { return };
         if let Some(r) = past {
             (p.origin, p.replay) = (Origin::Link(r.url), Some(r.from));
         }
+        match recording {
+            Some(Source::File(f)) => p.origin = Origin::File(f),
+            Some(Source::Link(l)) => p.origin = Origin::Link(l),
+            None => {}
+        }
         (p.id, p.retry_at, p.good_since, p.paused_live) = (self.next_id, None, None, false);
         (p.subtitle_set, p.audio_set) = (false, false);
         let source = match p.origin.clone() {
+            // A channel that is being recorded comes from the recording.
+            Origin::Link(l) if p.live => Source::Link(self.lib.source_of(&p.key, &l)),
             Origin::Link(l) => Source::Link(l),
             Origin::File(f) => Source::File(f),
         };
+        p.relayed = p.live && self.lib.recorder.records(&p.key);
+        (p.opened, p.size) = (self.lib.recorder.length(&p.key), self.lib.recorder.bytes(&p.key));
         let start = if p.live || p.replay.is_some() { 0 } else { p.position };
         let rate = if p.live { 1.0 } else { self.rate };
         let delays = Command::Delays(p.subtitle_delay, p.sound_delay);
@@ -307,7 +337,12 @@ impl App {
             let past = self.lib.replay_jump(&key, before, ms);
             return self.open_at(past);
         }
-        self.send(Command::Seek(ms));
+        // What has been recorded since it was opened is only there when it is opened again.
+        if p.opened > 0 && p.length > p.opened && ms > p.opened - 5_000 {
+            return self.open_at(None);
+        }
+        let to = p.place(ms, &self.lib.recorder).map_or(Command::Seek(ms), Command::Place);
+        self.send(to);
     }
 
     fn change_volume(&mut self, by: i32) {
@@ -409,10 +444,16 @@ impl App {
             p.message = Some(e.clone());
             return;
         }
+        let recorded = ipanatv_core::recorder::is_key(&p.key);
         match s.state {
             State::Playing | State::Paused => {
                 if p.good_since.is_none() && (s.time > 0 || s.state == State::Paused) {
                     (p.good_since, p.message) = (Some(Instant::now()), None);
+                    // The engine can't begin such a one where it should.
+                    if p.position > 5_000 && let (Some(place), Some(player)) = (p.place(p.position, &self.lib.recorder), &self.player) {
+                        p.target = Some((p.position, Instant::now()));
+                        player.send(Command::Place(place));
+                    }
                 }
                 if p.good_since.is_some_and(|t| t.elapsed() > Duration::from_secs(30)) {
                     p.retries = 0;
@@ -444,7 +485,10 @@ impl App {
                     }
                 }
                 // The length of a programme is known from the guide.
-                if s.length > 0 && p.replay.is_none() {
+                if recorded {
+                    // The engine guesses, and the recording can still be growing.
+                    p.length = self.lib.recorder.length(&p.key).max(p.length);
+                } else if s.length > 0 && p.replay.is_none() {
                     p.length = s.length;
                 }
                 // Until a jump has taken effect the engine still reports the old position.
@@ -454,6 +498,12 @@ impl App {
                 if p.target.is_none() && s.time > 0 && !p.live {
                     p.position = s.time + p.replay.unwrap_or(0);
                 }
+            }
+            // It has only come to what was there when it was opened.
+            State::Ended if recorded && p.retry_at.is_none() && p.retries < 3 && self.lib.recorder.length(&p.key) > p.position + 5_000 => {
+                p.retries += 1;
+                p.length = self.lib.recorder.length(&p.key);
+                p.retry_at = Some(Instant::now());
             }
             State::Ended if !p.live && p.length > 0 && p.position >= p.length / 100 * 95 => {
                 p.position = p.length;
@@ -469,8 +519,9 @@ impl App {
                 // The connection was lost, or a download was caught up with: reopen where it stopped.
                 p.retries += 1;
                 if p.retries < 6 {
-                    let wait = p.retries as u64 * 2;
-                    p.retry_at = Some(Instant::now() + Duration::from_secs(wait));
+                    // A recording that has ended leaves the connection to the channel itself.
+                    let wait = if p.relayed { 300 } else { p.retries as u64 * 2000 };
+                    p.retry_at = Some(Instant::now() + Duration::from_millis(wait));
                     p.message = Some("The stream stopped. Reconnecting…".into());
                 } else {
                     p.message = Some("The stream does not play. Press Play to try again.".into());
@@ -896,7 +947,7 @@ impl App {
         }
     }
 
-    fn set_fullscreen(&mut self, on: bool) {
+    pub(crate) fn set_fullscreen(&mut self, on: bool) {
         if let Some(p) = &mut self.playing {
             p.list = false;
             (p.fullscreen, p.mouse) = (on, Instant::now());
@@ -1006,6 +1057,7 @@ impl App {
                 clock(ui, length);
             });
         }
+        let mut acts = vec![];
         let (mut stop, mut download, mut buffer, mut lighter) = (false, false, None, None);
         if slow {
             if p.lighter.is_none() {
@@ -1054,6 +1106,11 @@ impl App {
             if self.next_episode().is_some() && button(ui, Icon::NextEpisode, "Next episode", false) {
                 self.play_next_episode();
             }
+            if let Some(n) = item.filter(|_| live) {
+                let on = self.lib.recorder.records(&key);
+                let r = look::icon_button(ui, &look, if on { Icon::RecordOn } else { Icon::Record }, if on { "It is being recorded" } else { "Record" }, on, size);
+                egui::Popup::menu(&r).show(|ui| self.record_popup(ui, n, &mut acts));
+            }
             stop = button(ui, Icon::Stop, if fullscreen { "Stop and return to the lists" } else { "Stop (Esc)" }, false);
             if fullscreen && has_list && button(ui, Icon::List, "The list (Enter)", self.playing.as_ref().is_some_and(|p| p.list)) {
                 self.toggle_list();
@@ -1072,9 +1129,10 @@ impl App {
                     Some(n) => (self.key_of(Row::Show(n)), self.playlist.shows[n].name.clone(), "the series "),
                     None => (key.clone(), p_title.clone(), ""),
                 };
+                let recorded = ipanatv_core::recorder::is_key(&key);
                 let star = self.picks.0.get(&self.account.id).is_some_and(|f| f.has(&key));
                 let tip = if star { format!("Remove {of}from favourites") } else { format!("Add {of}to favourites") };
-                if self.plays_from(&self.account.id) && button(ui, if star { Icon::StarFull } else { Icon::Star }, &tip, star) {
+                if self.plays_from(&self.account.id) && !recorded && button(ui, if star { Icon::StarFull } else { Icon::Star }, &tip, star) {
                     self.toggle_favourite(&key, &name);
                 }
                 // The sound gets the room that is left.
@@ -1096,6 +1154,10 @@ impl App {
                 }
             });
         });
+        if !acts.is_empty() {
+            acts.into_iter().for_each(|a| self.act(a));
+            return;
+        }
         if let Some(n) = lighter.and_then(|key| self.find(&key)) {
             self.act(Act::Version(n));
             return;

@@ -6,8 +6,9 @@ Everything must keep to the rules in `CLAUDE.md`: private, light, and with nothi
 ## Everyday use
 - **Reminders while the app is closed**: now they come only while it is open
 - **More for the events that are followed** (following itself is built): a notice when a new one appears, which can only come when the playlist is refreshed, and sorting them by the time in their names, if providers write it in a way that can be read
+- **A larger buffer by itself when a channel keeps stopping** (proposed, not decided): only for that channel until it is changed, only when the stream is fast enough on average, and never while it is being recorded. Reopening it costs one more wait, so at most two steps. The TV app first needs the count of stops that Windows has
 - **Mini player**: a small video window that stays on top
-- **Recording**, at once or on a schedule: planned for a coming version, see [the plan](#plan-for-recording)
+- **Recording on a schedule, to network shares and to cloud drives**: see [the plan](#plan-for-recording). Recording at once to a folder or USB drive is built
 - **Pause and rewind live TV** from a buffer on disk, as a choice. Normally a channel goes on at the live moment after a pause
 - **Several channels at once**: needs as many connections as channels, which many providers do not allow
 
@@ -46,7 +47,7 @@ Room, which a stick or a Chromecast has very little of:
 - Some room is always left free on the device. If the place fills up or is lost anyway, what was recorded stays whole and can be watched, and the app goes on in another place if the user has named one
 - Written in parts, so that a power cut costs seconds at most, and so that drives with a limit of 4 GB for a file (FAT32) work
 
-In this order: 1. recording at once to a folder or USB drive, 2. the schedule with waking and warnings, tried for real on a Chromecast, a stick, a PC and a phone, 3. network shares, 4. cloud drives. The schedule and the sums of room belong in the core, with tests that interrupt a recording in every way.
+In this order: 1. recording at once to a folder or USB drive (**built**, in `core/src/recorder.rs`), 2. the schedule with waking and warnings, tried for real on a Chromecast, a stick, a PC and a phone, 3. network shares, 4. cloud drives. The schedule and the sums of room belong in the core, with tests that interrupt a recording in every way.
 
 ## Other devices
 Possible ports, not decided. Android has a plan. Tizen has been looked into, and comes after Android if at all:
