@@ -103,7 +103,7 @@ fn titles_without_their_year() {
     // Another year, or a title that is only a number, stays.
     assert_eq!([short("Film (2019)"), short("2024"), short("(2024)"), short("Film (2024) 4K")], ["Film (2019)", "2024", "(2024)", "Film (2024) 4K"]);
     assert_eq!([crate::look::count(7), crate::look::count(999), crate::look::count(1000), crate::look::count(1_234_567)], ["7", "999", "1,000", "1,234,567"]);
-    assert_eq!([crate::browse::left(60_001), crate::browse::left(3_600_000), crate::browse::length(59), crate::browse::length(7080)], ["2 min left", "1 h 0 min left", "1 min", "1 h 58 min"]);
+    assert_eq!([crate::browse::left(60_001), crate::browse::left(3_600_000), crate::browse::length(59), crate::browse::length(7080)], ["2 min left", "1 h left", "1 min", "1 h 58 min"]);
 }
 
 /// Milliseconds between two levels.

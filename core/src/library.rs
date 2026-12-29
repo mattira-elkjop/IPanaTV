@@ -1345,7 +1345,7 @@ pub fn watched_text(e: &Watched) -> String {
 /// "54 min left"
 pub fn left(ms: i64) -> String {
     let minutes = (ms + 59_999) / 60_000;
-    if minutes >= 60 { format!("{} h {} min left", minutes / 60, minutes % 60) } else { format!("{minutes} min left") }
+    if minutes > 0 { format!("{} left", length(minutes as u32 * 60)) } else { "0 min left".into() }
 }
 
 /// "1 h 45 min"
