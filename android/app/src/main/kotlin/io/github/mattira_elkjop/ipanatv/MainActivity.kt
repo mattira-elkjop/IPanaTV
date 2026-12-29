@@ -141,10 +141,11 @@ class MainActivity : Activity(), Around {
     private fun field(hint: String, type: Int, typed: String = "") = EditText(this).apply {
         this.hint = hint
         setText(typed)
+        // Before the type, or it would show what a password hides.
+        setSingleLine()
         inputType = type
         // Fields for passwords have another one by themselves.
         typeface = android.graphics.Typeface.DEFAULT
-        setSingleLine()
         setTextSize(TypedValue.COMPLEX_UNIT_PX, 17f * dp)
         setTextColor(look.text)
         setHintTextColor(look.muted)
@@ -191,7 +192,7 @@ class MainActivity : Activity(), Around {
         add(LinearLayout(this).apply {
             addView(open)
             // Saves the typing: a backup from the PC or an earlier TV has it all.
-            if (!can) addView(button("Restore a backup", false) { askFor(ASK_RESTORE) }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = px(12) })
+            if (!can) addView(button("Restore a backup", false) { held = null; askFor(ASK_RESTORE) }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = px(12) })
         }, 14, WRAP_CONTENT)
         if (problem.isNotEmpty()) add(label(problem, 16f, look.alert), 12)
         page(page)
@@ -657,8 +658,15 @@ class MainActivity : Activity(), Around {
     /** Another app chooses a file, which is not leaving this one. */
     private var choosing = false
 
-    private fun saveBackup() = later({ Core.backup() }) { bytes ->
-        if (bytes == null) return@later if (built) update { list.at } else login("The backup could not be made")
+    private fun saveBackup() {
+        // Making a key out of a password is slow on purpose, which a small device notices.
+        hint("Encrypting the backup…", 20_000)
+        later({ Core.backup() }) { made(it) }
+    }
+
+    private fun made(bytes: ByteArray?) {
+        hint?.let { root.removeView(it) }
+        if (bytes == null) return if (built) update { list.at } else login("The backup could not be made")
         held = bytes
         val file = { choose(Intent.ACTION_CREATE_DOCUMENT, SAVE) }
         if (chooses(Intent.ACTION_CREATE_DOCUMENT)) showMenu("Where to?", listOf(Entry("A file on this device") { file() }, Entry("A phone or PC in this network") { handOver(bytes) }), listOf())
@@ -710,7 +718,9 @@ class MainActivity : Activity(), Around {
 
     private fun restore(bytes: ByteArray) {
         val key = if (built && settings == null) row(list.at)?.key ?: "" else ""
+        hint("Opening the backup…", 20_000)
         later({ fields(Core.restore(bytes, key)) }) { (wrong, came) ->
+            hint?.let { root.removeView(it) }
             when {
                 wrong.isNotEmpty() -> {
                     // The file is kept, so that only the password has to be typed again.

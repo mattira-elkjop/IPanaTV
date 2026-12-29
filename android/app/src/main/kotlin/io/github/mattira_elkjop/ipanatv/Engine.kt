@@ -242,6 +242,8 @@ class Vlc(context: Context, view: SurfaceView, link: String, from: Long, ahead: 
                 media.release()
                 tracks(p)
                 if (first > 0) tuned(p, v)
+                // It can't be paused before it plays.
+                if (resting && first > 0 && p.isPlaying) p.pause()
             }
             if (first > 0 && time > 0) position = time
             if (p.length > 0) length = p.length
@@ -318,8 +320,13 @@ class Vlc(context: Context, view: SurfaceView, link: String, from: Long, ahead: 
     }
 
     override fun pause(on: Boolean) {
-        own.post { player?.let { if (!stopped) if (on) it.pause() else it.play() } }
+        own.post {
+            resting = on
+            player?.let { if (!stopped) if (on) it.pause() else it.play() }
+        }
     }
+
+    private var resting = false
 
     override fun seek(to: Long) {
         own.post { player?.let { if (!stopped) it.time = to } }
