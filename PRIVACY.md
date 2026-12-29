@@ -1,0 +1,35 @@
+# Privacy policy of IPanaTV
+
+Last changed: 29 December 2026
+
+IPanaTV is a media player for Windows and Android TV. It is free and open source, so everything said here can be checked in its [code](https://github.com/mattira-elkjop/IPanaTV). **The people who make it receive no data about you.** There are no accounts, no advertisements, no statistics and no servers of our own.
+
+## What stays on your device
+Your playlists with their links and logins, watch history, favourites, categories and settings are saved on your device, encrypted. If you delete the app's data, they are gone.
+
+## Whom the app contacts
+- **Your own provider**, and the servers named in your playlist: to fetch the playlist, the TV guide, pictures, descriptions and what you play. Your login goes only to your provider. Like every server on the internet, they see your IP address.
+- **GitHub**: to look for a new version and to download it. Nothing about you or your use is sent along. You can turn the check off in the settings.
+- **TVmaze or TMDB**, on Windows, only if you turn on **Look in public film databases**: they get the names of titles that lack a cover or description. This is off until you turn it on.
+- **Google Drive**, only if you turn on the sync and sign in: see below.
+
+These services handle what they receive by their own privacy policies.
+
+## Google Drive
+Syncing through Google Drive is a choice, and is off until you turn it on. It keeps your watch history the same on your devices.
+
+- **What the app can reach.** It asks Google for one permission only, `drive.appdata`: a hidden folder of its own in your Drive. It can't see, change or delete any other file of yours. It does not ask for your name, email address or contacts.
+- **What it stores there.** One file with your watch history, favourites, categories and most settings. Your playlists' links and logins are in it only if you turn that on yourself.
+- **How it is protected.** The file is encrypted with your sync password before it leaves your device. Neither Google nor we can read it, and nobody can bring the password back.
+- **What it is used for.** Only for showing you the same on your own devices. It is never sold, shared, used for advertising, or given to anyone else.
+- **The access to your Drive** is kept encrypted on your device. It goes nowhere but to Google.
+
+### Stopping and deleting
+- Turning the sync off in the app gives the access back to Google. Your other devices may then have to sign in again. You can also remove the access at <https://myaccount.google.com/connections>.
+- The file stays in your Drive, for your other devices. To delete it, open Google Drive on a computer, then **Settings**, **Manage apps**, and choose **Delete hidden app data** for IPanaTV.
+
+## Backup files and syncing through a folder
+Both are encrypted with your password and are written only to where you choose. A backup has your playlists' links and logins in it, on Windows only if you leave that ticked. If the place you choose belongs to a service such as OneDrive, that service stores the encrypted file.
+
+## Changes and questions
+Changes to this policy are made on this page, and its [history](https://github.com/mattira-elkjop/IPanaTV/commits/main/PRIVACY.md) shows them all. Ask questions in the [issues](https://github.com/mattira-elkjop/IPanaTV/issues), which are public, so leave out links and logins.

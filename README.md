@@ -34,6 +34,8 @@ Links and logins are encrypted on your computer and are sent only to your own pr
 
 If you turn on **Backup and sync**, the watch history, favourites, categories and settings are encrypted with your own password and written to the folder that you choose. Links and logins go along only if you tick that. Nobody can open it without the password, and nobody can bring that back.
 
+The [privacy policy](PRIVACY.md) has all of this in detail, also for Google Drive.
+
 If you turn on **Look in public film databases** in Settings, the names of titles without a cover or description of their own are sent to [TVmaze](https://www.tvmaze.com), or to [TMDB](https://www.themoviedb.org) if you add your own key. It is off until you do. Your playlist, links, logins and history are never sent. This product uses the TMDB API but is not endorsed or certified by TMDB.
 
 ## Install
