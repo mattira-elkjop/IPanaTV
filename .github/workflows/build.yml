@@ -33,7 +33,7 @@ jobs:
           retention-days: 1
   # A version that has no release yet gets one.
   release:
-    needs: [windows, cloud]
+    needs: [windows, cloud, android]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
@@ -46,12 +46,33 @@ jobs:
         with:
           name: package
           path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: IPanaTV-Android
+          path: tv
+      # An ID that Google does not know would leave everyone without the sync. This begins a sign-in, which
+      # nobody finishes: waiting for the user is the right answer, and only a good ID and secret get it.
+      - env:
+          ID: ${{ secrets.GOOGLE_ID }}
+          SECRET: ${{ secrets.GOOGLE_SECRET }}
+        run: |
+          if [ -z "$ID" ]; then echo "Without Google Drive"; exit 0; fi
+          ask() { curl -sS --retry 3 --max-time 30 "https://oauth2.googleapis.com/$1" "${@:2}"; }
+          begun=$(ask device/code --data-urlencode "client_id=$ID" -d scope=https://www.googleapis.com/auth/drive.appdata)
+          device=$(jq -r '.device_code // empty' <<< "$begun")
+          if [ -z "$device" ]; then echo "Google refuses the ID: $(jq -r '.error, .error_description' <<< "$begun")"; exit 1; fi
+          echo "::add-mask::$device"
+          answer=$(ask token --data-urlencode "client_id=$ID" --data-urlencode "client_secret=$SECRET" --data-urlencode "device_code=$device" -d grant_type=urn:ietf:params:oauth:grant-type:device_code | jq -r .error)
+          echo "Google says: $answer"
+          [ "$answer" = authorization_pending ]
       - run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           if gh release view "v$version" >/dev/null 2>&1; then echo "v$version is already released"; exit 0; fi
           awk -v v="## $version" '$0 == v {on=1; next} /^## /{on=0} on' CHANGELOG.md > notes.md
           printf '\n**"Windows protected your PC"?** The app has no paid signature, so Windows warns the first time. Choose **More info**, then **Run anyway**. To avoid the message, right-click the zip file before unpacking it, choose **Properties** and tick **Unblock**.\n' >> notes.md
-          gh release create "v$version" "dist/IPanaTV-$version.zip" --target "$GITHUB_SHA" --title "IPanaTV $version" --notes-file notes.md
+          tv="IPanaTV-TV-$version.apk"
+          mv tv/app-universal-release.apk "$tv"
+          gh release create "v$version" "dist/IPanaTV-$version.zip" "$tv" --target "$GITHUB_SHA" --title "IPanaTV $version" --notes-file notes.md
   # The same steps as a Claude Code cloud session, so that those keep working.
   cloud:
     runs-on: ubuntu-latest

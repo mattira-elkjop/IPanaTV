@@ -32,7 +32,7 @@ A light IPTV player for Windows 10 and 11 (64-bit). The VLC engine is included, 
 ## Privacy
 Links and logins are encrypted on your computer and are sent only to your own provider. Covers and logos come from the image servers named in your playlist; you can turn them off in Settings, **Covers and texts**. Descriptions of programmes come from your TV guide. For those of films, series and episodes, for the names of series whose titles have none, and for the end of your subscription, your own provider is asked with the login you already use there. The answers are kept encrypted, and you can turn descriptions off in the same place. To look for a new version the app asks GitHub for the latest release, without sending anything about you; you can turn that off in Settings, **Updates**. Nothing else is sent anywhere.
 
-If you turn on **Backup and sync**, the watch history, favourites, categories and settings are encrypted with your own password and written to the folder that you choose. Links and logins go along only if you tick that. Nobody can open it without the password, and nobody can bring that back.
+If you turn on **Backup and sync**, the watch history, favourites, categories and settings are encrypted with your own password and written to the folder that you choose, or to a hidden folder of the app's own in your Google Drive. The app can reach nothing else in the Drive. Links and logins go along only if you tick that. Nobody can open it without the password, and nobody can bring that back.
 
 The [privacy policy](PRIVACY.md) has all of this in detail, also for Google Drive.
 
@@ -40,6 +40,8 @@ If you turn on **Look in public film databases** in Settings, the names of title
 
 ## Install
 Download `IPanaTV-<version>.zip` from the [latest release](https://github.com/mattira-elkjop/IPanaTV/releases/latest), unpack it anywhere and start `IPanaTV.exe`. Keep the `vlc` folder next to it.
+
+For Android TV and Google TV there is a trial of the app on the same page, `IPanaTV-TV-<version>.apk`. See [its notes](android/README.md).
 
 The app tells when there is a new version and installs it if you want, also automatically after you close it.
 

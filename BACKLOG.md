@@ -4,7 +4,6 @@ Ideas for IPanaTV that are not built yet. Roughly in the suggested order within 
 Everything must keep to the rules in `CLAUDE.md`: private, light, and with nothing else to install.
 
 ## Everyday use
-- **Google Drive for real**: the sync through the user's own Drive is built, and tried against a made-up server only. It needs an ID that the owner makes at Google (type "TVs and Limited Input devices", access `drive.appdata` only), given to GitHub Actions as the secrets `GOOGLE_ID` and `GOOGLE_SECRET`. While the project's status at Google is "Testing", a sign-in ends after 7 days
 - **Reminders while the app is closed**: now they come only while it is open
 - **Import the watch history from another app's backup file**: resume points, watched titles and favourites, matched to the playlist by the provider's number in the address, then by title. First find out from a real backup what it holds. It contains the login, so never commit one. An import only adds: what this app knows already stays
 - **Mini player**: a small video window that stays on top
@@ -44,7 +43,7 @@ Keeping the device awake:
 Where it is written, chosen by the user and possible to change for each recording:
 - A folder on the device, or a USB drive or memory card
 - A network share (SMB)
-- A cloud drive such as Google Drive, in pieces that can go on after a break. This shares its sign-in with the backup described above
+- A cloud drive such as Google Drive, in pieces that can go on after a break. This shares its sign-in with the sync
 - Addresses and logins of these are kept encrypted on the device only, like the playlist's, and never in the repository
 
 Room, which a stick or a Chromecast has very little of:

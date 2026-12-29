@@ -18,7 +18,7 @@ A light Windows IPTV player in Rust: egui for the window, libVLC (loaded from `v
 
 ## Versions
 - Ideas are kept in `BACKLOG.md`. Move them to `CHANGELOG.md` when they are built.
-- For a new version: raise it in `Cargo.toml` and `icon.rc`, make `icon.o` again, run `cargo update -w`, and describe it in `CHANGELOG.md`. A push to `main` with a version that has no release yet makes one (`.github/workflows/build.yml`). The app updates itself from the latest release and needs the asset `IPanaTV-<version>.zip`.
+- For a new version: raise it in `Cargo.toml` and `icon.rc`, make `icon.o` again, run `cargo update -w`, and describe it in `CHANGELOG.md`. A push to `main` with a version that has no release yet makes one (`.github/workflows/build.yml`). The app updates itself from the latest release and needs the asset `IPanaTV-<version>.zip`. The release has the TV app too, and is only made when Google accepts the project's ID. After it, put that APK's link, SHA-256 and size into `android/latest.json`.
 
 ## Commands
 - Windows: `cargo test`, `cargo build --profile quick` (fast, for trying changes), `tools\package.ps1` (release folder and zip in `dist\`).
