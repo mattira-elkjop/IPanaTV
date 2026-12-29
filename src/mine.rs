@@ -21,7 +21,8 @@ pub enum Ask {
     Rename(String),
     /// The name in the TV guide of the channel with this key.
     Channel(String),
-    Programme,
+    /// Looks for these words in the TV guide.
+    Programme(String),
     Backup,
     Restore,
     Sync(Place),
@@ -42,8 +43,12 @@ pub struct Dialog {
 }
 
 impl Dialog {
-    pub fn new(ask: Ask) -> Self {
-        let text = if let Ask::Rename(name) = &ask { name.clone() } else { String::new() };
+    pub fn new(mut ask: Ask) -> Self {
+        let text = match &mut ask {
+            Ask::Rename(name) => name.clone(),
+            Ask::Programme(words) => std::mem::take(words),
+            _ => String::new(),
+        };
         Self { ask, text, problem: String::new(), logins: true, ready: false, found: Default::default() }
     }
 }
@@ -79,7 +84,7 @@ pub fn pick_folder(window: isize) -> Option<std::path::PathBuf> {
         let mut ask: BROWSEINFOW = std::mem::zeroed();
         ask.hwndOwner = window as _;
         ask.lpszTitle = title.as_ptr();
-        ask.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+        ask.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX;
         let chosen = SHBrowseForFolderW(&ask);
         if chosen.is_null() {
             return None;
@@ -227,7 +232,7 @@ impl App {
         let look = self.look;
         let (mut open, mut acts) = (true, vec![]);
         let modal = egui::Modal::new(egui::Id::unique("asking")).show(ctx, |ui| {
-            ui.set_width(if matches!(d.ask, Ask::Programme | Ask::Channel(_)) { 560.0 } else { 440.0 });
+            ui.set_width(if matches!(d.ask, Ask::Programme(_) | Ask::Channel(_)) { 560.0 } else { 440.0 });
             ui.spacing_mut().item_spacing.y = 8.0;
             open = self.ask_in(ui, &look, &mut d, &mut acts);
         });
@@ -245,7 +250,7 @@ impl App {
             Ask::Folder(_) => ("A new category of your own", "Right-click a title to put it in.", "Its name", "Make it"),
             Ask::Rename(_) => ("Rename the category", "", "Its name", "Save"),
             Ask::Channel(_) => ("The channel's name in the TV guide", "The likely ones come first.", "Search by name", ""),
-            Ask::Programme => ("Search the TV guide", "Looks in all channels that you can see: what is on, what comes, and what can still be watched.", "Words of the title", ""),
+            Ask::Programme(_) => ("Search the TV guide", "Looks in all channels that you can see: what is on, what comes, and what can still be watched.", "Words of the title", ""),
             Ask::Backup => ("Save a backup", "One file with your favourites, categories, watch history and settings, encrypted with this password. It opens on every device with IPanaTV. Nobody can bring the password back if you forget it.", "A password of at least 8 characters", "Save as…"),
             Ask::Restore => ("Restore a backup", "What is missing here comes back. What you have watched since stays as it is.", "The password of the backup", "Choose the file…"),
             Ask::Sync(_) => ("A password for syncing", "At least 8 characters, and the same on all your devices. Everything is encrypted with it before it leaves this computer. Nobody can bring it back if you forget it.", "The password", "Turn it on"),
@@ -270,7 +275,7 @@ impl App {
             ui.checkbox(&mut d.logins, "Include the playlists with their links and logins").on_hover_text("Then another device needs nothing else. They are encrypted like the rest");
         }
         match &d.ask {
-            Ask::Programme => return self.found_programmes(ui, look, d, acts),
+            Ask::Programme(_) => return self.found_programmes(ui, look, d, acts),
             Ask::Channel(key) => return self.guide_names_in(ui, look, key, &d.text, acts),
             _ => {}
         }
@@ -345,7 +350,7 @@ impl App {
             }
             Ask::Sync(place) => self.sync.turn_on(&mut self.lib, place.clone(), &d.text, d.logins)?,
             Ask::Anew => self.sync.begin_anew(&d.text)?,
-            Ask::Channel(_) | Ask::Programme => {}
+            Ask::Channel(_) | Ask::Programme(_) => {}
         }
         Ok(true)
     }
@@ -519,7 +524,7 @@ impl App {
         let Some(text) = self.typed_number() else { return };
         let look = self.look;
         egui::Area::new(egui::Id::unique("number")).anchor(egui::Align2::CENTER_TOP, [0.0, 60.0]).order(egui::Order::Foreground).show(ctx, |ui| {
-            egui::Frame::popup(ui.style()).inner_margin(14).show(ui, |ui| ui.label(RichText::new(text).font(bold(22.0)).color(look.text)));
+            egui::Frame::popup(ui.style()).inner_margin(14).show(ui, |ui| ui.add(Label::new(RichText::new(text).font(bold(22.0)).color(look.text)).extend()));
         });
     }
 
@@ -568,9 +573,9 @@ impl App {
         }
         crate::settings::title(ui, &look, "Times of the TV guide");
         ui.horizontal(|ui| {
-            ui.label("Move all of them by");
+            ui.label("All channels");
             let now = self.settings.guide_shift;
-            egui::ComboBox::from_id_salt("shift").width(170.0).selected_text(shift_name(now)).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("shift").width(170.0).height(360.0).selected_text(shift_name(now)).show_ui(ui, |ui| {
                 if let Some(Some(m)) = shift_choice(ui, Some(now), None) {
                     self.settings.guide_shift = m;
                 }
@@ -591,7 +596,7 @@ impl App {
         }
         crate::settings::title(ui, &look, "Search");
         if look::small_button(ui, &look, "Search the TV guide…").clicked() {
-            self.ask(Ask::Programme);
+            self.ask(Ask::Programme(String::new()));
         }
     }
 

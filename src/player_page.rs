@@ -1127,7 +1127,7 @@ impl App {
                 add(ui);
             });
         };
-        row(ui, "Sound comes", &mut |ui| {
+        row(ui, "Sound", &mut |ui| {
             for (by, text) in [(-100, "−0.1 s"), (100, "+0.1 s")] {
                 if look::small_button(ui, look, text).on_hover_text("When the voices do not fit the lips. It counts for this title").clicked()
                     && let Some(p) = &mut self.playing
@@ -1199,7 +1199,7 @@ impl App {
         let Some(row) = row.filter(|r| self.is_channel(*r)) else { return };
         (self.selected, self.scroll_to) = (Some(row), Some(row));
         // Beside a film the number only finds the channel.
-        if self.playing.as_ref().is_some_and(|p| p.live) {
+        if self.playing.as_ref().is_some_and(|p| p.live || p.replay.is_some()) {
             self.act(Act::Play { row, start: Start::Resume });
         }
     }

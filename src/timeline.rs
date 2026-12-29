@@ -31,7 +31,7 @@ impl App {
             (self.guide_from, self.programme) = (None, None);
         }
         if look::icon_button(ui, &look, Icon::Search, "Search the TV guide", false, 32.0).clicked() {
-            self.ask(crate::mine::Ask::Programme);
+            self.ask(crate::mine::Ask::Programme(String::new()));
         }
         ui.add_space(6.0);
     }

@@ -357,7 +357,7 @@ impl App {
             acts.push(Act::Show(View::All));
         }
         for f in self.folders() {
-            let button = look::entry(ui, &look, &f.name, &look::count(f.titles.len()), here == View::Own(f.name.clone()), height).on_hover_text("Your own category. Right-click a title to put it in or take it out");
+            let button = look::entry(ui, &look, &f.name, "Yours", here == View::Own(f.name.clone()), height).on_hover_text("Your own category. Right-click a title to put it in or take it out");
             if button.clicked() {
                 acts.push(Act::Show(View::Own(f.name.clone())));
             }
@@ -497,18 +497,18 @@ impl App {
             egui::ScrollArea::vertical().max_height(420.0).show_rows(ui, 32.0, shown.len() + 2 + self.folders().len(), |ui, range| {
                 for n in range {
                     let (name, count, view) = match n {
-                        0 => ("All channels", self.titles(Section::Live), View::All),
-                        1 => ("Favourite channels", self.favourites.iter().filter(|r| self.section_of(**r) == Section::Live).count(), View::Favourites),
+                        0 => ("All channels", look::count(self.titles(Section::Live)), View::All),
+                        1 => ("Favourite channels", look::count(self.favourites.iter().filter(|r| self.section_of(**r) == Section::Live).count()), View::Favourites),
                         n if n - 2 < self.folders().len() => {
                             let f = &self.folders()[n - 2];
-                            (f.name.as_str(), f.titles.len(), View::Own(f.name.clone()))
+                            (f.name.as_str(), "Yours".into(), View::Own(f.name.clone()))
                         }
                         n => {
                             let g = &self.playlist.groups[shown[n - 2 - self.folders().len()]];
-                            (g.name.as_str(), g.count(Section::Live), View::Group(g.name.clone()))
+                            (g.name.as_str(), if self.is_shut(&g.name) { "PIN".into() } else { look::count(g.count(Section::Live)) }, View::Group(g.name.clone()))
                         }
                     };
-                    if look::entry(ui, &look, name, &look::count(count), self.view == view, 32.0).clicked() {
+                    if look::entry(ui, &look, name, &count, self.view == view, 32.0).clicked() {
                         acts.push(if view == View::Favourites { Act::Part(Section::Live) } else { Act::Show(view) });
                     }
                 }
@@ -677,6 +677,9 @@ impl App {
             });
             if look::small_button(ui, &look, "Search in everything").clicked() {
                 acts.push(Act::Section(Section::All));
+            }
+            if self.section() == Section::Live && !self.guide.is_empty() && look::small_button(ui, &look, "Search the programmes").clicked() {
+                acts.push(Act::Ask(Ask::Programme(self.search.clone())));
             }
         });
     }

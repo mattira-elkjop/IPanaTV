@@ -670,6 +670,10 @@ impl App {
         if matches!(act, Act::Play { .. } | Act::Select(_)) && self.entered.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) {
             return;
         }
+        // The other devices learn of it soon.
+        if !matches!(act, Act::Open(_) | Act::Back | Act::Season(_) | Act::Show(_) | Act::Section(_) | Act::Select(_) | Act::Part(_) | Act::Programme(_) | Act::Play { .. } | Act::PlayItem(..) | Act::Only(_) | Act::Ask(_) | Act::Dialog(_)) {
+            self.sync.soon();
+        }
         match act {
             Act::Open(show) => {
                 let search = std::mem::take(&mut self.search);
@@ -889,6 +893,10 @@ impl App {
             }
             Act::LockNow => {
                 self.lib.lock();
+                let shut = self.playing_item().is_some_and(|n| self.is_shut(&self.playlist.groups[self.playlist.item(n).group].name));
+                if self.must_unlock() || shut {
+                    self.close_player();
+                }
                 self.arrange();
                 self.update_rows();
             }

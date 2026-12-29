@@ -75,10 +75,25 @@ impl App {
                     Row::Item(n) => self.about_film(ui, n, acts),
                     Row::Past(_) | Row::File(_) | Row::Season(_) => {
                         ui.add(Label::new(RichText::new(self.title_of(row)).font(bold(18.0)).color(look.text)).wrap());
-                        if let Row::File(_) = row {
-                            self.buttons(ui, row, acts);
-                        } else {
-                            ui.weak("This title is no longer in your playlist.");
+                        let at = self.selected.unwrap_or(0);
+                        match self.replay_key(&self.key_of(row), "", 0) {
+                            _ if matches!(row, Row::File(_)) => self.buttons(ui, row, acts),
+                            // A programme that the provider has kept.
+                            Some(_) if self.playing.as_ref().is_some_and(|p| p.key == self.key_of(row)) => {}
+                            Some(_) => {
+                                let resume = self.history.get(&self.key_of(row)).and_then(Watched::resume);
+                                ui.horizontal_wrapped(|ui| {
+                                    let text = resume.map_or("Play".to_string(), |ms| format!("Resume at {}", data::clock(ms)));
+                                    if look::button(ui, &look, Some(Icon::Play), &text, true).clicked() {
+                                        acts.push(Act::Play { row: at, start: Start::Resume });
+                                    }
+                                    if resume.is_some() && look::button(ui, &look, None, "Start over", false).clicked() {
+                                        acts.push(Act::Play { row: at, start: Start::Beginning });
+                                    }
+                                });
+                            }
+                            None if ipanatv_core::past::read_key(&self.key_of(row)).is_some() => drop(ui.weak("Your provider does not keep this programme any more.")),
+                            None => drop(ui.weak("This title is no longer in your playlist.")),
                         }
                     }
                 }

@@ -371,8 +371,10 @@ impl Library {
         if !self.can_replay(item, start, now()) {
             return None;
         }
+        // What is still on has nothing yet after the live moment.
+        let from = (start + at.max(0) / 1000).min(now() - 30).max(start);
         // The times on screen are the right ones, also where the user has moved them.
-        let (url, begins) = past::link(&self.playlist, &self.account, &self.kept, item, start + at.max(0) / 1000, stop, now())?;
+        let (url, begins) = past::link(&self.playlist, &self.account, &self.kept, item, from, stop, now())?;
         Some(Replay { key, title: title.into(), url, item, from: ((begins - start) * 1000).max(0), length: (stop - start) * 1000 })
     }
 
@@ -1238,7 +1240,7 @@ impl Library {
                 _ => vec![],
             },
             View::Own(name) => self.folders().iter().find(|f| f.name == *name).map(|f| self.find_all(&f.titles)).unwrap_or_default().into_iter().filter(|r| self.section().has(self.section_of(*r)) && self.is_open(*r) && data::has_words(&self.title_of(*r).to_lowercase(), &words)).collect(),
-            View::Favourites => self.favourites.iter().copied().filter(|r| self.is_open(*r) && self.part.has(self.section_of(*r)) && data::has_words(&self.title_of(*r).to_lowercase(), &words)).collect(),
+            View::Favourites => self.favourites.iter().copied().filter(|r| self.part.has(self.section_of(*r)) && data::has_words(&self.title_of(*r).to_lowercase(), &words)).collect(),
             View::Show(s) => {
                 let show = &self.playlist.shows[*s];
                 let fits = |e: &&shows::Episode| words.is_empty() || data::has_words(&self.playlist.item(e.item as usize).title.to_lowercase(), &words);
@@ -1322,7 +1324,8 @@ impl Library {
         self.hidden = self.playlist.groups.iter().map(|g| picks.hidden.contains(&g.name)).collect();
         let closed = self.has_pin() && !self.unlocked;
         self.shut = self.playlist.groups.iter().map(|g| closed && picks.locked.contains(&g.name)).collect();
-        let favourites = self.find_all(&picks.favourites);
+        // Not even their number tells about those that wait for the PIN.
+        let favourites = self.find_all(&picks.favourites).into_iter().filter(|r| self.is_open(*r)).collect();
         self.numbered = self.playlist.items().take(200).any(|i| order::number(i.url).is_some());
         self.favourites = favourites;
     }

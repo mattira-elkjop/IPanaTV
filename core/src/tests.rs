@@ -1847,6 +1847,13 @@ fn a_tv_with_a_pin_and_the_past() {
     assert_eq!(tv.carry(2, false), 2, "not above the user's own");
     assert_eq!((tv.choose_side(3), tv.side_at(0), tv.guide_name().as_str()), (0, 3, "News 0"));
     // A lock asks for a PIN first, and then does what was meant.
+    let first = tv.lib.rows[0];
+    let key = tv.lib.key_of(first);
+    if !tv.lib.is_favourite(first) {
+        tv.lib.toggle_favourite(&key, "One");
+        tv.lib.arrange();
+    }
+    let stars = tv.lib.favourites.len();
     tv.menu_of_side(3);
     assert_eq!(pick(&mut tv, "Lock with a PIN", 0), Then::Ask);
     assert!(tv.question().digits && tv.answer("1", 0).is_err() && tv.answer("2580", 0).is_ok());
@@ -1856,6 +1863,8 @@ fn a_tv_with_a_pin_and_the_past() {
     assert_eq!((sides(&tv)[0].as_str(), sides(&tv)[3].as_str()), ("All channels 2", "News 0 PIN"));
     tv.choose_side(3);
     assert_eq!((tv.is_shut(), tv.lib.rows.len()), (true, 0));
+    assert_eq!(tv.lib.favourites.len(), stars - 1, "the count would tell of a locked favourite");
+    assert!(tv.lib.picks.0[&tv.lib.account.id].has(&key), "and it is still a favourite");
     // Neither the menu nor the settings lead round it.
     tv.menu_of_side(3);
     assert_eq!(pick(&mut tv, "Open it without", 0), Then::Ask);
@@ -1879,6 +1888,9 @@ fn a_tv_with_a_pin_and_the_past() {
     assert!(!p.live && p.url.contains("/timeshift/u/p/60/") && p.length == 3_600_000 && p.from == Some(0) && p.title.ends_with(": Earlier"), "{p:?}");
     let (url, from) = tv.replay_at(&p.key, 0, 1_830_000).unwrap();
     assert!(url.contains("/30/") && from == 1_800_000, "{url} {from}");
+    // A jump past the live moment ends just before it.
+    let on = tv.lib.replay(0, "Now", t - 600, t + 600, 1_100_000).unwrap();
+    assert!((500_000..=660_000).contains(&on.from), "{}", on.from);
     // Whole minutes only: a small jump ahead goes to the next one, and one back to the one before.
     assert_eq!((tv.replay_at(&p.key, 1_810_000, 1_840_000).unwrap().1, tv.replay_at(&p.key, 1_830_000, 1_820_000).unwrap().1), (1_860_000, 1_800_000));
     tv.record(&p.key, &p.title, false, 1_830_000, p.length);
