@@ -9,7 +9,7 @@ use crate::library::{self, Library, Line, Replay, Row, View, count};
 use crate::names::{Names, Wanted};
 use crate::order::{self, Loved, Only, Order, Sort};
 use crate::skip::{Chapter, Part, Skip};
-use crate::store::{self, LIVE_BUFFERS, REFRESH_HOURS, Reminder, SHIFT_MOST, SHIFT_STEP, Watched, refresh_name, shift_name};
+use crate::store::{self, Follow, LIVE_BUFFERS, REFRESH_HOURS, Reminder, SHIFT_MOST, SHIFT_STEP, Watched, refresh_name, shift_name};
 use crate::sync::{self, Change, Sync};
 use crate::themes::{Colours, THEMES};
 use crate::{now, shows, subscription, when};
@@ -89,6 +89,8 @@ enum Asked {
     /// A channel's name in the TV guide.
     Channel(usize),
     Programme,
+    /// Words to follow, in the category of this name or in all.
+    Follow(String),
     Sync,
     /// A new password, because the old one is forgotten.
     Anew,
@@ -178,6 +180,11 @@ pub enum Deed {
     Play { row: usize, begin: bool },
     Favourite(Row),
     MoveFavourite { row: usize, to: usize },
+    /// The menu with the words of a channel's name: those that are ticked, and whether only its
+    /// category counts.
+    Words { item: usize, on: Vec<String>, here: bool },
+    Follow(Follow),
+    Unfollow(Follow),
     /// Playlist items, and whether they are watched.
     Mark(Vec<usize>, bool),
     Forget(String),
@@ -314,6 +321,9 @@ const TIMES: &str = "Move its times in the TV guide";
 const STAR: char = '☆';
 const STAR_FULL: char = '★';
 const FOLDERS: &str = "Put into my categories";
+/// Before what can be ticked. The menu stays open and the screen keeps its place in it.
+const OFF: &str = "+  ";
+const ON: &str = "✓  ";
 const KEPT: [&str; 5] = [PAST, VOLUME, GUIDE, TIMES, FOLDERS];
 
 /// All that the guide can be moved by, in minutes.
@@ -334,6 +344,7 @@ fn question(asked: &Asked) -> Question {
         Asked::Rename(_) => ("New name of the category", "", false, false),
         Asked::Channel(_) => ("Find the channel in the TV guide", "", false, false),
         Asked::Programme => ("Search the TV guide", "Looks in all channels that you can see.", false, false),
+        Asked::Follow(_) => ("Words to follow", "Every live channel with all of these words in its name is then among your favourites, for as long as your provider lists it.", false, false),
         Asked::Sync => ("A password for syncing", "At least 8 characters, and the same on all your devices. Everything is encrypted with it before it leaves this device, so Google can't read it. Nobody can bring it back if you forget it. Your playlists' links and logins stay on this device, unless you turn that on afterwards.", false, false),
         Asked::Anew => ("A new password for syncing", "What is in the Drive is replaced with what this device knows. Enter the new password on your other devices too: they then add what only they know.", false, false),
         Asked::Backup(true) => ("A password for the file", "At least 8 characters. The file has your playlists with their logins, favourites, categories and watch history, encrypted with this password. Nobody can bring it back if you forget it.", false, false),
@@ -609,7 +620,7 @@ impl Tv {
         let live = self.lib.section() == Section::Live;
         let mut all = vec![];
         // It stays in place when the last one is taken out of it.
-        if self.loved() > 0 || self.lib.view == View::Favourites {
+        if self.lib.has_favourites(self.lib.section()) || self.lib.view == View::Favourites {
             all.push(Spot::Loved);
         }
         if !live || self.lib.settings.recent {
@@ -1274,6 +1285,12 @@ impl Tv {
                 self.update();
                 Then::Lists(row)
             }
+            Asked::Follow(group) => {
+                self.follow(Follow::new(text, &group))?;
+                self.update();
+                self.sync.soon();
+                Then::Lists(row)
+            }
             Asked::Channel(item) => {
                 self.offers = self.guide_offers(item, text);
                 if self.offers.is_empty() {
@@ -1433,6 +1450,36 @@ impl Tv {
         all
     }
 
+    /// How many channels these words find now, for a menu.
+    fn follow_offer(&self, name: &str, follow: Follow) -> Offer {
+        Offer { name: format!("{name} {}  ·  {} now", follow.text(), count(self.lib.found_by(&follow).len())), what: Deed::Follow(follow) }
+    }
+
+    fn unfollow_offers<'a>(&self, all: impl IntoIterator<Item = &'a Follow>) -> Vec<Offer> {
+        all.into_iter().map(|f| Offer { name: format!("Stop following {}  ·  {} now", f.text(), count(self.lib.found_by(f).len())), what: Deed::Unfollow(f.clone()) }).collect()
+    }
+
+    /// The words of a channel's name to tick, so that nothing has to be typed with a remote control.
+    /// What does it is always the first, so that no other entry changes its place.
+    fn word_offers(&self, item: usize, on: &[String], here: bool) -> Vec<Offer> {
+        let group = &self.lib.playlist.groups[self.lib.playlist.item(item).group].name;
+        let only = if here { group.as_str() } else { "" };
+        let again = |on: Vec<String>, here| Deed::Words { item, on, here };
+        let tick = |is: bool, name: &str| format!("{}{name}", if is { ON } else { OFF });
+        let mut all = vec![match on {
+            [] => Offer { name: "Choose the words that have to be in the name".into(), what: again(vec![], here) },
+            _ => self.follow_offer("Follow", Follow::new(&on.join(" "), only)),
+        }];
+        for word in self.lib.words_of(item) {
+            let is = on.contains(&word);
+            let then = if is { on.iter().filter(|w| **w != word).cloned().collect() } else { on.iter().cloned().chain([word.clone()]).collect() };
+            all.push(Offer { name: tick(is, &word), what: again(then, here) });
+        }
+        all.push(Offer { name: tick(here, &format!("Only in {group}")), what: again(on.into(), !here) });
+        all.push(ask("Type the words…", Asked::Follow(only.into())));
+        all
+    }
+
     /// What belongs to a channel for good, each in a menu of its own.
     fn channel_offers(&self, n: usize) -> Vec<Offer> {
         let (key, mut all) = (self.lib.key_of(Row::Item(n)), vec![]);
@@ -1500,9 +1547,18 @@ impl Tv {
         if let Some(pick) = lib.title_at(r) {
             offer(FOLDERS, Deed::More(self.folder_offers(&lib.key_of(pick), lib.title_of(pick))));
         }
-        if lib.can_move_favourites() {
-            let last = lib.rows.len() - 1;
-            let places = [(r > 1, "Move to the top", 0), (r > 0, "Move up", r.saturating_sub(1)), (r < last, "Move down", r + 1)];
+        if let Some(n) = item.filter(|n| lib.playlist.item(*n).is_live()) {
+            all.extend(self.unfollow_offers(lib.follows_of(n)));
+            // The words that were searched for are the likely ones.
+            let typed = Follow::new(&lib.search, "");
+            if self.searching && typed.is_enough() && !lib.follows().contains(&typed) {
+                all.push(self.follow_offer("Follow", typed));
+            }
+            all.push(Offer { name: "Follow events like this".into(), what: Deed::More(self.word_offers(n, &[], true)) });
+        }
+        let mut offer = |name: &str, what: Deed| all.push(Offer { name: name.into(), what });
+        if lib.can_move(r) {
+            let places = [(r > 1, "Move to the top", 0), (r > 0, "Move up", r.saturating_sub(1)), (lib.can_move(r + 1), "Move down", r + 1)];
             let more: Vec<Offer> = places.iter().filter(|p| p.0).map(|p| Offer { name: p.1.into(), what: Deed::MoveFavourite { row: r, to: p.2 } }).collect();
             if !more.is_empty() {
                 offer("Move in the list", Deed::More(more));
@@ -1595,6 +1651,13 @@ impl Tv {
                 all.push(Offer { name: TIMES.into(), what: Deed::More(self.shift_offers(None, name, "As in the settings")) });
             }
         }
+        if lib.section() == Section::Live {
+            let group = self.group_at(n).and_then(|n| shown.get(n)).map_or(String::new(), |g| lib.playlist.groups[*g].name.clone());
+            all.push(ask("Follow events by words…", Asked::Follow(group)));
+            if !lib.follows().is_empty() {
+                all.push(Offer { name: format!("What you follow ({})", lib.follows().len()), what: Deed::More(self.unfollow_offers(lib.follows())) });
+            }
+        }
         if lib.has_pin() && lib.unlocked {
             all.push(Offer { name: "Lock again now".into(), what: Deed::LockNow });
         }
@@ -1630,6 +1693,12 @@ impl Tv {
         beside
     }
 
+    fn follow(&mut self, follow: Follow) -> Result<(), String> {
+        self.lib.follow(follow.clone())?;
+        self.note = format!("{} is among the favourites of Live from now on, {} found now", follow.text(), library::counted(self.lib.found_by(&follow).len(), "channel"));
+        Ok(())
+    }
+
     fn move_category(&mut self, from: usize, to: usize) {
         let names: Vec<String> = self.lib.groups.iter().map(|g| self.lib.playlist.groups[*g].name.clone()).collect();
         self.lib.own_picks().move_category(&names.iter().map(String::as_str).collect::<Vec<_>>(), from, to);
@@ -1650,6 +1719,15 @@ impl Tv {
             Deed::More(more) => {
                 self.offers = more;
                 return Then::Menu;
+            }
+            Deed::Words { item, on, here } => {
+                self.offers = self.word_offers(item, &on, here);
+                return Then::Menu;
+            }
+            Deed::Follow(follow) => self.follow(follow).unwrap_or_else(|e| self.note = e),
+            Deed::Unfollow(follow) => {
+                self.lib.unfollow(&follow);
+                self.note = format!("{} is not followed any more", follow.text());
             }
             Deed::Open(show) => return Then::Opened(self.open_show(show, row)),
             Deed::Play { row, begin } => return Then::Play(row, begin),

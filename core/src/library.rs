@@ -9,7 +9,7 @@ use crate::order::{self, Only, Sort};
 use crate::shows::{self, Progress};
 use crate::guide::{Found, Guide, Tuned};
 use crate::past::{self, Kept};
-use crate::store::{AllPicks, Downloads, Favourite, Folder, Gone, History, Known, Picks, Reminder, Settings, Watched};
+use crate::store::{AllPicks, Downloads, Favourite, Folder, Follow, Gone, History, Known, Picks, Reminder, Settings, Watched};
 use crate::{now, secret, when};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -31,7 +31,7 @@ pub enum View {
 }
 
 /// What a line of the list stands for, with its number in the playlist or in the history.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Row {
     Item(usize),
     Show(usize),
@@ -97,6 +97,8 @@ pub struct Library {
     pub picks: AllPicks,
     /// The favourites that are in the playlist.
     pub favourites: Vec<Row>,
+    /// Channels that are there because of their names, apart from those that are favourites themselves.
+    pub followed: Vec<usize>,
     /// Categories in the user's order, and by category whether it is hidden.
     pub groups: Vec<usize>,
     pub hidden: Vec<bool>,
@@ -1124,7 +1126,77 @@ impl Library {
 
     /// How many favourites a part of the playlist has.
     pub fn favourites_in(&self, part: Section) -> usize {
-        self.favourites.iter().filter(|r| part.has(self.section_of(**r))).count()
+        self.favourites.iter().filter(|r| part.has(self.section_of(**r))).count() + if part.has(Section::Live) { self.followed.len() } else { 0 }
+    }
+
+    /// Whether the favourites have a place in this part, also when nothing that is followed is on now.
+    pub fn has_favourites(&self, part: Section) -> bool {
+        self.favourites_in(part) > 0 || part.has(Section::Live) && !self.follows().is_empty()
+    }
+
+    // What is followed by the words in its name.
+
+    pub fn follows(&self) -> &[Follow] {
+        self.picks.0.get(&self.account.id).map_or(&[], |p| &p.follows)
+    }
+
+    /// The live channels that this would find now.
+    pub fn found_by(&self, follow: &Follow) -> Vec<usize> {
+        self.found_by_any(std::slice::from_ref(follow))
+    }
+
+    fn found_by_any(&self, all: &[Follow]) -> Vec<usize> {
+        // A category that the user has named may be hidden, but not one that waits for the PIN.
+        let by_group: Vec<Vec<&Follow>> = self.playlist.groups.iter().enumerate().map(|(n, g)| match () {
+            _ if g.count(Section::Live) == 0 || !self.open_to_all(n) => vec![],
+            _ => all.iter().filter(|f| f.is_enough() && if f.group.is_empty() { self.can_see(n) } else { f.group == g.name }).collect(),
+        }).collect();
+        if by_group.iter().all(Vec::is_empty) {
+            return vec![];
+        }
+        self.playlist.items().enumerate().filter(|(_, i)| i.is_live() && !by_group[i.group].is_empty()).filter(|(_, i)| {
+            let title = i.title.to_lowercase();
+            by_group[i.group].iter().any(|f| data::has_words(&title, &f.words))
+        }).map(|(n, _)| n).collect()
+    }
+
+    /// What is followed that has found this channel.
+    pub fn follows_of(&self, item: usize) -> Vec<&Follow> {
+        let i = self.playlist.item(item);
+        if !i.is_live() {
+            return vec![];
+        }
+        let title = i.title.to_lowercase();
+        self.follows().iter().filter(|f| (f.group.is_empty() || f.group == self.playlist.groups[i.group].name) && data::has_words(&title, &f.words)).collect()
+    }
+
+    /// The words of a channel's name to choose from, without times, dates and other numbers.
+    pub fn words_of(&self, item: usize) -> Vec<String> {
+        let mut had = HashSet::new();
+        let title = self.playlist.item(item).title;
+        title.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() > 1 && w.chars().any(char::is_alphabetic) && had.insert(w.to_lowercase())).map(str::to_string).collect()
+    }
+
+    /// Follows these words. Says what is wrong if that can't be.
+    pub fn follow(&mut self, follow: Follow) -> Result<(), &'static str> {
+        if !follow.is_enough() {
+            return Err("At least one word needs two letters or more");
+        }
+        if self.follows().contains(&follow) {
+            return Err("You follow that already");
+        }
+        let all = &mut self.own_picks().follows;
+        all.push(follow);
+        all.sort();
+        self.save_picks();
+        self.arrange();
+        Ok(())
+    }
+
+    pub fn unfollow(&mut self, follow: &Follow) {
+        self.own_picks().follows.retain(|f| f != follow);
+        self.save_picks();
+        self.arrange();
     }
 
     /// Whether a favourite series has new episodes that nobody has seen in the list yet.
@@ -1352,6 +1424,15 @@ impl Library {
         self.view == View::Favourites && (self.part == Section::Live || self.settings.loved == order::Loved::Own) && self.only == Only::Everything && self.search.trim().is_empty()
     }
 
+    /// Whether this row can be moved among them. What is followed comes after all of them.
+    pub fn can_move(&self, row: usize) -> bool {
+        self.can_move_favourites() && row < self.rows.len().saturating_sub(self.followed_here())
+    }
+
+    fn followed_here(&self) -> usize {
+        if self.view == View::Favourites && self.part.has(Section::Live) { self.followed.len() } else { 0 }
+    }
+
     /// Adds the programmes with the words searched for to what was found in the list: for each
     /// channel the one that is on or comes next. Call it after `update_rows`. With `only` nothing
     /// else stays.
@@ -1387,7 +1468,7 @@ impl Library {
             View::All if here => self.channels().collect(),
             View::Group(name) if here => self.playlist.groups.iter().position(|g| g.name == *name).map_or(vec![], |g| (0..self.playlist.len()).filter(|n| self.playlist.item(*n).group == g).map(Row::Item).filter_map(live).collect()),
             View::Own(name) if here => self.folders().iter().find(|f| f.name == *name).map_or(vec![], |f| self.find_all(&f.titles).into_iter().filter_map(live).collect()),
-            View::Favourites if self.part.has(Section::Live) => loved.clone(),
+            View::Favourites if self.part.has(Section::Live) => loved.iter().chain(&self.followed).copied().collect(),
             _ => return vec![],
         };
         let known: HashSet<usize> = all.iter().copied().collect();
@@ -1416,7 +1497,7 @@ impl Library {
                 _ => vec![],
             },
             View::Own(name) => self.folders().iter().find(|f| f.name == *name).map(|f| self.find_all(&f.titles)).unwrap_or_default().into_iter().filter(|r| self.section().has(self.section_of(*r)) && self.is_open(*r) && data::has_words(&self.title_of(*r).to_lowercase(), &words)).collect(),
-            View::Favourites => self.favourites.iter().copied().filter(|r| self.part.has(self.section_of(*r)) && data::has_words(&self.title_of(*r).to_lowercase(), &words)).collect(),
+            View::Favourites => self.favourites.iter().copied().chain(self.followed.iter().map(|n| Row::Item(*n))).filter(|r| self.part.has(self.section_of(*r)) && data::has_words(&self.title_of(*r).to_lowercase(), &words)).collect(),
             View::Show(s) => {
                 let show = &self.playlist.shows[*s];
                 let fits = |e: &&shows::Episode| words.is_empty() || data::has_words(&self.playlist.item(e.item as usize).title.to_lowercase(), &words);
@@ -1513,7 +1594,7 @@ impl Library {
             // One that waits for the PIN would ask for it each time.
             View::Group(name) => self.playlist.groups.iter().position(|g| g.name == *name).is_some_and(|g| self.playlist.groups[g].count(section) > 0 && self.can_see(g)),
             View::Own(name) => self.folders().iter().any(|f| f.name == *name),
-            View::Favourites => self.favourites_in(section) > 0,
+            View::Favourites => self.has_favourites(section),
             View::Continue => section != Section::Live || self.settings.recent,
             _ => true,
         };
@@ -1677,7 +1758,10 @@ impl Library {
         let closed = self.has_pin() && !self.unlocked;
         self.shut = self.playlist.groups.iter().map(|g| closed && picks.locked.contains(&g.name)).collect();
         // Not even their number tells about those that wait for the PIN.
-        let favourites = self.find_all(&picks.favourites).into_iter().filter(|r| self.is_open(*r)).collect();
+        let favourites: Vec<Row> = self.find_all(&picks.favourites).into_iter().filter(|r| self.is_open(*r)).collect();
+        let known: HashSet<Row> = favourites.iter().copied().collect();
+        let followed = self.found_by_any(&picks.follows).into_iter().filter(|n| !known.contains(&Row::Item(*n))).collect();
+        self.followed = followed;
         self.numbered = self.playlist.items().take(200).any(|i| order::number(i.url).is_some());
         self.favourites = favourites;
     }

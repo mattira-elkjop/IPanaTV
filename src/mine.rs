@@ -3,7 +3,7 @@
 use crate::guide::Found;
 use crate::look::{self, Look, bold, plain};
 use crate::player_page::Start;
-use crate::store::{Reminder, SHIFT_MOST, SHIFT_STEP, shift_name};
+use crate::store::{Follow, Reminder, SHIFT_MOST, SHIFT_STEP, shift_name};
 use crate::{Act, App, Row, View, now, when};
 use eframe::egui::{self, Key, Label, Margin, RichText, TextEdit, Ui, vec2};
 use ipanatv_core::drive::{self, Step};
@@ -23,11 +23,27 @@ pub enum Ask {
     Channel(String),
     /// Looks for these words in the TV guide.
     Programme(String),
+    /// Words to follow.
+    Follow {
+        typed: String,
+        /// Words of a channel's name to choose from.
+        words: Vec<String>,
+        /// The category that it can be limited to, and whether it is.
+        group: String,
+        here: bool,
+    },
     Backup,
     Restore,
     Sync(Place),
     /// A new password, because the old one is forgotten.
     Anew,
+}
+
+impl Ask {
+    pub fn follow(typed: &str, words: Vec<String>, group: String) -> Self {
+        // A search looks for the words wherever they are, and so does what was made of it.
+        Self::Follow { typed: typed.into(), here: typed.is_empty() && !group.is_empty(), words, group }
+    }
 }
 
 pub struct Dialog {
@@ -40,18 +56,20 @@ pub struct Dialog {
     ready: bool,
     /// What the search has found, and for which words.
     found: (String, Vec<Found>),
+    /// The channels that the words to follow find now.
+    fits: (Follow, Vec<usize>),
 }
 
 impl Dialog {
     pub fn new(mut ask: Ask) -> Self {
         let text = match &mut ask {
             Ask::Rename(name) => name.clone(),
-            Ask::Programme(words) => std::mem::take(words),
+            Ask::Programme(words) | Ask::Follow { typed: words, .. } => std::mem::take(words),
             _ => String::new(),
         };
         // A backup stays with the user. Where devices share, no playlist goes along unasked.
         let logins = !matches!(ask, Ask::Sync(_));
-        Self { ask, text, problem: String::new(), logins, ready: false, found: Default::default() }
+        Self { ask, text, problem: String::new(), logins, ready: false, found: Default::default(), fits: Default::default() }
     }
 }
 
@@ -237,7 +255,7 @@ impl App {
         let look = self.look;
         let (mut open, mut acts) = (true, vec![]);
         let modal = egui::Modal::new(egui::Id::unique("asking")).show(ctx, |ui| {
-            ui.set_width(if matches!(d.ask, Ask::Programme(_) | Ask::Channel(_)) { 560.0 } else { 440.0 });
+            ui.set_width(if matches!(d.ask, Ask::Programme(_) | Ask::Channel(_) | Ask::Follow { .. }) { 560.0 } else { 440.0 });
             ui.spacing_mut().item_spacing.y = 8.0;
             open = self.ask_in(ui, &look, &mut d, &mut acts);
         });
@@ -256,6 +274,7 @@ impl App {
             Ask::Rename(_) => ("Rename the category", "", "Its name", "Save"),
             Ask::Channel(_) => ("The channel's name in the TV guide", "The likely ones come first.", "Search by name", ""),
             Ask::Programme(_) => ("Search the TV guide", "Looks in all channels that you can see: what is on, what comes, and what can still be watched.", "Words of the title", ""),
+            Ask::Follow { .. } => ("Follow events", "Every live channel with all of these words in its name is then among your favourites, for as long as your provider lists it. To follow either of two teams, do this once for each.", "Such as the sport and the league, or a team", "Follow"),
             Ask::Backup => ("Save a backup", "One file with your favourites, categories, watch history and settings, encrypted with this password. It opens on every device with IPanaTV. Nobody can bring the password back if you forget it.", "A password of at least 8 characters", "Save as…"),
             Ask::Restore => ("Restore a backup", "What is missing here comes back. What you have watched since stays as it is.", "The password of the backup", "Choose the file…"),
             Ask::Sync(_) => ("A password for syncing", "At least 8 characters, and the same on all your devices. Everything is encrypted with it before it leaves this computer. Nobody can bring it back if you forget it.", "The password", "Turn it on"),
@@ -284,6 +303,7 @@ impl App {
             Ask::Channel(key) => return self.guide_names_in(ui, look, key, &d.text, acts),
             _ => {}
         }
+        self.follow_in(ui, look, d);
         if !d.problem.is_empty() {
             ui.colored_label(ui.visuals().error_fg_color, &d.problem);
         }
@@ -335,6 +355,13 @@ impl App {
                     return Err("There is a category of that name already.".into());
                 }
             }
+            Ask::Follow { group, here, .. } => {
+                let follow = Follow::new(&d.text, if *here { group } else { "" });
+                self.lib.follow(follow.clone())?;
+                self.status = format!("{} is among the favourites of Live from now on.", follow.text());
+                self.keep_selection(|_| ());
+                self.sync.soon();
+            }
             Ask::Backup => {
                 let bytes = sync::backup(&self.lib, &d.text, d.logins)?;
                 let Some(file) = pick(self.window, Some(&format!("IPanaTV {}.backup", when(now(), "%Y-%m-%d")))) else { return Ok(false) };
@@ -358,6 +385,49 @@ impl App {
             Ask::Channel(_) | Ask::Programme(_) => {}
         }
         Ok(true)
+    }
+
+    /// Words to click, and what they find now.
+    fn follow_in(&mut self, ui: &mut Ui, look: &Look, d: &mut Dialog) {
+        let Ask::Follow { words, group, here, .. } = &mut d.ask else { return };
+        if !words.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                let typed = ipanatv_core::data::words(&d.text);
+                for w in words {
+                    let small = w.to_lowercase();
+                    let on = typed.contains(&small);
+                    if look::small_button(ui, look, &format!("{}{w}", if on { "✓  " } else { "+  " })).clicked() {
+                        let rest = d.text.split_whitespace().filter(|t| t.to_lowercase() != small);
+                        d.text = rest.chain((!on).then_some(w.as_str())).collect::<Vec<_>>().join(" ");
+                        d.problem.clear();
+                        // Back to the field, for Enter.
+                        d.ready = false;
+                    }
+                }
+            });
+        }
+        if !group.is_empty() {
+            ui.checkbox(here, format!("Only in {group}"));
+        }
+        let now = Follow::new(&d.text, if *here { group } else { "" });
+        if !now.is_enough() {
+            return drop(ui.weak("Nothing yet."));
+        }
+        if d.fits.0 != now {
+            d.fits = (now.clone(), self.found_by(&now));
+        }
+        let found = &d.fits.1;
+        ui.colored_label(look.text, match found.len() {
+            0 => "No channel has them now. One that comes later is found by itself.".to_string(),
+            n => format!("{} now:", look::counted(n, "channel")),
+        });
+        for n in found.iter().take(5) {
+            ui.add(Label::new(RichText::new(self.name_of(*n)).weak()).truncate());
+        }
+        if found.len() > 5 {
+            ui.weak(format!("and {} more", look::count(found.len() - 5)));
+        }
     }
 
     fn guide_names_in(&mut self, ui: &mut Ui, look: &Look, key: &str, text: &str, acts: &mut Vec<Act>) -> bool {

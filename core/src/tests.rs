@@ -268,6 +268,8 @@ fn storage_is_encrypted() {
     channels_as_the_user_wants_them();
     what_was_begun();
     favourites_in_order();
+    events_are_followed();
+    follows_between_devices(&dir);
     a_tv_with_a_pin_and_the_past();
     devices_share_what_was_done(&dir);
     a_drive_between_devices();
@@ -1960,6 +1962,148 @@ fn favourites_of_a_part(tv: &mut crate::tv::Tv) {
 }
 
 /// The order of the favourites, those with new episodes, and episodes that were favourites before.
+fn events_are_followed() {
+    use crate::library::{Row, View};
+    use crate::store::Follow;
+    use crate::tv::{Place, Then, Tv};
+    afresh();
+    let live = |n: u32, group: &str, t: &str| format!("#EXTINF:-1 group-title=\"{group}\",{t}\nhttp://h.test/live/u/p/{n}.ts\n");
+    let always = "#EXTM3U\n".to_string() + &live(1, "News", "Sport News") + &live(2, "Events", "SPORT: Icehockey Top-League, Reds - Blues 18:30") + &live(3, "Events", "Sport: Tennis 19:00") + &live(4, "Other", "League Sport Studio");
+    let film = "#EXTINF:-1 group-title=\"Films\",Sport League (2020)\nhttp://h.test/movie/u/p/9.mkv\n";
+    let mut tv = Tv::default();
+    tv.lib = library(&(always.clone() + film));
+    let shown = |tv: &mut Tv| {
+        tv.lib.arrange();
+        (tv.lib.view, tv.lib.part) = (View::Favourites, Section::Live);
+        tv.lib.update_rows();
+        tv.lib.rows.iter().map(|r| tv.lib.key_of(*r).rsplit('/').next().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    // Every word is needed, large or small and in any order, and only channels count.
+    assert!(!tv.lib.has_favourites(Section::Live));
+    tv.lib.follow(Follow::new(" league  SPORT sport", "")).unwrap();
+    assert_eq!(shown(&mut tv), ["2", "4"]);
+    assert!(tv.lib.has_favourites(Section::Live) && !tv.lib.has_favourites(Section::Movies));
+    assert_eq!((tv.lib.favourites_in(Section::Live), tv.lib.favourites_in(Section::Movies)), (2, 0));
+    // The same, one that says nothing, and one letter are refused.
+    assert!(["sport league", "", " ", "a b"].iter().all(|w| tv.lib.follow(Follow::new(w, "")).is_err()));
+    // Several find what any of them finds, each once. One can be for a single category.
+    tv.lib.follow(Follow::new("sport", "Events")).unwrap();
+    assert_eq!(shown(&mut tv), ["2", "3", "4"]);
+    // The real favourites come first, and only they can be moved.
+    tv.lib.toggle_favourite("a/live/4", "League Sport Studio");
+    tv.lib.toggle_favourite("a/live/1", "Sport News");
+    assert_eq!(shown(&mut tv), ["4", "1", "2", "3"]);
+    assert_eq!([0, 1, 2, 3, 4].map(|r| tv.lib.can_move(r)), [true, true, false, false, false]);
+    assert!(tv.lib.is_favourite(tv.lib.rows[0]) && !tv.lib.is_favourite(tv.lib.rows[2]));
+    tv.lib.search = "tennis".into();
+    assert_eq!(shown(&mut tv), ["3"]);
+    tv.lib.search.clear();
+    // A category that is named may be hidden. For all others hidden ones don't count.
+    tv.lib.own_picks().hidden.insert("Events".into());
+    assert_eq!(shown(&mut tv), ["4", "1", "2", "3"]);
+    tv.lib.unfollow(&Follow::new("sport", "Events"));
+    assert_eq!(shown(&mut tv), ["4", "1"]);
+    tv.lib.own_picks().hidden.clear();
+    // One that waits for the PIN shows nothing, whoever names it.
+    tv.lib.follow(Follow::new("tennis", "Events")).unwrap();
+    assert!(tv.lib.set_pin("2468"));
+    tv.lib.toggle_lock("Events");
+    tv.lib.lock();
+    assert_eq!(shown(&mut tv), ["4", "1"]);
+    assert!(tv.lib.unlock("2468"));
+    assert_eq!(shown(&mut tv), ["4", "1", "2", "3"]);
+    // It is saved. When the provider takes an event away it goes, and a new one comes by itself.
+    tv.lib.picks = crate::store::AllPicks::load();
+    let later = always.replace("Tennis 19:00", "Golf") + &live(5, "Events", "League: Greens - Reds (Sport 1)");
+    tv.lib.take(Some(data::parse_playlist(later)));
+    assert_eq!(shown(&mut tv), ["4", "1", "2", "5"]);
+    // Nothing on now: the entry stays, so that the words can still be changed.
+    [4, 1].iter().for_each(|n| tv.lib.toggle_favourite(&format!("a/live/{n}"), ""));
+    tv.lib.take(Some(data::parse_playlist("#EXTM3U\n".to_string() + &live(8, "News", "Weather"))));
+    assert!(shown(&mut tv).is_empty());
+    tv.go(Place::Live);
+    assert!(tv.side().iter().any(|s| s.name == "Favourites"));
+
+    // With the remote control: words of the name are ticked, and nothing keeps its place but the first.
+    tv.lib.own_picks().follows.clear();
+    tv.lib.take(Some(data::parse_playlist(always)));
+    tv.go(Place::Live);
+    tv.choose_side(0);
+    let row = tv.lib.rows.iter().position(|r| *r == Row::Item(1)).unwrap();
+    let names = |tv: &Tv| tv.menu().iter().map(|o| o.name.clone()).collect::<Vec<_>>();
+    let pick = |tv: &mut Tv, name: &str| {
+        let n = tv.menu().iter().position(|o| o.name.starts_with(name)).unwrap_or_else(|| panic!("no {name}"));
+        tv.choose(n, row)
+    };
+    tv.menu_of_row(row);
+    assert_eq!(pick(&mut tv, "Follow events like this"), Then::Menu);
+    assert_eq!(names(&tv), ["Choose the words that have to be in the name", "+  SPORT", "+  Icehockey", "+  Top", "+  League", "+  Reds", "+  Blues", "✓  Only in Events", "Type the words…"]);
+    pick(&mut tv, "+  League");
+    pick(&mut tv, "+  Reds");
+    pick(&mut tv, "+  SPORT");
+    pick(&mut tv, "✓  Reds");
+    assert_eq!((names(&tv)[0].as_str(), names(&tv).len()), ("Follow “league + sport” in Events  ·  1 now", 9));
+    pick(&mut tv, "✓  Only in");
+    assert_eq!(names(&tv)[0], "Follow “league + sport”  ·  2 now");
+    assert!(matches!(pick(&mut tv, "Follow"), Then::Lists(_)));
+    assert_eq!(tv.lib.follows(), [Follow::new("sport league", "")]);
+    tv.menu_of_row(row);
+    assert!(matches!(pick(&mut tv, "Stop following “league + sport”"), Then::Lists(_)));
+    assert!(tv.lib.follows().is_empty());
+    // Typed, from a category: it counts for that one.
+    let events = tv.side().iter().position(|s| s.name == "Events").unwrap();
+    tv.menu_of_side(events);
+    assert_eq!(pick(&mut tv, "Follow events by words"), Then::Ask);
+    assert!(tv.answer("x", row).is_err() && tv.answer("Tennis", row).is_ok());
+    assert_eq!(tv.lib.follows(), [Follow::new("tennis", "Events")]);
+    tv.menu_of_side(0);
+    pick(&mut tv, "What you follow (1)");
+    assert_eq!(names(&tv), ["Stop following “tennis” in Events  ·  1 now"]);
+    // And from the search, with the words that are there.
+    tv.go(Place::Search);
+    tv.search("sport league");
+    let found = tv.lib.rows.iter().position(|r| *r == Row::Item(1)).unwrap();
+    tv.menu_of_row(found);
+    assert!(names(&tv).contains(&"Follow “league + sport”  ·  2 now".to_string()));
+}
+
+/// Also when a device with version 1.13.1 or older takes part, which knows nothing of it.
+fn follows_between_devices(dir: &std::path::Path) {
+    use crate::store::Follow;
+    use crate::sync::{self, FILE, Place, Sync};
+    afresh();
+    let folder = dir.join("followed");
+    std::fs::create_dir_all(&folder).unwrap();
+    let (mut tv, mut pc) = (device("tv"), device("pc"));
+    let (one, two) = (Follow::new("sport league", "Events"), Follow::new("tennis", ""));
+    tv.follow(one.clone()).unwrap();
+    pc.follow(two.clone()).unwrap();
+    let (mut a, mut b) = (Sync::default(), Sync::default());
+    a.turn_on(&mut tv, Place::Folder(folder.clone()), "a good password", false).unwrap();
+    b.turn_on(&mut pc, Place::Folder(folder.clone()), "a good password", false).unwrap();
+    synced(&mut a, &mut tv);
+    synced(&mut b, &mut pc);
+    synced(&mut a, &mut tv);
+    assert_eq!((tv.follows(), pc.follows()), (&[one.clone(), two.clone()][..], &[one.clone(), two.clone()][..]));
+    // An older one writes the file without them. Nobody loses them, and they are put back.
+    let file = folder.join(FILE);
+    let older = sync::as_older(&std::fs::read(&file).unwrap(), "a good password");
+    std::fs::write(&file, &older).unwrap();
+    synced(&mut a, &mut tv);
+    assert_eq!(tv.follows().len(), 2);
+    assert!(sync::as_older(&std::fs::read(&file).unwrap(), "a good password").len() < std::fs::read(&file).unwrap().len(), "they are not put back");
+    // What is no longer followed on one device is gone on the other too.
+    pc.unfollow(&one);
+    synced(&mut b, &mut pc);
+    synced(&mut a, &mut tv);
+    assert_eq!((tv.follows(), pc.follows()), (&[two.clone()][..], &[two.clone()][..]));
+    // And they are in a backup.
+    let saved = sync::backup(&tv, "a good password", false).unwrap();
+    tv.unfollow(&two);
+    sync::restore(&mut tv, "a good password", &saved).unwrap();
+    assert_eq!(tv.follows(), [two]);
+}
+
 fn favourites_in_order() {
     use crate::library::{Library, Row, View};
     use crate::order::Loved;

@@ -149,8 +149,10 @@ impl App {
                     }
                 }
                 if !any {
+                    // The channel of an event tells everything in its name, which is cut off beside the logo.
+                    let long = title.chars().count() > 16;
                     p.rect_filled(view, 7.0, look.panel);
-                    look::line(&p, pos2(left + 9.0, rect.center().y), view.width() - 20.0, "Nothing is listed", plain(13.0), look.muted);
+                    look::line(&p, pos2(left + 9.0, rect.center().y), view.width() - 20.0, if long { &title } else { "Nothing is listed" }, plain(13.0), if long { look.text } else { look.muted });
                 }
                 if opened(&response) {
                     acts.push(match hit {

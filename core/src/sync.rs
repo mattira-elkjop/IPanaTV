@@ -8,7 +8,7 @@
 use crate::accounts::Account;
 use crate::drive::{Earlier, Drive, SignIn, Step};
 use crate::library::Library;
-use crate::store::{self, Favourite, Folder, Picks, Settings, Watched};
+use crate::store::{self, Favourite, Folder, Follow, Picks, Settings, Watched};
 use crate::{now, secret};
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -47,6 +47,11 @@ struct List {
     /// An `Account`, only if the user wants logins to be included.
     login: Cell,
     cells: Cells,
+    /// The same for what came after version 1.13.1. That one and those before it take a kind among
+    /// `cells` that they don't know for something the user has deleted. What stands here they leave out,
+    /// and a newer device puts it back. Each kind here is only touched by versions that know it.
+    #[serde(skip_serializing_if = "Cells::is_empty")]
+    later: Cells,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
@@ -154,6 +159,12 @@ fn picks_of(id: &str, p: &Picks) -> BTreeMap<String, String> {
     out
 }
 
+const FOLLOW: &str = "follow/";
+
+fn later_of(p: &Picks) -> BTreeMap<String, String> {
+    p.follows.iter().map(|f| (format!("{FOLLOW}{}\n{}", f.words.join(" "), f.group), json(f))).collect()
+}
+
 /// Puts the cells into what the user has arranged here.
 fn put_picks(id: &str, cells: &Cells, p: &mut Picks) {
     let own = format!("{id}/");
@@ -239,6 +250,7 @@ fn join_list(mine: &mut List, theirs: &List, back: i64) {
     }
     mine.login = newer(&mine.login, &theirs.login);
     join_cells(&mut mine.cells, &theirs.cells, back);
+    join_cells(&mut mine.later, &theirs.later, back);
 }
 
 impl Bundle {
@@ -296,7 +308,9 @@ impl Bundle {
         };
         turn(&mut self.settings, &then.settings);
         for (who, list) in &then.lists {
-            turn(&mut self.lists.entry(who.clone()).or_default().cells, &list.cells);
+            let mine = self.lists.entry(who.clone()).or_default();
+            turn(&mut mine.cells, &list.cells);
+            turn(&mut mine.later, &list.later);
         }
         self.back = back;
     }
@@ -325,7 +339,8 @@ impl Bundle {
             }
             let first = if list.cells.is_empty() { BEFORE } else { time };
             // The same for favourites and categories: then nothing counts as taken away.
-            let (picks, shared) = lib.picks.0.get(id).map(|p| (picks_of(id, p), p.shared)).unwrap_or_default();
+            let (picks, later, shared) = lib.picks.0.get(id).map(|p| (picks_of(id, p), later_of(p), p.shared)).unwrap_or_default();
+            changed |= note_all(&mut list.later, later, first, |k| shared && k.starts_with(FOLLOW));
             changed |= note_all(&mut list.cells, picks, first, |k| shared && !k.starts_with("seen/"));
             let own = format!("{id}/");
             for e in &lib.history.entries {
@@ -380,7 +395,7 @@ impl Bundle {
             c.retain(|_, c| !c.v.is_empty() || c.t > time - REMEMBER);
         };
         each(&mut self.settings);
-        self.lists.values_mut().for_each(|l| each(&mut l.cells));
+        self.lists.values_mut().for_each(|l| [&mut l.cells, &mut l.later].into_iter().for_each(each));
     }
 
     /// Puts everything into what this device has. `add` tells for a playlist that is not here
@@ -434,6 +449,12 @@ impl Bundle {
             let alive: BTreeMap<String, String> = list.cells.iter().filter(|(k, c)| !k.starts_with("seen/") && !c.v.is_empty()).map(|(k, c)| (k.clone(), c.v.clone())).collect();
             if alive != lib.picks.0.get(&a.id).map(|p| picks_of(&a.id, p)).unwrap_or_default() {
                 put_picks(&a.id, &list.cells, lib.picks.0.entry(a.id.clone()).or_default());
+                picked = true;
+            }
+            let mut follows: Vec<Follow> = list.later.iter().filter(|(k, c)| k.starts_with(FOLLOW) && !c.v.is_empty()).filter_map(|(_, c)| read(&c.v)).collect();
+            follows.sort();
+            if follows != lib.picks.0.get(&a.id).map_or(&[][..], |p| &p.follows) {
+                lib.picks.0.entry(a.id.clone()).or_default().follows = follows;
                 picked = true;
             }
             let own = format!("{}/", a.id);
@@ -510,13 +531,21 @@ pub fn restore(lib: &mut Library, password: &str, bytes: &[u8]) -> Result<(Chang
     bring_in(lib, Bundle::open(password, bytes)?, Cells::new(), true)
 }
 
+/// The shared file as version 1.13.1 would write it again.
+#[cfg(test)]
+pub fn as_older(bytes: &[u8], password: &str) -> Vec<u8> {
+    let mut b = Bundle::open(password, bytes).unwrap();
+    b.lists.values_mut().for_each(|l| l.later.clear());
+    b.seal(password).unwrap()
+}
+
 /// `same` are the playlists that are known to be the same by now.
 fn bring_in(lib: &mut Library, mut saved: Bundle, same: Cells, logins: bool) -> Result<(Change, Vec<String>), String> {
     let mut mine = Bundle { same, ..Default::default() };
     mine.note(lib, false);
     // A backup knows nothing of later deletions, and brings none.
     saved.settings.retain(|_, c| !c.v.is_empty());
-    saved.lists.values_mut().for_each(|l| l.cells.retain(|_, c| !c.v.is_empty()));
+    saved.lists.values_mut().for_each(|l| [&mut l.cells, &mut l.later].into_iter().for_each(|c| c.retain(|_, c| !c.v.is_empty())));
     mine.join(&saved);
     let change = mine.put(lib, |_| logins);
     let missing = mine.lists.iter().filter(|(who, _)| !lib.settings.accounts.iter().any(|a| mine.whose(a) == **who)).map(|(_, l)| l.name.clone()).collect();

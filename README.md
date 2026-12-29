@@ -21,6 +21,7 @@ A light IPTV player for Windows 10 and 11 (64-bit). The VLC engine is included, 
 - Sleep timer
 - Sorting by name, what was added last, year and what you watched last
 - The video plays beside the lists, or in full screen with the list over it
+- Follow events, such as the matches of your team, by the words in their names: they are among the favourites for as long as your provider lists them
 - Favourites as the first category of live, movies and series, categories of your own, and the provider's in your own order or hidden
 - A PIN for chosen categories or the whole app, and a private mode without history
 - The same history and favourites on several devices, through your Google Drive or a folder that you share between them. That is your backup too, with restore points from the last days and months. Or save it all to an encrypted file
@@ -34,7 +35,7 @@ A light IPTV player for Windows 10 and 11 (64-bit). The VLC engine is included, 
 ## Privacy
 Links and logins are encrypted on your computer and are sent only to your own provider. Covers and logos come from the image servers named in your playlist; you can turn them off in Settings, **Covers and texts**. Descriptions of programmes come from your TV guide. For those of films, series and episodes, for the names of series whose titles have none, and for the end of your subscription, your own provider is asked with the login you already use there. The answers are kept encrypted, and you can turn descriptions off in the same place. To look for a new version the app asks GitHub for the latest release, without sending anything about you; you can turn that off in Settings, **Updates**. Nothing else is sent anywhere.
 
-If you turn on **Backup and sync**, the watch history, favourites, categories and settings are encrypted with your own password and written to the folder that you choose, or to your Google Drive: one file, `IPanaTV.sync`, and restore points beside it, `IPanaTV before <day>.backup`. The app can reach nothing else in the Drive. Links and logins go along only if you tick that. When you untick it, they are taken out of the file and the restore points too. Nobody can open it without the password, and nobody can bring that back.
+If you turn on **Backup and sync**, the watch history, favourites, the words you follow, categories and settings are encrypted with your own password and written to the folder that you choose, or to your Google Drive: one file, `IPanaTV.sync`, and restore points beside it, `IPanaTV before <day>.backup`. The app can reach nothing else in the Drive. Links and logins go along only if you tick that. When you untick it, they are taken out of the file and the restore points too. Nobody can open it without the password, and nobody can bring that back.
 
 The [privacy policy](PRIVACY.md) has all of this in detail, also for Google Drive.
 

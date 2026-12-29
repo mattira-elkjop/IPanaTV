@@ -973,6 +973,7 @@ class MainActivity : Activity(), Around {
         empty.text = when {
             shut -> "This category is locked. Press OK on its name to enter the PIN."
             searching -> if (search.text.isBlank()) "Press OK to type. The keyboard has a microphone for speaking instead." else "Nothing found."
+            places[0] == LIVE && sides.getOrNull(l.list[2])?.name == "Favourites" -> "Nothing here right now. Hold OK on a channel to make it a favourite, or to follow events like it."
             places[0] == LIVE -> "No channels here."
             sides.getOrNull(l.list[2])?.name == "Favourites" -> "Nothing here any more. The star at the top right adds a title, and so does holding OK on it."
             sides.getOrNull(l.list[2])?.name == "Continue" -> "What you watch is listed here, the latest first."
@@ -1198,7 +1199,11 @@ class MainActivity : Activity(), Around {
         val icon = when (whole.first()) { '☆' -> Icon.STAR; '★' -> Icon.STAR_FULL; else -> null }
         val name = if (icon == null) whole else whole.drop(1).trim()
         Entry(name, icon, more.isNotEmpty(), icon == Icon.STAR_FULL) {
-            later({ Core.choose(n, at) }) { handle(it, name, at) }
+            later({ Core.choose(n, at) }) {
+                // Ticking a word leaves the menu as it is, with the same line chosen.
+                if (it[0] == MENU && (whole.startsWith("+  ") || whole.startsWith("✓  "))) more("Follow events like this", at, n + 1)
+                else handle(it, name, at)
+            }
         }
     }
 
@@ -1224,9 +1229,10 @@ class MainActivity : Activity(), Around {
     }
 
     /** The menu that the core has ready, with what is chosen now marked. */
-    private fun more(name: String, at: Int) = later({ Core.more() }) { offers -> showMenu(name, offerEntries(offers, at), listOf()) }
+    private fun more(name: String, at: Int, line: Int = 0) = later({ Core.more() }) { offers -> showMenu(name, offerEntries(offers, at), listOf(), if (line == 0 && offers.any { it.startsWith("+  ") }) 2 else line) }
 
-    private fun showMenu(name: String, offers: List<Entry>, places: List<Entry>) {
+    /** `line` is the one to choose, or 0 for what is on now. */
+    private fun showMenu(name: String, offers: List<Entry>, places: List<Entry>, line: Int = 0) {
         if (!built && !guest) return
         val before = earlier ?: currentFocus
         closeMenu()
@@ -1240,7 +1246,7 @@ class MainActivity : Activity(), Around {
             all[n].press?.invoke()
         }
         lines.edge = { if (it > 0) closeMenu() }
-        lines.fill(all.size, all.indexOfFirst { it.on && it.icon != Icon.STAR_FULL || it.name.startsWith("✓") }.takeIf { it > 0 && (offers.isEmpty() || places.isEmpty()) } ?: 1)
+        lines.fill(all.size, if (line in 1 until all.size) line else all.indexOfFirst { it.on && it.icon != Icon.STAR_FULL || it.name.startsWith("✓") }.takeIf { it > 0 && (offers.isEmpty() || places.isEmpty()) } ?: 1)
         menu = FrameLayout(this).apply {
             setBackgroundColor(0x99000000.toInt())
             setOnClickListener { closeMenu() }
@@ -1645,15 +1651,17 @@ class MainActivity : Activity(), Around {
     }
 
     /** The channel at the left of the TV guide. */
-    private fun drawChannel(c: Canvas, r: RectF, n: Int, on: Boolean) {
-        val row = row(n) ?: return
+    /** Returns the name if it did not fit. */
+    private fun drawChannel(c: Canvas, r: RectF, n: Int, on: Boolean): String {
+        val row = row(n) ?: return ""
         if (on) look.fill(c, r, look.raised, 7f)
         val y = r.centerY()
         box.set(r.left + 6 * dp, y - 16 * dp, r.left + 54 * dp, y + 16 * dp)
         picture(c, box, row)
         val plays = plays(n)
         if (plays) look.icon(c, Icon.PLAY, r.right - 13 * dp, y, 15f, look.accentLine)
-        look.text(c, r.left + 62 * dp, y, r.width() - (if (plays) 88 else 68) * dp, row.title, 14.5f, look.text, true)
+        val room = r.width() - (if (plays) 88 else 68) * dp
+        return if (look.text(c, r.left + 62 * dp, y, room, row.title, 14.5f, look.text, true) < room) "" else row.title
     }
 
     private fun drawDetails(c: Canvas, whole: Float) {

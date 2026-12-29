@@ -101,6 +101,7 @@ enum Act {
     /// Copies a title into an own category or takes it out: the category, the key and the name.
     Folder(String, String, String),
     RemoveFolder(String),
+    Unfollow(store::Follow),
     Lock(String),
     LockNow,
     /// A channel's name in the TV guide, or the playlist's.
@@ -920,6 +921,10 @@ impl App {
                 if self.view == View::Own(name) {
                     self.keep_selection(|_| ());
                 }
+            }
+            Act::Unfollow(follow) => {
+                self.keep_selection(|app| app.lib.unfollow(&follow));
+                self.status = format!("{} is not followed any more.", follow.text());
             }
             Act::RemoveFolder(name) => {
                 self.remove_folder(&name);

@@ -1,5 +1,19 @@
 # Changes
 
+## 1.14.0
+
+- **Follow events by the words in their names.** Providers add a channel for a match and take it away afterwards, so a star on it does not last. Now you choose words instead, and every channel that has them is among the favourites of Live, below your favourite channels, for as long as your provider lists it
+  - All the words have to be there: "sport" and "league" find only what has both
+  - Follow as many as you like, such as one for each of two teams. What any of them finds is shown
+  - One can be limited to a category, so that a short word does not bring ordinary channels along
+  - Right-click an event and choose **Follow events like this**: its own words are there to click, and you see what they find now. Or search for the words and press **Follow these words**
+  - What you follow stands above the favourite channels. A click on it stops it
+  - It is shared between your devices like the favourites. Update all of them, as older versions don't show it
+- **The TV guide shows the whole name of a channel that has no programmes**, so that events can be told apart
+
+On Android TV also:
+- Hold OK on an event and choose **Follow events like this**, then tick the words with OK. Nothing has to be typed. Hold OK on **Favourites** for what you follow
+
 ## 1.13.1
 
 - The place where you left Live, Movies and Series is also kept when the app or the device ends all of a sudden, such as when the TV loses its power

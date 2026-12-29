@@ -460,6 +460,43 @@ pub struct Picks {
     /// Films and series that are not to be under Continue, by key, and since when. Watching one
     /// again brings it back.
     pub left: BTreeMap<String, i64>,
+    /// Channels that come and go, such as one for each match, are found by words.
+    pub follows: Vec<Follow>,
+}
+
+/// Every live channel with all of these words in its name is among the favourites.
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[serde(default)]
+pub struct Follow {
+    /// In small letters and in the order of the alphabet, so that the same ones are not there twice.
+    pub words: Vec<String>,
+    /// Only in the category of this name, or in all if empty.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub group: String,
+}
+
+impl Follow {
+    pub fn new(text: &str, group: &str) -> Self {
+        let mut words = crate::data::words(text);
+        words.sort();
+        words.dedup();
+        Self { words, group: group.into() }
+    }
+
+    /// A single letter would be in almost every name.
+    pub fn is_enough(&self) -> bool {
+        self.words.iter().any(|w| w.chars().count() > 1)
+    }
+
+    /// "“league + sport”"
+    pub fn name(&self) -> String {
+        format!("“{}”", self.words.join(" + "))
+    }
+
+    /// The same with its category, if it is only for one.
+    pub fn text(&self) -> String {
+        if self.group.is_empty() { self.name() } else { format!("{} in {}", self.name(), self.group) }
+    }
 }
 
 /// A category that the user has made.

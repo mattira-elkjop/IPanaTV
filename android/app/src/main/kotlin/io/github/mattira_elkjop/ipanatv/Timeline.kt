@@ -14,7 +14,7 @@ import java.util.Locale
 /** The TV guide: channels below each other, with their programmes along the time, as on a PC. The
  *  remote control goes from programme to programme. */
 @SuppressLint("ViewConstructor")
-class Timeline(context: Context, private val look: Look, private val name: (Canvas, RectF, Int, Boolean) -> Unit) : View(context) {
+class Timeline(context: Context, private val look: Look, private val name: (Canvas, RectF, Int, Boolean) -> String) : View(context) {
     private val dp = resources.displayMetrics.density * size
     private val cells = LruCache<Int, List<Programme>>(60)
     private val box = RectF()
@@ -199,12 +199,13 @@ class Timeline(context: Context, private val look: Look, private val name: (Canv
             val y = HEAD * dp + (row - top) * step
             val on = row == at
             box.set(0f, y, names - 6 * dp, y + HEIGHT * dp)
-            name(c, box, row, on)
+            val cut = name(c, box, row, on)
             val all = shows(row) ?: continue
             if (all.none { it.start < end }) {
                 box.set(names, y, width.toFloat(), y + HEIGHT * dp)
                 look.fill(c, box, look.panel, 6f)
-                look.text(c, names + 10 * dp, box.centerY(), 300 * dp, "Nothing is listed", 14f, look.muted)
+                // The channel of an event tells everything in its name.
+                look.text(c, names + 10 * dp, box.centerY(), box.width() - 20 * dp, cut.ifEmpty { "Nothing is listed" }, 14f, if (cut.isEmpty()) look.muted else look.text)
                 if (on && isFocused) look.frame(c, box, look.accentLine, 2f, 6f)
                 continue
             }

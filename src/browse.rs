@@ -314,13 +314,21 @@ impl App {
         self.playlist_choice(ui);
         let loved = self.favourites_in(section);
         // It stays in place when the last one is taken out of it.
-        if loved > 0 || here == View::Favourites {
+        if self.has_favourites(section) || here == View::Favourites {
             let button = look::entry(ui, &look, "Favourites", &look::count(loved), here == View::Favourites, height);
             if section != Section::Live && self.favourite_news() {
                 extras::dot(ui, button.rect);
             }
             if button.clicked() {
                 acts.push(Act::Show(View::Favourites));
+            }
+            if section == Section::Live {
+                button.context_menu(|ui| {
+                    if ui.button("Follow events by words…").clicked() {
+                        acts.push(Act::Ask(Ask::follow("", vec![], String::new())));
+                    }
+                    self.unfollow_menu(ui, self.follows(), acts);
+                });
             }
         }
         if section != Section::Live || self.settings.recent {
@@ -360,8 +368,47 @@ impl App {
                 }
             });
         }
+        if section == Section::Live && ui.button("Follow events by words…").on_hover_text("Channels with these words in their names are then among your favourites, for as long as your provider lists them").clicked() {
+            acts.push(Act::Ask(Ask::follow("", vec![], name.into())));
+        }
         if ui.button("A new category of your own…").clicked() {
             acts.push(Act::Ask(Ask::Folder(None)));
+        }
+    }
+
+    fn unfollow_menu<'a>(&self, ui: &mut Ui, all: impl IntoIterator<Item = &'a crate::store::Follow>, acts: &mut Vec<Act>) {
+        for f in all {
+            if ui.button(format!("Stop following {}", f.text())).clicked() {
+                acts.push(Act::Unfollow(f.clone()));
+            }
+        }
+    }
+
+    /// What is followed, above the favourite channels, or a way to follow what was searched for.
+    fn following(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
+        let look = self.look;
+        if self.view == View::Favourites && self.part == Section::Live && self.search.trim().is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                for f in self.follows() {
+                    if look::small_button(ui, &look, &format!("{}  ×", f.text())).on_hover_text("Every channel with all of these words in its name is here. Click to stop following them").clicked() {
+                        acts.push(Act::Unfollow(f.clone()));
+                    }
+                }
+                if look::small_button(ui, &look, "Follow events by words…").on_hover_text("For channels that come and go, such as one for each match of your team").clicked() {
+                    acts.push(Act::Ask(Ask::follow("", vec![], String::new())));
+                }
+            });
+        }
+        let typed = crate::store::Follow::new(&self.search, "");
+        let here = matches!(self.view, View::All | View::Group(_)) && matches!(self.section(), Section::Live | Section::All);
+        if here && typed.is_enough() && !self.follows().contains(&typed) && self.rows.iter().any(|r| matches!(r, Row::Item(n) if self.playlist.item(*n).is_live())) {
+            ui.horizontal(|ui| {
+                if look::small_button(ui, &look, "Follow these words…").on_hover_text("Channels with these words in their names are then among your favourites, also those that come later").clicked() {
+                    let group = if let View::Group(name) = &self.view { name.clone() } else { String::new() };
+                    acts.push(Act::Ask(Ask::follow(self.search.trim(), vec![], group)));
+                }
+            });
         }
     }
 
@@ -526,6 +573,7 @@ impl App {
             self.show_header(ui, n, acts);
         }
         self.elsewhere(ui, acts);
+        self.following(ui, acts);
         if self.view == View::Downloads {
             self.running_download(ui);
         }
@@ -708,6 +756,7 @@ impl App {
             _ if self.settings.accounts.is_empty() => "Add a playlist under Settings to begin.",
             _ if !self.search.trim().is_empty() => "",
             _ if self.only != Only::Everything => "Nothing here with this filter.",
+            View::Favourites if self.part == Section::Live && !self.follows().is_empty() => "Your provider lists nothing with the words that you follow right now.",
             View::Favourites => "Nothing here yet. The star beside a title, or S on the keyboard, adds it to the favourites.",
             View::Continue if self.begun == Section::Live => "The channels that you have watched are here, the latest first.",
             View::Continue => "What you watch is listed here, the latest first.",
@@ -1123,8 +1172,15 @@ impl App {
                 acts.push(Act::Favourite(pick));
             }
         }
-        if self.can_move_favourites() {
-            for (on, name, to) in [(r > 0, "Move to the top", 0), (r > 0, "Move up", r.saturating_sub(1)), (r + 1 < self.rows.len(), "Move down", r + 1)] {
+        if let Some(n) = self.item_at(r).filter(|n| self.playlist.item(*n).is_live()) {
+            self.unfollow_menu(ui, self.follows_of(n), acts);
+            if ui.button("Follow events like this…").on_hover_text("For channels that come and go, such as one for each match of your team").clicked() {
+                let group = self.playlist.groups[self.playlist.item(n).group].name.clone();
+                acts.push(Act::Ask(Ask::follow("", self.words_of(n), group)));
+            }
+        }
+        if self.can_move(r) {
+            for (on, name, to) in [(r > 0, "Move to the top", 0), (r > 0, "Move up", r.saturating_sub(1)), (self.can_move(r + 1), "Move down", r + 1)] {
                 if ui.add_enabled(on, egui::Button::new(name)).clicked() {
                     acts.push(Act::MoveFavourite { row: r, to });
                 }
