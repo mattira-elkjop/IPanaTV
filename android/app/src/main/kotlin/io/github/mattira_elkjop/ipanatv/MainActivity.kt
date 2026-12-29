@@ -1029,7 +1029,12 @@ class MainActivity : Activity(), Around {
     private fun looked() {
         main.removeCallbacks(looking)
         main.postDelayed(looking, 1500)
+        main.removeCallbacks(staying)
+        main.postDelayed(staying, 5000)
     }
+
+    /** Android does not always say that the app ends, and a TV may just lose its power. */
+    private val staying = Runnable { rest() }
 
     private fun go(place: Int, into: Boolean) {
         waiting = null
