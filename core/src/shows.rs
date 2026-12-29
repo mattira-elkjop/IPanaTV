@@ -119,7 +119,16 @@ pub fn go_on(show: &Show, last: Option<usize>, seen: impl Fn(usize) -> bool) -> 
     while seen(at) {
         match show.after(at) {
             Some(next) => at = next,
-            None => break,
+            // The last one is finished, but maybe not all before it.
+            None => {
+                // Another copy of an episode that was watched, such as one in 4K, is nothing new.
+                // A title that is only a season does not have to be watched on top of its episodes.
+                let same = |a: &Episode, b: &Episode| a.item == b.item || a.number > 0 && (a.season, a.number) == (b.season, b.number);
+                let done: Vec<&Episode> = show.episodes.iter().filter(|e| seen(e.item as usize)).collect();
+                let numbered = show.episodes.iter().any(|e| e.number != WHOLE);
+                let left = show.episodes.iter().find(|e| !(numbered && e.number == WHOLE) && !done.iter().any(|d| same(d, e)));
+                return Some(left.map_or(at, |e| e.item as usize));
+            }
         }
     }
     Some(at)
@@ -238,6 +247,11 @@ pub fn season_name(season: u16) -> String {
 
 pub fn place_text(season: u16, number: u16) -> String {
     if number == WHOLE { format!("Season {season}") } else { format!("Season {season}, episode {number}") }
+}
+
+/// The same where there is little room.
+pub fn place_code(season: u16, number: u16) -> String {
+    if number == WHOLE { format!("S{season}") } else { format!("S{season} E{number}") }
 }
 
 /// The show's name in an episode's title. Empty if the title has none.

@@ -310,7 +310,14 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         if (again in 1..time) return reopen()
         if (p.live && time - asked > 30_000) {
             asked = time
-            around.onNow(p) { if (play === p) { now = it.takeIf { it.title.isNotEmpty() }; bar.invalidate() } }
+            around.onNow(p) {
+                if (play === p) {
+                    now = it.takeIf { it.title.isNotEmpty() }
+                    // The description is still read from the storage.
+                    if (it.waiting) asked = time - 29_500
+                    bar.invalidate()
+                }
+            }
         }
         val e = engine ?: return
         if (time - measured > 5000) {
@@ -626,7 +633,9 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             val dozing = if (sleep > 0 && sleep - time < 60_000) "The sleep timer stops this in ${(sleep - time) / 1000 + 1} s" else ""
             val on = now
             val choosing = button >= 0
-            val high = (if (choosing) 158 else if (p.live && on != null) 142 else 112) * dp
+            // What a channel shows is told here, too, so that nobody has to look for it.
+            val told = if (p.live && on != null && on.text.isNotEmpty()) look.high(width - 80 * dp, on.text, 15f, 3) + 14 * dp else 0f
+            val high = (if (choosing) 158 else if (p.live && on != null) 142 else 112) * dp + told
             words.covered = if (shown && after == 0L) high else 0f
             if (after > 0) return end(c, p, time)
             val offer = skip
@@ -657,6 +666,8 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
                 y += 28 * dp
                 look.text(c, side, y, width - 2 * side, on.facts, 15f, 0xFFC8C9CB.toInt())
                 look.progress(c, side, y + 20 * dp, width - side, on.part, look.glow, 0xFF4A4A4E.toInt(), 4f)
+                if (told > 0) look.lines(c, side, y + 34 * dp, width - 2 * side, on.text, 15f, WHITE, 3)
+                y += told
             } else if (!p.live && length > 0) {
                 look.progress(c, side, y + 24 * dp, width - side, (if (target >= 0) target else position) / length.toFloat(), look.glow, 0xFF4A4A4E.toInt(), 4f)
             }

@@ -15,7 +15,7 @@ A light IPTV player for Windows 10 and 11 (64-bit). The VLC engine is included, 
 - A quiet mark when a series you have watched goes on with new episodes
 - A button that skips the intro of a series, learned from its sound while you watch
 - Skips recaps and end credits too, where the file marks them
-- Search across the whole TV guide, with reminders, and programmes that have been on already if your provider keeps them
+- Search that also finds what is on now and what comes later, with reminders, and programmes that have been on already if your provider keeps them
 - The times of the TV guide moved for all channels, a category or one channel, and its channel chosen by hand
 - Playback speed, picture shape, and sound and subtitles moved in time
 - Sleep timer
@@ -25,7 +25,8 @@ A light IPTV player for Windows 10 and 11 (64-bit). The VLC engine is included, 
 - A PIN for chosen categories or the whole app, and a private mode without history
 - An encrypted backup file, and the same history and favourites on several devices through a folder that you share between them
 - Speed check, other versions of a title, and downloads that start playing as soon as they can be watched without stops
-- Continue watching: films and episodes resume where you stopped, live channels are always live
+- What a programme is about and what comes after it, over the picture while you watch
+- Continue watching: films resume where you stopped, a series goes on with the right episode and comes back when it has new ones, live channels are always live
 - Subtitles and audio tracks, also from your own subtitle files
 - Downloads that continue after an interruption
 

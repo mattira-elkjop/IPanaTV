@@ -370,7 +370,7 @@ class MainActivity : Activity(), Around {
         rail.edge = { if (it > 0) if (rail.at == SETTINGS && settings == null) go(SETTINGS, true) else now { when { settings != null -> list.requestFocus(); guiding -> guide.requestFocus(); places[0] == SEARCH && list.count == 0 -> search.requestFocus(); else -> side.requestFocus() } } }
         side.say = { sides.getOrNull(it)?.run { "$name $note" } ?: "" }
         list.above = { if (search.visibility == View.VISIBLE) search.requestFocus() }
-        side.moved = { n -> if (places[0] != CONTINUE || n < 2) soon(if (series.isEmpty()) 250 else 0) { chooseSide(n, false) } }
+        side.moved = { n -> if (places[0] != CONTINUE || n < 5) soon(if (series.isEmpty()) 250 else 0) { chooseSide(n, false) } }
         side.press = { chooseSide(it, true) }
         side.hold = { openMenu(null, it) }
         side.edge = { if (it < 0) rail.requestFocus() else now { into() } }
@@ -467,6 +467,8 @@ class MainActivity : Activity(), Around {
         rows.evictAll()
         list.invalidate()
         if (guiding) guide.again()
+        // A newer TV guide has other programmes to find.
+        if (places[0] == SEARCH && series.isEmpty() && settings == null && player == null && menu == null && search.text.isNotBlank()) update { list.at }
         tellAbout()
     }
 
@@ -883,7 +885,7 @@ class MainActivity : Activity(), Around {
             searching -> if (search.text.isBlank()) "Press OK to type. The keyboard has a microphone for speaking instead." else "Nothing found."
             guiding -> "No channels here. Hold OK to choose another category."
             places[0] == FAVOURITES -> "Nothing here yet. Hold OK on a title and choose Add to favourites."
-            places[0] == CONTINUE && l.list[2] == 0 -> "Nothing to continue. Films and episodes that you leave before the end come here."
+            places[0] == CONTINUE && l.list[2] == 0 -> "Nothing to continue. Films that you leave before the end come here, and series until you have watched all of them."
             places[0] == CONTINUE -> "Nothing here yet."
             else -> "Nothing here."
         }
@@ -973,6 +975,7 @@ class MainActivity : Activity(), Around {
             BEGIN -> start()
             CARRY -> carry(row)
             ASK -> question(row.takeIf { it > 0 } ?: list.at)
+            MENU -> more(row(list.at)?.text?.ifEmpty { null } ?: "Found", list.at)
             READY -> later({ Core.ready() }) { play(it) }
             SIGN_IN -> signIn()
             BACKUP -> saveBackup()
@@ -1097,6 +1100,7 @@ class MainActivity : Activity(), Around {
             then[0] == MENU -> more(name.ifEmpty { "Found" }, at)
             then[0] == ASK -> question(at)
             playing != null && then[0] == LISTS -> {
+                if (name.startsWith("Remind")) hint("You will be reminded a minute before", 4000)
                 update({ player?.requestFocus() }) { then[1] }
                 if (playing.live) later({ Core.volume(playing.key) }) { player?.loud(it) }
             }
@@ -1271,15 +1275,39 @@ class MainActivity : Activity(), Around {
                 later({ Core.press(n, r.key) }) { if (it[0] == OPENED) closePlayer(false); act(it) }
             }
         }
-        lines.edge = { if (it > 0) closeMenu() }
+        lines.skip = { it in headings }
+        // What the chosen channel shows, and what comes there.
+        val beside = Beside(this, look) { n, start, then ->
+            val time = System.currentTimeMillis() / 1000
+            later({ About(if (start > 0) Core.programme(n, start) else Core.about(n, "", false)) to if (start > 0) null else Core.programmes(n, time, time + 2 * 86_400)?.map(::Programme) }) { then(it.first, it.second) }
+        }
+        lines.moved = { beside.show(it) }
+        lines.hold = { n ->
+            list.choose(n)
+            closeMenu()
+            openMenu(row(n), -1)
+        }
+        lines.edge = { if (it > 0) if (beside.times.count > 0) beside.times.requestFocus() else closeMenu() }
+        beside.times.edge = { if (it < 0) lines.requestFocus() }
+        beside.times.press = {
+            val (at, p) = lines.at to beside.chosen
+            if (p != null) if (p.start > System.currentTimeMillis() / 1000) {
+                // It is still to come: what can be done about it.
+                closeMenu()
+                later({ Core.menu(at, "", -1, p.start, false) }) { showMenu(p.title, offerEntries(it, at), listOf()) }
+            } else lines.press(at)
+        }
         lines.fill(list.count, list.at)
-        menu = FrameLayout(this).apply {
+        beside.show(lines.at)
+        menu = LinearLayout(this).apply {
             setOnClickListener { closeMenu() }
             addView(FrameLayout(context).apply {
                 setBackgroundColor((look.panel and 0xFFFFFF) or 0xFA000000.toInt())
                 setPadding(px(12), px(12), px(12), px(12))
                 addView(lines, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-            }, FrameLayout.LayoutParams(px(460), MATCH_PARENT))
+            }, LinearLayout.LayoutParams(px(430), MATCH_PARENT))
+            // Something of the picture stays in view where there is room.
+            addView(beside, LinearLayout.LayoutParams(minOf(px(470), resources.displayMetrics.widthPixels - px(430)), MATCH_PARENT))
         }
         earlier = player
         root.addView(menu, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
@@ -1530,7 +1558,8 @@ class MainActivity : Activity(), Around {
         // The year stands below the title, unless there is something more important to say.
         val year = YEAR.find(row.title)
         val name = if (year != null && year.range.first > 0) row.title.substring(0, year.range.first) else row.title
-        val note = if (row.new) "New" else row.end.ifEmpty { year?.groupValues?.get(1) ?: "" }
+        val says = if (row.new) "New" else row.end.ifEmpty { year?.groupValues?.get(1) ?: "" }
+        val note = if (places[0] == CONTINUE && row.beside.isNotEmpty()) listOf(row.beside, says).filter { it.isNotEmpty() }.joinToString("  ·  ") else says
         look.text(c, r.left + 4 * dp, bottom + 18 * dp, r.width() - 8 * dp, name, 14f, look.text, true)
         look.text(c, r.left + 4 * dp, bottom + 36 * dp, r.width() - 8 * dp, note, 12.5f, if (row.new) look.alert else look.muted)
     }

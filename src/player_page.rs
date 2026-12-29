@@ -378,7 +378,8 @@ impl App {
         let current = |n: usize| data::key(&self.account.id, list.item(n).url) == p.key;
         let next = |at: usize, len: usize, fits: &dyn Fn(usize) -> bool| if forward { (at + 1..len).find(|r| fits(*r)) } else { (0..at).rev().find(|r| fits(*r)) };
         let item = |r: usize| if self.in_history() { None } else { self.item_at(r) };
-        if let Some(row) = (0..self.rows.len()).find(|r| item(*r).is_some_and(current)) {
+        // The chosen row first: after a search a channel can be in the list twice.
+        if let Some(row) = self.selected.into_iter().chain(0..self.rows.len()).find(|r| item(*r).is_some_and(current)) {
             if let Some(r) = next(row, self.rows.len(), &|r| item(r).is_some_and(|n| list.item(n).is_live())) {
                 (self.selected, self.scroll_to) = (Some(r), Some(r));
                 self.play_item(self.item_at(r).unwrap(), Start::Resume);
@@ -629,6 +630,12 @@ impl App {
             look::line_end(ui.painter(), rect.right_center() - vec2(8.0, 0.0), &look::count(self.count()), plain(13.0), over.muted);
             ui.add_space(4.0);
             // What the chosen one is about has its place below the list.
+            if self.selected.and_then(|r| self.item_at(r)).is_some_and(|n| self.playlist.item(n).is_live()) {
+                let below = (ui.available_height() * 0.45).min(330.0);
+                let size = vec2(ui.available_width(), (ui.available_height() - below).max(80.0));
+                ui.allocate_ui(size, |ui| self.list(ui, &over, true, acts));
+                return self.programmes_of_chosen(ui);
+            }
             let text = self.text_of_chosen();
             let below = if text.is_empty() { 0.0 } else { 96.0 };
             let size = vec2(ui.available_width(), (ui.available_height() - below).max(80.0));
@@ -641,13 +648,51 @@ impl App {
         });
     }
 
+    /// Below the channels: what the chosen one shows, and what comes after that.
+    fn programmes_of_chosen(&mut self, ui: &mut Ui) {
+        let (over, time) = (self.over, now());
+        let Some(n) = self.selected.and_then(|r| self.item_at(r)) else { return };
+        let tuned = self.lib.tune(&self.guide, n);
+        // One that was searched for, or what is on.
+        let start = self.programme.as_ref().filter(|p| p.0 == tuned.id).map(|p| p.1);
+        let shown = start.and_then(|s| tuned.starting(s)).or_else(|| tuned.on_now(time));
+        let room = ui.available_rect_before_wrap().shrink2(vec2(8.0, 0.0));
+        let (p, mut y) = (ui.painter().clone(), room.top() + 16.0);
+        p.hline(room.x_range(), room.top() + 3.0, egui::Stroke::new(1.0, over.line));
+        let from = shown.map_or(time, |e| e.stop);
+        if let Some(e) = shown {
+            let on = e.start <= time && time < e.stop;
+            let when = if on { format!("{} – {}  ·  {}", crate::when(e.start, "%H:%M"), crate::when(e.stop, "%H:%M"), browse::left((e.stop - time) * 1000)) } else { crate::library::day(e.start, time) };
+            y += 4.0;
+            look::line(&p, pos2(room.left(), y), room.width(), e.title, bold(15.0), over.text);
+            y += 20.0;
+            look::line(&p, pos2(room.left(), y), room.width(), &when, plain(12.5), over.muted);
+            y += 12.0;
+            if let Some(text) = self.texts.get(&self.guide, e.text) {
+                let g = p.layout_job(look::cut(&text, plain(13.5), over.text, room.width(), 5));
+                let high = g.size().y;
+                p.galley(pos2(room.left(), y), g, over.text);
+                y += high;
+            }
+            y += 18.0;
+        } else {
+            let text = if self.guide.is_empty() { "There is no TV guide for this playlist yet." } else { "The TV guide lists nothing for this channel." };
+            look::line(&p, pos2(room.left(), y), room.width(), text, plain(13.5), over.muted);
+            y += 24.0;
+        }
+        for e in tuned.upcoming(from).filter(|e| e.start >= from).take(12) {
+            if y + 10.0 > room.bottom() {
+                break;
+            }
+            let at = look::line(&p, pos2(room.left(), y), 130.0, &crate::library::day(e.start, time), plain(13.0), over.muted);
+            let x = (at + 12.0).max(52.0);
+            look::line(&p, pos2(room.left() + x, y), room.width() - x, e.title, plain(13.5), over.text);
+            y += 22.0;
+        }
+    }
+
     fn text_of_chosen(&mut self) -> String {
         let Some(n) = self.selected.and_then(|r| self.item_at(r)) else { return String::new() };
-        let i = self.playlist.item(n);
-        if i.is_live() {
-            let text = self.lib.tune(&self.guide, n).on_now(now()).and_then(|p| p.text);
-            return self.texts.get(&self.guide, text).map_or(String::new(), |t| t.to_string());
-        }
         let id = crate::info::number(&self.key_of(Row::Item(n)));
         self.info_of(Row::Item(n)).map_or(String::new(), |i| id.and_then(|id| i.episodes.get(&id)).map(|e| e.plot.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| i.plot.clone()))
     }
@@ -678,7 +723,9 @@ impl App {
             self.search.clear();
             self.update_rows();
         }
-        self.selected = place(self);
+        // The channel can be in the list twice after a search.
+        let same = self.selected.filter(|r| self.item_at(*r).is_some_and(|n| self.key_of(Row::Item(n)) == key));
+        self.selected = same.or_else(|| place(self));
         self.scroll_to = self.selected;
         if let Some(p) = &mut self.playing {
             p.list = true;
@@ -928,6 +975,12 @@ impl App {
             look::line(&painter, pos2(x, middle), end - x, e.title, plain(14.5), look.text);
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 3.0), egui::Sense::hover());
             look::progress(ui.painter(), rect, e.part(time), look.accent_line, look.line);
+            // Beside the picture it is told already.
+            if let Some(text) = self.texts.get(&self.guide, e.text).filter(|_| fullscreen) {
+                let g = ui.painter().layout_job(look::cut(&text, plain(13.5), look.text, ui.available_width(), 2));
+                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y), egui::Sense::hover());
+                ui.painter().galley(rect.min, g, look.text);
+            }
         }
         if !live {
             ui.horizontal(|ui| {

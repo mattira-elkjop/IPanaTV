@@ -266,6 +266,7 @@ fn storage_is_encrypted() {
     a_tv_walks_through_the_lists();
     a_tv_searches_guides_and_goes_on();
     channels_as_the_user_wants_them();
+    what_was_begun();
     a_tv_with_a_pin_and_the_past();
     devices_share_what_was_done(&dir);
     a_drive_between_devices();
@@ -817,8 +818,10 @@ fn going_on_in_a_series() {
     let l = playlist_of(&titles.iter().map(|(t, u)| ("G", t.as_str(), u.as_str())).collect::<Vec<_>>());
     let on = |last, seen: &[usize]| shows::go_on(&l.shows[0], last, |n| seen.contains(&n));
     assert_eq!((on(None, &[]), on(Some(1), &[0]), on(Some(1), &[0, 1])), (Some(0), Some(1), Some(2)));
-    // Passes over what is already watched, also into the next season, and stays at the last one.
-    assert_eq!((on(Some(0), &[0, 1, 2]), on(Some(5), &[5]), on(None, &[0, 1])), (Some(3), Some(5), Some(2)));
+    // Passes over what is already watched, also into the next season. After the last one comes what
+    // was left out before it, and when nothing is left it stays there.
+    assert_eq!((on(Some(0), &[0, 1, 2]), on(Some(5), &[5]), on(None, &[0, 1])), (Some(3), Some(0), Some(2)));
+    assert_eq!((on(Some(5), &[0, 1, 3, 5]), on(Some(5), &[0, 1, 2, 3, 4, 5])), (Some(2), Some(5)));
 }
 
 #[test]
@@ -1393,7 +1396,7 @@ fn a_tv_walks_through_the_lists() {
     tv.saw(0..6);
     assert!(!tv.side()[0].news);
     tv.go(Place::Continue);
-    assert_eq!((sides(&tv).len(), tv.lib.rows.len()), (2, 0));
+    assert_eq!((sides(&tv).len(), tv.lib.rows.len()), (5, 1));
 
     // Categories can be moved, hidden and shown again.
     tv.go(Place::Live);
@@ -1419,7 +1422,7 @@ fn a_tv_walks_through_the_lists() {
     tv.use_account(again, list(""));
     assert_eq!((tv.lib.settings.accounts.len(), tv.lib.settings.accounts[0].password.as_str(), tv.next_account().is_none()), (1, "new", true));
     tv.go(Place::Continue);
-    tv.choose_side(1);
+    tv.choose_side(4);
     assert_eq!(tv.lib.history.entries.iter().filter(|e| e.seen()).count(), 2);
     assert_eq!(tv.lib.rows.len(), 1);
     assert!(tv.may_load("http://pics.test/a.png") && !tv.may_load("file:///a.png"));
@@ -1444,11 +1447,11 @@ fn a_tv_searches_guides_and_goes_on() {
 
     // Search: nothing for nothing, then in everything, and in a part of it.
     tv.go(Place::Search);
-    assert_eq!((tv.place(), tv.lib.rows.len(), tv.side().len()), (Place::Search, 0, 4));
+    assert_eq!((tv.place(), tv.lib.rows.len(), tv.side().len()), (Place::Search, 0, 5));
     tv.search("a");
     assert_eq!(titles(&mut tv).len(), 6);
-    tv.choose_side(2);
-    assert_eq!((titles(&mut tv), tv.side_at(0)), (vec!["A Film (2020)".to_string()], 2));
+    tv.choose_side(3);
+    assert_eq!((titles(&mut tv), tv.side_at(0)), (vec!["A Film (2020)".to_string()], 3));
     tv.choose_side(0);
     tv.search("alex the end");
     // The whole series opens, not only the episodes with these words, and back again.
@@ -1500,6 +1503,39 @@ fn a_tv_searches_guides_and_goes_on() {
     assert_eq!(tv.lib.view, View::Group("News 0".into()));
     tv.go(Place::Series);
     assert_eq!(tv.lib.view, View::All);
+
+    // Programmes are found with everything else, or alone, but not among channels and films.
+    tv.go(Place::Search);
+    tv.choose_side(0);
+    tv.search("o");
+    assert_eq!(tv.lib.aired.len(), 0);
+    tv.search("tw");
+    assert_eq!((titles(&mut tv), tv.headings()), (vec!["Coming up".to_string(), "Channel 11".into()], vec![0]));
+    let line = tv.line(1).unwrap();
+    assert_eq!((line.text.as_deref(), line.sub.as_str(), line.part, line.end.contains(':')), (Some("Two"), "", None, true));
+    let a = tv.about(1, true);
+    assert_eq!((a.title.as_str(), a.facts.contains("Channel 11")), ("Two", true));
+    // It does not play yet: OK asks what is meant.
+    assert_eq!((tv.press(0), tv.press(1)), (None, Some(Then::Menu)));
+    assert_eq!(tv.menu().iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), ["Remind me when it begins", "Watch the channel"]);
+    assert_eq!(tv.menu_of_row(1)[0].name, "Remind me when it begins");
+    for (n, found) in [(1, 0), (2, 2), (3, 0), (4, 0)] {
+        tv.choose_side(n);
+        assert_eq!((tv.lib.rows.len(), tv.side_at(0)), (found, n));
+    }
+    // A channel that was found twice: the arrows go on from the row that plays.
+    tv.choose_side(0);
+    let (xml, file) = (format!("<tv>{}{}{}</tv>", show(11, -60, 60, "nel"), show(12, -60, 60, "nel"), show(13, -60, 60, "nel")), store::file("guide-tv-test-2.dat"));
+    let old = std::mem::replace(&mut tv.guide, guide::build(std::io::Cursor::new(xml), &file, |_| 0).unwrap());
+    tv.search("nel");
+    assert_eq!(tv.lib.rows.len(), 9);
+    assert_eq!(tv.press(6), Some(Then::Play(6, false)));
+    let p = tv.play(6, false).unwrap();
+    let next = tv.step(&p.key, true).unwrap();
+    assert_eq!((next.row, tv.step(&next.key, true).unwrap().row, tv.step(&tv.key_at(8), false).unwrap().row, tv.played(&next.key, 7)), (7, 8, 7, 7));
+    tv.guide = old;
+    tv.channels = Default::default();
+    tv.go(Place::Series);
 
     // Channels: back to the one before.
     tv.go(Place::Live);
@@ -1710,6 +1746,134 @@ fn four_channels() -> String {
     "#EXTM3U\n".to_string() + &(10..14).map(|n| format!("#EXTINF:-1 tvg-id=\"c{n}\" group-title=\"News {}\",FI: Channel {n} HD\nhttp://h.test/live/u/p/{n}.ts\n", n % 2)).collect::<String>()
 }
 
+/// Continue has each series once, until all of it was watched, and again when there is more of it.
+fn what_was_begun() {
+    use crate::library::{Library, Row, View};
+    afresh();
+    let film = "#EXTINF:-1 group-title=\"Films\",A Film (2020)\nhttp://h.test/movie/u/p/50.mkv\n";
+    let text = |more: &[(u32, &str)]| series(&[&[(1, "Alex S01E01 The Start"), (2, "Alex S01E02"), (3, "Alex S02E01")], more, &[(8, "Bea S01E01"), (9, "Bea S01E02"), (12, "Alex S01E01 The Start 4K")]].concat()) + film + four_channels().trim_start_matches("#EXTM3U\n");
+    let mut lib = library(&text(&[]));
+    (lib.view, lib.begun) = (View::Continue, Section::All);
+    let mut time = 1000;
+    let mut watch = |lib: &mut Library, key: &str, position: i64| {
+        time += 10;
+        let live = key.starts_with("live");
+        lib.record(Watched { key: format!("a/{key}"), title: key.into(), live, position, length: if live { 0 } else { 1_000_000 }, last: time, done: false });
+        lib.update_rows();
+    };
+    let shown = |lib: &mut Library, part: Section| {
+        lib.begun = part;
+        lib.update_rows();
+        let (opened, new) = (lib.opened_keys(), lib.new_items());
+        (0..lib.rows.len()).map(|r| { let l = lib.line(r, || &opened, &new); format!("{}{}|{} {}", if l.new { "NEW " } else { "" }, l.title, l.sub, l.text.as_deref().unwrap_or("")) }).collect::<Vec<_>>()
+    };
+    assert_eq!(shown(&mut lib, Section::All).len(), 0);
+    // Only the last episode was watched: the rest of the series is still there to watch.
+    watch(&mut lib, "series/3", 990_000);
+    assert_eq!(shown(&mut lib, Section::All), ["Alex|S1 E1 Next: The Start"]);
+    let alex = lib.rows[0];
+    assert!(matches!(alex, Row::Show(_)));
+    // The same after its first episode, and in the middle of the second.
+    watch(&mut lib, "series/1", 1_000_000);
+    assert_eq!(shown(&mut lib, Section::Series), ["Alex|S1 E2 Next episode"]);
+    watch(&mut lib, "movie/50", 400_000);
+    watch(&mut lib, "live/10", 0);
+    watch(&mut lib, "live/11", 0);
+    watch(&mut lib, "series/2", 500_000);
+    assert_eq!(shown(&mut lib, Section::Series), ["Alex|S1 E2 Continue where you stopped"]);
+    assert!(lib.line(0, || unreachable!(), &[]).part.is_some_and(|p| (0.4..0.6).contains(&p)));
+    // Each kind by itself, the latest first, and channels only there.
+    assert_eq!(shown(&mut lib, Section::All).iter().map(|l| l.split('|').next().unwrap()).collect::<Vec<_>>(), ["Alex", "movie/50"]);
+    assert_eq!((shown(&mut lib, Section::Movies).len(), shown(&mut lib, Section::Live).iter().map(|l| l.split('|').next().unwrap().to_string()).collect::<Vec<_>>()), (1, vec!["FI: Channel 11 HD".to_string(), "FI: Channel 10 HD".into()]));
+    lib.view = View::History;
+    lib.update_rows();
+    assert_eq!((lib.rows.len(), lib.history.entries.len()), (4, 6));
+    lib.view = View::Continue;
+    // Away from Continue, with all that is known, until it is watched again.
+    lib.begun = Section::All;
+    lib.leave("a/movie/50");
+    lib.leave(&lib.key_of(alex));
+    assert_eq!((shown(&mut lib, Section::All).len(), lib.history.entries.len()), (0, 6));
+    lib.own_picks().left.values_mut().for_each(|t| *t = 1061);
+    watch(&mut lib, "series/2", 600_000);
+    assert_eq!(shown(&mut lib, Section::All), ["Alex|S1 E2 Continue where you stopped"]);
+    // All watched: gone, also after it was closed and opened.
+    watch(&mut lib, "series/2", 1_000_000);
+    watch(&mut lib, "series/8", 300_000);
+    assert_eq!(shown(&mut lib, Section::All), ["Bea|S1 E1 Continue where you stopped"]);
+    // The provider adds an episode: it comes back, above what was watched later.
+    lib.take(Some(data::parse_playlist(text(&[(4, "Alex S02E02 More")]))));
+    assert_eq!(shown(&mut lib, Section::All), ["NEW Alex|S2 E2 Next: More", "Bea|S1 E1 Continue where you stopped"]);
+    // Somebody has looked at it, but not watched it: it stays, in its place by time.
+    let Row::Show(n) = lib.rows[0] else { panic!() };
+    let items: Vec<usize> = lib.playlist.shows[n].episodes.iter().map(|e| e.item as usize).collect();
+    lib.saw(n, &items);
+    assert_eq!(shown(&mut lib, Section::All), ["Bea|S1 E1 Continue where you stopped", "Alex|S2 E2 Next: More"]);
+    // Also when the series was never played here, but marked as watched.
+    lib.history.entries.clear();
+    let all: Vec<(String, String)> = [1, 2, 3, 4].map(|n| (format!("a/series/{n}"), "x".to_string())).into();
+    lib.history.mark(&all, 2000);
+    lib.take(Some(data::parse_playlist(text(&[(4, "Alex S02E02 More")]))));
+    assert_eq!(shown(&mut lib, Section::All).len(), 0);
+    lib.take(Some(data::parse_playlist(text(&[(4, "Alex S02E02 More"), (5, "Alex S02E03")]))));
+    assert_eq!(shown(&mut lib, Section::All), ["NEW Alex|S2 E3 Next episode"]);
+    // What is marked by hand counts as much as what was played.
+    watch(&mut lib, "series/9", 300_000);
+    assert_eq!(shown(&mut lib, Section::All)[1], "Bea|S1 E2 Continue where you stopped");
+    lib.history.mark(&[("a/series/8".into(), "x".into()), ("a/series/9".into(), "x".into())], 3000);
+    assert_eq!(shown(&mut lib, Section::All).len(), 1);
+    lib.history.unmark(&[("a/series/8".into(), "x".into())]);
+    assert_eq!(shown(&mut lib, Section::All)[1], "Bea|S1 E1 Next episode");
+    // Nothing of it while its category waits for the PIN.
+    lib.shut = vec![true; lib.playlist.groups.len()];
+    assert_eq!(shown(&mut lib, Section::All).len(), 0);
+}
+
+/// The search finds what is on and what comes, too: one row for each channel.
+fn programmes_among_what_was_found(lib: &mut crate::library::Library, t: i64) {
+    use crate::library::{Row, View, day};
+    // Channels 10 and 12 are in News 0, 11 and 13 in News 1.
+    let (hour, on) = (3600, "Channel 12 at home");
+    let g = guide_of(&[("c10", t - 9000, t - 8000, on), ("c10", t + hour, t + 2 * hour, on), ("c10", t + 3 * hour, t + 4 * hour, on), ("c11", t - 600, t + 600, on), ("c13", t + 60, t + 600, on), ("c12", t - 600, t + 600, "News")]);
+    let find = |lib: &mut crate::library::Library, text: &str, only: bool| {
+        lib.search = text.into();
+        lib.update_rows();
+        lib.add_programmes(&g, t, only);
+        (0..lib.rows.len()).map(|r| if lib.rows[r].is_heading() { lib.line(r, || unreachable!(), &[]).title } else { lib.playlist.item(lib.item_at(r).unwrap()).title.replace("FI: Channel ", "") }).collect::<Vec<_>>().join(", ")
+    };
+    // The channel of that name first, then what is on, and then the next time on each channel.
+    assert_eq!(find(lib, "channel 12", false), "Channels, 12 HD, On now, 11 HD, Coming up, 13 HD, 10 HD");
+    let line = |lib: &crate::library::Library, r: usize| { let l = lib.line(r, || unreachable!(), &[]); (l.title, l.sub, l.part.is_some()) };
+    assert_eq!((line(lib, 3), line(lib, 6)), (("FI: Channel 11 HD".into(), on.into(), true), ("FI: Channel 10 HD".into(), on.into(), false)));
+    // Each is as good as its channel, and only the headings are not counted.
+    assert_eq!((lib.key_of(lib.rows[6]), lib.pick_at(6), lib.count(), lib.aired[2].start), ("a/live/10".into(), Some(Row::Item(0)), 4, t + hour));
+    assert_eq!(find(lib, "at home", false), "On now, 11 HD, Coming up, 13 HD, 10 HD");
+    assert_eq!(find(lib, "channel 12", true), "On now, 11 HD, Coming up, 13 HD, 10 HD");
+    // Nothing for one letter or without a programme, and the list stays as it was.
+    assert_eq!((find(lib, "h", false), find(lib, "channel 13", false), find(lib, "nothing", true)), ("10 HD, 11 HD, 12 HD, 13 HD".into(), "13 HD".into(), String::new()));
+    // Only within the open category, and a favourite stands for the others with the same guide.
+    lib.view = View::Group("News 1".into());
+    assert_eq!(find(lib, "home", false), "On now, 11 HD, Coming up, 13 HD");
+    lib.view = View::All;
+    lib.choose_guide("a/live/12", Some("c10"));
+    assert_eq!(find(lib, "home", false), "On now, 11 HD, Coming up, 13 HD, 10 HD");
+    lib.toggle_favourite("a/live/12", "Channel 12");
+    lib.arrange();
+    assert_eq!(find(lib, "home", false), "On now, 11 HD, Coming up, 13 HD, 12 HD");
+    lib.toggle_favourite("a/live/12", "Channel 12");
+    lib.choose_guide("a/live/12", None);
+    // Nothing from a hidden category.
+    lib.own_picks().hidden.insert("News 1".into());
+    lib.arrange();
+    assert_eq!(find(lib, "home", false), "Coming up, 10 HD");
+    lib.own_picks().hidden.clear();
+    lib.arrange();
+    assert_eq!(find(lib, "", false), "10 HD, 11 HD, 12 HD, 13 HD");
+    let noon = chrono::NaiveDate::from_ymd_opt(2024, 5, 1).unwrap().and_hms_opt(12, 0, 0).unwrap().and_local_timezone(chrono::Local).unwrap().timestamp();
+    let days = |n: i64| day(noon + n * 86_400, noon);
+    assert_eq!([days(0), days(1), days(2), days(9)], ["12:00", "Tomorrow 12:00", "Fri 12:00", "Fri 10 May 12:00"]);
+}
+
 fn channels_as_the_user_wants_them() {
     use crate::library::{Library, Row, View};
     afresh();
@@ -1746,6 +1910,7 @@ fn channels_as_the_user_wants_them() {
     assert_eq!(found(&lib, "ten").len(), 0);
     lib.own_picks().hidden.clear();
     lib.arrange();
+    programmes_among_what_was_found(&mut lib, t);
     // Reminders are told once, the next one first, and not when they are old.
     lib.toggle_reminder(0, "Ten later", t + 600);
     lib.toggle_reminder(1, "Soon", t + 30);
@@ -1801,7 +1966,7 @@ fn channels_as_the_user_wants_them() {
     // Locked categories: in no list and no search until the PIN is entered.
     assert!(!lib.set_pin("12") && !lib.set_pin("abcd") && lib.set_pin("2580"));
     lib.toggle_favourite(&key(10), "FI: Channel 10 HD");
-    lib.history.record(Watched { live: true, ..film(&key(10), 0) });
+    lib.history.record(film(&key(10), 0));
     lib.toggle_lock("News 0");
     let count = |lib: &mut Library, view: View| {
         lib.view = view;
@@ -1904,8 +2069,10 @@ fn a_tv_with_a_pin_and_the_past() {
     tv.record(&p.key, &p.title, false, 1_830_000, p.length);
     tv.played(&p.key, 0);
     tv.go(Place::Continue);
-    tv.choose_side(1);
     let row = tv.row_of(&p.key).unwrap();
+    tv.choose_side(4);
+    assert!(tv.row_of(&p.key).is_some());
+    tv.choose_side(0);
     let again = tv.play(row, false).unwrap();
     assert_eq!((again.key.as_str(), again.start, again.from), (p.key.as_str(), 1_825_000, Some(1_800_000)));
     assert!(past::read_key(&again.key).is_some());

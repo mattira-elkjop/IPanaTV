@@ -436,6 +436,9 @@ pub struct Picks {
     /// `sync` knows what is here. Without it, what is missing was lost with the file, and comes back.
     pub shared: bool,
     pub reminders: Vec<Reminder>,
+    /// Films and series that are not to be under Continue, by key, and since when. Watching one
+    /// again brings it back.
+    pub left: BTreeMap<String, i64>,
 }
 
 /// A category that the user has made.

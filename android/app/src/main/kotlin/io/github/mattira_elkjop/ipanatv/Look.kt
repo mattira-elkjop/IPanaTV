@@ -83,7 +83,18 @@ class Look(c: IntArray, private val dp: Float) {
 
     /** Text in as many lines as fit. `y` is the top. */
     fun lines(c: Canvas, x: Float, y: Float, room: Float, text: String, size: Float, color: Int, most: Int) {
-        if (text.isEmpty() || room < 8 * dp) return
+        if (high(room, text, size, most) == 0f) return
+        val all = laid ?: return
+        all.paint.color = color
+        c.save()
+        c.translate(x, y)
+        all.draw(c)
+        c.restore()
+    }
+
+    /** How high those lines are. */
+    fun high(room: Float, text: String, size: Float, most: Int): Float {
+        if (text.isEmpty() || room < 8 * dp) return 0f
         // Set anew only when it has changed: this is drawn often.
         if (laidText != text || laid?.width != room.toInt() || laidSize != size || laidMost != most) {
             val own = TextPaint(Paint.ANTI_ALIAS_FLAG).also { it.textSize = size * dp }
@@ -92,12 +103,7 @@ class Look(c: IntArray, private val dp: Float) {
             laidSize = size
             laidMost = most
         }
-        val all = laid ?: return
-        all.paint.color = color
-        c.save()
-        c.translate(x, y)
-        all.draw(c)
-        c.restore()
+        return laid?.height?.toFloat() ?: 0f
     }
 
     private var laid: StaticLayout? = null

@@ -39,6 +39,17 @@ pub enum Row {
     Season(u16),
     /// A downloaded file.
     File(usize),
+    /// A programme that was searched for, by its number in `aired`. Otherwise it is as its channel.
+    Aired(usize),
+    /// The heading above a part of what was found.
+    Heading(&'static str),
+}
+
+impl Row {
+    /// A line that only tells what follows, and can't be chosen.
+    pub fn is_heading(self) -> bool {
+        matches!(self, Row::Season(_) | Row::Heading(_))
+    }
 }
 
 /// What a row of the list says.
@@ -93,7 +104,13 @@ pub struct Library {
     pub only: Only,
     /// Which favourites are shown.
     pub part: Section,
+    /// What of it is shown under Continue. `All` is without the channels.
+    pub begun: Section,
+    /// Under Continue, for each series: where to go on, and how far that episode was watched.
+    pub going: HashMap<usize, (usize, Option<Watched>)>,
     pub rows: Vec<Row>,
+    /// The programmes among the rows.
+    pub aired: Vec<Found>,
     /// In the history views, the playlist item behind each row, if it is still there.
     pub found: Vec<Option<usize>>,
     /// Something could not be saved. The app takes this and tells the user.
@@ -128,7 +145,7 @@ pub struct Replay {
 impl Library {
     /// With everything that is saved, apart from the playlist.
     pub fn open() -> Self {
-        Self { settings: Settings::load(), history: History::load(), downloads: Downloads::load(), picks: AllPicks::load(), gone: Gone::load(), part: Section::All, ..Default::default() }
+        Self { settings: Settings::load(), history: History::load(), downloads: Downloads::load(), picks: AllPicks::load(), gone: Gone::load(), part: Section::All, begun: Section::All, ..Default::default() }
     }
 
     pub fn save_history(&mut self) {
@@ -638,8 +655,9 @@ impl Library {
                 data::show_key(&self.account.id, &self.playlist.groups[show.group].name, &show.base)
             }
             Row::Past(n) => self.history.entries[n].key.clone(),
-            Row::Season(_) => String::new(),
+            Row::Season(_) | Row::Heading(_) => String::new(),
             Row::File(n) => self.downloads.files[n].key.clone(),
+            Row::Aired(n) => self.key_of(Row::Item(self.aired[n].item)),
         }
     }
 
@@ -648,7 +666,8 @@ impl Library {
             Row::Item(n) => self.playlist.item(n).title,
             Row::Show(n) => &self.playlist.shows[n].name,
             Row::Past(n) => &self.history.entries[n].title,
-            Row::Season(_) => "",
+            Row::Season(_) | Row::Heading(_) => "",
+            Row::Aired(n) => self.title_of(Row::Item(self.aired[n].item)),
             Row::File(n) => self.downloads.files[n].path.file_stem().and_then(|n| n.to_str()).unwrap_or("?"),
         }
     }
@@ -688,7 +707,7 @@ impl Library {
                 self.playlist.shows[n].episodes.iter().all(|e| each(e.item as usize)) || self.progress(n, seen).caught_up()
             }
             Row::Show(n) => self.playlist.shows[n].episodes.iter().any(|e| each(e.item as usize)),
-            Row::Past(_) | Row::File(_) | Row::Season(_) => true,
+            _ => true,
         }
     }
 
@@ -700,7 +719,7 @@ impl Library {
         let best = |row: &Row, value: &dyn Fn(usize) -> Option<u64>| match row {
             Row::Item(n) => value(*n),
             Row::Show(s) => list.shows[*s].episodes.iter().filter_map(|e| value(e.item as usize)).max(),
-            Row::Past(_) | Row::File(_) | Row::Season(_) => None,
+            _ => None,
         };
         match self.settings.sort {
             Sort::Playlist if down => rows.reverse(),
@@ -709,7 +728,7 @@ impl Library {
                 Row::Item(n) => Some(list.place_by_name(*n)),
                 Row::Show(s) if list.shows[*s].name != list.shows[*s].base => Some(list.place_of_name(&list.shows[*s].name)),
                 Row::Show(s) => list.shows[*s].episodes.first().map(|e| list.place_by_name(e.item as usize)),
-                Row::Past(_) | Row::File(_) | Row::Season(_) => None,
+                _ => None,
             }),
             Sort::Added => order::sort(&mut rows, down, |row| best(row, &|n| order::number(list.item(n).url))),
             Sort::Year => order::sort(&mut rows, down, |row| match row {
@@ -745,7 +764,8 @@ impl Library {
     pub fn item_at(&self, row: usize) -> Option<usize> {
         match *self.rows.get(row)? {
             Row::Item(n) => Some(n),
-            Row::Show(_) | Row::Season(_) => None,
+            Row::Aired(n) => Some(self.aired.get(n)?.item),
+            Row::Show(_) | Row::Season(_) | Row::Heading(_) => None,
             Row::Past(_) | Row::File(_) => *self.found.get(row)?,
         }
     }
@@ -762,7 +782,7 @@ impl Library {
 
     /// How many titles the list has.
     pub fn count(&self) -> usize {
-        self.rows.iter().filter(|r| !matches!(r, Row::Season(_))).count()
+        self.rows.iter().filter(|r| !r.is_heading()).count()
     }
 
     pub fn show_at(&self, row: usize) -> Option<usize> {
@@ -806,8 +826,14 @@ impl Library {
                 self.gone.save();
             }
         }
+        let moved: Vec<(String, String)> = new.into_iter().map(|(old, key)| (old.to_string(), key.to_string())).collect();
         let Some(picks) = self.picks.0.get_mut(&self.account.id) else { return };
         let mut changed = false;
+        for (old, key) in moved {
+            if let Some(t) = picks.left.remove(&old) {
+                (_, changed) = (picks.left.insert(key, t), true);
+            }
+        }
         for f in &mut picks.folders {
             let new = data::moved(&self.playlist, &self.account.id, f.titles.iter().filter(|f| !f.key.contains("/show/")).map(|f| (f.key.as_str(), f.title.as_str())));
             for t in &mut f.titles {
@@ -1068,7 +1094,7 @@ impl Library {
                 let last = list.shows[n].episodes.last().and_then(|e| info::number(&self.key_of(Row::Item(e.item as usize))));
                 (What::Series(list.shows[n].name.clone(), last.unwrap_or(0)), About::show(&list.shows[n].name))
             }
-            Row::Past(_) | Row::File(_) | Row::Season(_) => return None,
+            _ => return None,
         };
         let known = !matches!(what, What::Film(0) | What::Series(_, 0));
         let about = about.filter(|_| self.settings.find_covers);
@@ -1159,7 +1185,8 @@ impl Library {
         match row {
             Row::Item(n) => self.playlist.item(n).section,
             Row::Show(_) => Section::Series,
-            Row::Past(_) | Row::File(_) | Row::Season(_) => Section::All,
+            Row::Aired(_) => Section::Live,
+            _ => Section::All,
         }
     }
 
@@ -1197,9 +1224,30 @@ impl Library {
             Row::Show(n) => {
                 let show = &self.playlist.shows[n];
                 let group = text(&self.playlist.groups[show.group].name);
+                if let Some((next, at)) = self.going.get(&n).filter(|_| self.view == View::Continue) {
+                    // Where it goes on.
+                    let title = self.playlist.item(*next).title;
+                    let name = shows::place(title).map_or(title, |_| shows::episode_name(title));
+                    let (go, end, part) = at.as_ref().map_or(("Next", String::new(), None), |e| ("Continue", end(e), part(e)));
+                    let says = match name {
+                        "" if at.is_some() => "Continue where you stopped".to_string(),
+                        "" => "Next episode".into(),
+                        name => format!("{go}: {name}"),
+                    };
+                    let sub = shows::place(title).map_or(String::new(), |p| shows::place_code(p.season, p.number));
+                    return Line { logo: Some(self.playlist.show_logo(n).into()), title: show.name.clone(), sub, text: text(&says), end: if end.is_empty() { self.show_note(n, opened()) } else { end }, part, star: Some(self.is_favourite(row)), new: self.news.contains(&n), ..Default::default() };
+                }
                 Line { logo: Some(self.playlist.show_logo(n).into()), title: show.name.clone(), end: self.show_note(n, opened()), text: group, star: Some(self.is_favourite(row)), ..Default::default() }
             }
             Row::Season(s) => Line { title: shows::season_name(s), ..Default::default() },
+            Row::Heading(name) => Line { title: name.into(), ..Default::default() },
+            Row::Aired(n) => {
+                let (f, time) = (&self.aired[n], now());
+                let on = f.start <= time && time < f.stop;
+                let end = if on { format!("until {}", when(f.stop, "%H:%M")) } else if f.stop <= time { "Is over".into() } else { day(f.start, time) };
+                let item = Row::Item(f.item);
+                Line { logo: Some(self.playlist.item(f.item).logo.into()), title: self.name_of(f.item), sub: f.title.clone(), end, part: on.then(|| f.part(time)), star: Some(self.is_favourite(item)), ..Default::default() }
+            }
             Row::Past(n) => {
                 let e = &self.history.entries[n];
                 let last = format!("Last watched {}", when(e.last, "%a %d %b %Y, %H:%M"));
@@ -1217,11 +1265,56 @@ impl Library {
         self.view == View::Favourites && self.settings.sort == Sort::Playlist && !self.settings.descending && self.only == Only::Everything && self.search.trim().is_empty()
     }
 
+    /// Adds the programmes with the words searched for to what was found in the list: for each
+    /// channel the one that is on or comes next. Call it after `update_rows`. With `only` nothing
+    /// else stays.
+    pub fn add_programmes(&mut self, guide: &Guide, now: i64, only: bool) {
+        self.aired.clear();
+        let wanted = self.search.trim().chars().count() > 1 && self.only == Only::Everything && !guide.is_empty();
+        let mut found = if wanted { guide.next(&self.heard_on(guide), &self.search, now) } else { vec![] };
+        // What is on stays in the order of the channels, with the favourites first.
+        found.sort_by_key(|f| if f.start <= now { 0 } else { f.start });
+        found.truncate(MOST_AIRED);
+        if only {
+            self.rows.clear();
+        }
+        if found.is_empty() {
+            return;
+        }
+        let on = found.partition_point(|f| f.start <= now);
+        let live = |r: &Row| matches!(r, Row::Item(n) if self.playlist.item(*n).is_live());
+        let (channels, rest): (Vec<Row>, Vec<Row>) = std::mem::take(&mut self.rows).into_iter().partition(live);
+        let parts = [("Channels", channels), ("On now", (0..on).map(Row::Aired).collect()), ("Coming up", (on..found.len()).map(Row::Aired).collect()), ("Movies and series", rest)];
+        self.rows = parts.into_iter().filter(|p| !p.1.is_empty()).flat_map(|(name, rows)| std::iter::once(Row::Heading(name)).chain(rows)).collect();
+        self.found = vec![None; self.rows.len()];
+        self.aired = found;
+    }
+
+    /// The channels of the open list whose programmes are searched. Many channels are there several
+    /// times, such as in HD and in SD: one stands for all, a favourite if there is one.
+    fn heard_on<'a>(&self, guide: &'a Guide) -> Vec<(usize, Tuned<'a>)> {
+        let live = |r: Row| if let Row::Item(n) = r { Some(n).filter(|n| self.playlist.item(*n).is_live() && self.is_open(r)) } else { None };
+        let loved: Vec<usize> = self.favourites.iter().copied().filter_map(live).collect();
+        let here = self.section().has(Section::Live);
+        let all: Vec<usize> = match &self.view {
+            View::All if here => self.channels().collect(),
+            View::Group(name) if here => self.playlist.groups.iter().position(|g| g.name == *name).map_or(vec![], |g| (0..self.playlist.len()).filter(|n| self.playlist.item(*n).group == g).map(Row::Item).filter_map(live).collect()),
+            View::Own(name) if here => self.folders().iter().find(|f| f.name == *name).map_or(vec![], |f| self.find_all(&f.titles).into_iter().filter_map(live).collect()),
+            View::Favourites if self.part.has(Section::Live) => loved.clone(),
+            _ => return vec![],
+        };
+        let known: HashSet<usize> = all.iter().copied().collect();
+        let mut seen = HashSet::new();
+        let first = loved.into_iter().filter(|n| known.contains(n));
+        first.chain(all.iter().copied()).map(|n| (n, self.tune(guide, n))).filter(|(_, t)| !t.id.is_empty() && seen.insert((t.id.to_lowercase(), t.shift))).collect()
+    }
+
     /// Makes the list for the chosen view, section, search, order and filter.
     pub fn update_rows(&mut self) {
+        self.aired.clear();
         let words = data::words(&self.search);
-        let history = |unfinished: bool| {
-            let keep = |e: &Watched| !e.marked() && (!unfinished || e.resume().is_some()) && data::has_words(&e.title.to_lowercase(), &words);
+        let history = || {
+            let keep = |e: &Watched| !e.marked() && !e.live && data::has_words(&e.title.to_lowercase(), &words);
             self.own_history().filter(|(_, e)| keep(e)).map(|(n, _)| Row::Past(n)).collect()
         };
         // Episodes are shown as their series.
@@ -1249,8 +1342,8 @@ impl Library {
                 let part = |p: &[&shows::Episode]| several.then_some(Row::Season(p[0].season)).into_iter().chain(p.iter().map(|e| Row::Item(e.item as usize))).collect::<Vec<_>>();
                 found.chunk_by(|a, b| a.season == b.season).flat_map(part).collect()
             }
-            View::Continue => history(true),
-            View::History => history(false),
+            View::Continue => vec![],
+            View::History => history(),
             // The latest first, and only what is still there.
             View::Downloads => self.downloads.files.iter().enumerate().rev().filter(|(n, f)| f.path.exists() && data::has_words(&self.title_of(Row::File(*n)).to_lowercase(), &words)).map(|(n, _)| Row::File(n)).collect(),
         };
@@ -1263,6 +1356,9 @@ impl Library {
             self.sort_rows();
         }
         self.found.clear();
+        if self.view == View::Continue {
+            return self.find_begun(&words);
+        }
         if self.in_history() || self.view == View::Downloads {
             // One pass over the playlist, instead of a search per row.
             let keys: HashMap<&str, usize> = self.rows.iter().enumerate().filter_map(|(row, r)| match r {
@@ -1284,6 +1380,78 @@ impl Library {
                 self.found.retain(|_| *b.next().unwrap_or(&true));
             }
         }
+    }
+
+    /// What was begun, the latest first. A series is there once, for as long as it has episodes that
+    /// were not watched, whichever of them was the last.
+    fn find_begun(&mut self, words: &[String]) {
+        self.going.clear();
+        let keys: HashMap<&str, usize> = self.own_history().filter(|(_, e)| !e.marked()).map(|(n, e)| (e.key.as_str(), n)).collect();
+        let mut items = HashMap::new();
+        if !keys.is_empty() {
+            for (n, i) in self.playlist.items().enumerate() {
+                if let Some(e) = keys.get(data::key(&self.account.id, i.url).as_str()) {
+                    items.insert(*e, n);
+                }
+            }
+        }
+        let left = |key: &str, last: i64| self.of_mine(|p| p.left.get(key).copied()).is_some_and(|t| t >= last);
+        let (mut rows, mut found, mut going, mut met) = (vec![], vec![], HashMap::new(), HashSet::new());
+        let mut add = |s: usize, last: i64, rows: &mut Vec<Row>, found: &mut Vec<Option<usize>>| {
+            let row = Row::Show(s);
+            if met.contains(&s) || !self.is_open(row) || !data::has_words(&self.title_of(row).to_lowercase(), words) || left(&self.key_of(row), last) {
+                return;
+            }
+            met.insert(s);
+            let Some(next) = self.next_up(s).0 else { return };
+            let at = self.history.get(&self.key_of(Row::Item(next))).cloned();
+            if !at.as_ref().is_some_and(Watched::seen) {
+                going.insert(s, (next, at.filter(|e| e.resume().is_some())));
+                rows.push(row);
+                found.push(None);
+            }
+        };
+        if self.begun.has(Section::Series) {
+            // First those with new episodes, however long ago the others were watched.
+            let last = |s: usize| self.playlist.shows[s].episodes.iter().filter_map(|e| self.history.get(&self.key_of(Row::Item(e.item as usize)))).map(|e| e.last).max().unwrap_or(0);
+            let mut news: Vec<(i64, usize)> = self.news.iter().map(|s| (last(*s), *s)).collect();
+            news.sort_by_key(|(last, _)| std::cmp::Reverse(*last));
+            news.into_iter().for_each(|(last, s)| add(s, last, &mut rows, &mut found));
+        }
+        for (n, e) in self.own_history().filter(|(_, e)| !e.marked()) {
+            let item = items.get(&n).copied();
+            let show = item.and_then(|i| self.playlist.show_of(i));
+            let past = crate::past::read_key(&e.key).is_some();
+            let (row, section) = match (show, item) {
+                (Some(s), _) => (Row::Show(s), Section::Series),
+                (_, Some(i)) if e.live => (Row::Item(i), Section::Live),
+                _ if e.live => continue,
+                (_, i) => (Row::Past(n), i.map_or(if past { Section::Live } else { Section::Movies }, |i| self.playlist.item(i).section)),
+            };
+            let wanted = match self.begun {
+                Section::All => !e.live,
+                part => part == section,
+            };
+            if !wanted {
+                continue;
+            }
+            if let Some(s) = show {
+                add(s, e.last, &mut rows, &mut found);
+                continue;
+            }
+            if !item.is_none_or(|i| self.is_open(Row::Item(i))) || !data::has_words(&e.title.to_lowercase(), words) || !e.live && e.resume().is_none() || left(&self.key_of(row), e.last) {
+                continue;
+            }
+            rows.push(row);
+            found.push(item);
+        }
+        (self.rows, self.found, self.going) = (rows, found, going);
+    }
+
+    /// Takes a film or series away from Continue. The history keeps it, and where it was left.
+    pub fn leave(&mut self, key: &str) {
+        self.own_picks().left.insert(key.into(), now());
+        self.save_picks();
     }
 
     /// Whether a title may be shown without the PIN.
@@ -1329,6 +1497,16 @@ impl Library {
         self.numbered = self.playlist.items().take(200).any(|i| order::number(i.url).is_some());
         self.favourites = favourites;
     }
+}
+
+/// More programmes than that nobody looks through.
+const MOST_AIRED: usize = 500;
+
+/// When something comes: the time, and the day if it is not today.
+pub fn day(start: i64, now: i64) -> String {
+    let date = |t: i64| when(t, "%F");
+    let format = if date(start) == date(now) { "%H:%M" } else if date(start) == date(now + 86_400) { "Tomorrow %H:%M" } else if start < now + 6 * 86_400 { "%a %H:%M" } else { "%a %d %b %H:%M" };
+    when(start, format)
 }
 
 /// How far something has been watched, in words.

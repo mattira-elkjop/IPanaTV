@@ -29,6 +29,7 @@ fn main() {
     }
 
     let apache = packages.values().flat_map(|p| files(p)).find(|(name, text)| name.contains("APACHE") && text.contains("END OF TERMS")).expect("the Apache licence").1;
+    let boost = packages.values().filter(|p| text(&p["license"]) == "BSL-1.0").flat_map(|p| files(p)).find(|(_, text)| text.starts_with("Boost Software License - Version 1.0")).map(|f| f.1);
     let mut texts: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for p in inside.iter().map(|id| packages[id]).filter(|p| !p["source"].is_null()) {
         let (name, licence) = (format!("{} {}", text(&p["name"]), text(&p["version"])), text(&p["license"]));
@@ -39,8 +40,8 @@ fn main() {
         }
         // Some leave the text out, and name it only.
         if !own.iter().any(|f| !f.0.contains("FONTS")) {
-            assert!(licence.contains("Apache-2.0"), "{name} has no licence file: {licence}");
-            own.push(("APACHE".into(), apache.clone()));
+            let same = if licence.contains("Apache-2.0") { Some(&apache) } else if licence == "BSL-1.0" { boost.as_ref() } else { None };
+            own.push(("SAME".into(), same.unwrap_or_else(|| panic!("{name} has no licence file: {licence}")).clone()));
         }
         for (_, text) in own {
             texts.entry(text).or_default().push(name.clone());

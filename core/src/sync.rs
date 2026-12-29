@@ -107,6 +107,7 @@ fn picks_of(id: &str, p: &Picks) -> BTreeMap<String, String> {
     p.guides.iter().filter_map(|(k, v)| Some((bare(k)?, v))).for_each(|(k, v)| put("guide", &k, json(v)));
     p.shifts.iter().filter_map(|(k, v)| Some((bare(k)?, v))).for_each(|(k, v)| put("shift", &k, json(v)));
     p.group_shifts.iter().for_each(|(k, v)| put("shifts", k, json(v)));
+    p.left.iter().filter_map(|(k, v)| Some((bare(k)?, v))).for_each(|(k, v)| put("left", &k, json(v)));
     // What is as it was from the beginning says nothing.
     if !keys.is_empty() {
         put("order", "favourites", json(&keys));
@@ -144,6 +145,7 @@ fn put_picks(id: &str, cells: &Cells, p: &mut Picks) {
     p.guides = of("guide").into_iter().filter_map(|(k, v)| Some((format!("{own}{k}"), read(&v)?))).collect();
     p.shifts = of("shift").into_iter().filter_map(|(k, v)| Some((format!("{own}{k}"), read(&v)?))).collect();
     p.group_shifts = of("shifts").into_iter().filter_map(|(k, v)| Some((k, read(&v)?))).collect();
+    p.left = of("left").into_iter().filter_map(|(k, v)| Some((format!("{own}{k}"), read(&v)?))).collect();
     p.order = read(order("groups")).unwrap_or_default();
     p.sorted = read(order("sorted")).unwrap_or_default();
 }

@@ -56,7 +56,8 @@ impl App {
 
     /// Channels with their programmes along the time, or else a list.
     pub(crate) fn guide_on(&self) -> bool {
-        self.settings.guide_view && self.can_have_guide()
+        // Programmes that were searched for are a list.
+        self.settings.guide_view && self.can_have_guide() && self.aired.is_empty()
     }
 
     pub(crate) fn browse(&mut self, ui: &mut Ui, status: Option<&vlc::Status>) {
@@ -299,11 +300,13 @@ impl App {
             }
             View::Continue | View::History => {
                 self.heading(ui, "Continue", |_| ());
-                let waiting = self.own_history().filter(|(_, e)| e.resume().is_some()).count();
-                let watched = self.own_history().filter(|(_, e)| !e.marked()).count();
-                if look::entry(ui, &look, "Continue watching", &look::count(waiting), here == View::Continue, height).clicked() {
-                    acts.push(Act::Show(View::Continue));
+                let watched = self.own_history().filter(|(_, e)| !e.marked() && !e.live).count();
+                for (part, name) in ipanatv_core::tv::Tv::BEGUN {
+                    if look::entry(ui, &look, name, "", here == View::Continue && self.begun == part, height).clicked() {
+                        acts.push(Act::Begun(part));
+                    }
                 }
+                ui.add_space(8.0);
                 let news = self.news();
                 let note = if news.is_empty() { look::count(watched) } else { String::new() };
                 let button = look::entry(ui, &look, "Watch history", &note, here == View::History, height);
@@ -666,20 +669,26 @@ impl App {
     /// Below the search: how to look in the whole playlist instead.
     fn elsewhere(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
         let whole = self.view == View::All && self.section() == Section::All;
+        let look = self.look;
+        // Far down when many channels have that name.
+        if let Some(row) = self.rows.iter().position(|r| matches!(r, Row::Aired(_))).filter(|r| *r > 8) {
+            ui.horizontal(|ui| {
+                if look::small_button(ui, &look, &look::counted(self.aired.len(), "TV programme")).on_hover_text("Goes to what is on and what comes").clicked() {
+                    acts.push(Act::Select(row));
+                    self.jump = Some(row - 1);
+                }
+            });
+        }
         if self.search.trim().is_empty() || whole || !matches!(self.view, View::All | View::Group(_) | View::Own(_)) {
             return;
         }
-        let look = self.look;
         ui.horizontal(|ui| {
-            ui.weak(match self.rows.len() {
+            ui.weak(match self.count() {
                 0 => "Nothing found here.".to_string(),
                 n => format!("{} found here.", look::count(n)),
             });
             if look::small_button(ui, &look, "Search in everything").clicked() {
                 acts.push(Act::Section(Section::All));
-            }
-            if self.section() == Section::Live && !self.guide.is_empty() && look::small_button(ui, &look, "Search the programmes").clicked() {
-                acts.push(Act::Ask(Ask::Programme(self.search.clone())));
             }
         });
     }
@@ -691,8 +700,9 @@ impl App {
             _ if !self.search.trim().is_empty() => "",
             _ if self.only != Only::Everything => "Nothing here with this filter.",
             View::Favourites => "Nothing here yet. The star beside a title, or S on the keyboard, adds it to the favourites.",
-            View::Continue => "Films and episodes that you have begun are here, at the place where you stopped.",
-            View::History => "What you have watched is listed here.",
+            View::Continue if self.begun == Section::Live => "The channels that you have watched are here, the latest first.",
+            View::Continue => "Films that you have begun are here, at the place where you stopped, and series with episodes that you have not watched.",
+            View::History => "The films and episodes that you have watched is listed here.",
             View::Downloads => "Films and episodes that you download are here.",
             View::Own(_) => "Nothing here yet. Right-click a title to put it into this category.",
             View::Group(name) if self.is_shut(name) => "This category is locked. Click it to enter the PIN.",
@@ -822,12 +832,20 @@ impl App {
                     line.text = text(&i.plot).or(line.text);
                 }
             }
-            Row::Show(_) => {
+            // Under Continue it says where the series goes on.
+            Row::Show(_) if self.view != View::Continue => {
                 if let Some(i) = self.info_of(row) {
                     line.text = text(&i.plot).or(line.text);
                 }
             }
-            Row::Past(_) | Row::File(_) | Row::Season(_) => {}
+            Row::Aired(n) => {
+                let f = &self.lib.aired[n];
+                let on = f.start <= time && time < f.stop;
+                line.playing &= on;
+                let about = self.lib.tune(&self.guide, f.item).starting(f.start).and_then(|p| p.text);
+                line.text = self.texts.get(&self.guide, about);
+            }
+            _ => {}
         }
         line
     }
@@ -862,10 +880,11 @@ impl App {
         }
         let out = area.show_rows(ui, height, self.rows.len(), |ui, range| {
             for r in range {
-                if let Row::Season(s) = self.rows[r] {
+                if self.rows[r].is_heading() {
+                    let name = self.line(r, || seen.get_or_init(|| self.opened_keys()), &new).title;
                     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width() - 4.0, height), Sense::hover());
                     let y = rect.bottom() - 16.0;
-                    let end = rect.left() + 8.0 + look::line(ui.painter(), pos2(rect.left() + 8.0, y), rect.width() - 16.0, &shows::season_name(s), bold(16.0), look.accent_line);
+                    let end = rect.left() + 8.0 + look::line(ui.painter(), pos2(rect.left() + 8.0, y), rect.width() - 16.0, &name, bold(16.0), look.accent_line);
                     ui.painter().hline(end + 12.0..=rect.right() - 12.0, y, Stroke::new(1.0, look.line));
                     continue;
                 }
@@ -944,7 +963,8 @@ impl App {
             self.images.paint(ui, look, at, logo, &line.title, || match rows[r] {
                 Row::Show(n) => About::show(&list.shows[n].name),
                 Row::Item(n) => About::of(list, n),
-                Row::Past(_) | Row::File(_) | Row::Season(_) => About::of(list, found.get(r).copied().flatten()?),
+                Row::Aired(_) => None,
+                _ => About::of(list, found.get(r).copied().flatten()?),
             });
             x = at.right() + 12.0;
         }
@@ -1029,7 +1049,7 @@ impl App {
                         self.images.paint(ui, &look, at, what.logo.as_deref().unwrap_or(""), &what.title, || match rows[r] {
                             Row::Show(n) => About::show(&list.shows[n].name),
                             Row::Item(n) => About::of(list, n),
-                            Row::Past(_) | Row::File(_) | Row::Season(_) => About::of(list, found.get(r).copied().flatten()?),
+                            _ => About::of(list, found.get(r).copied().flatten()?),
                         });
                         let p = ui.painter();
                         if on || response.hovered() {
@@ -1048,6 +1068,7 @@ impl App {
                         let year = order::year(&what.title);
                         let name = year.map_or(what.title.as_str(), |y| data::without_year(&what.title, y));
                         let note = if what.new { "New".into() } else if !what.end.is_empty() { what.end.clone() } else { year.map(|y| y.to_string()).unwrap_or_default() };
+                        let note = if self.view == View::Continue && matches!(self.rows[r], Row::Show(_)) { [what.sub.clone(), note].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("  ·  ") } else { note };
                         let playing = if what.playing { "Playing" } else { &note };
                         look::line(p, pos2(at.left(), top + 17.0), at.width(), name, bold(13.0), look.text);
                         look::line(p, pos2(at.left(), top + 34.0), at.width(), playing, plain(12.0), if what.playing { look.accent_line } else if what.new { look.alert } else { look.muted });
@@ -1069,6 +1090,12 @@ impl App {
     pub(crate) fn title_menu(&self, ui: &mut Ui, r: usize, acts: &mut Vec<Act>) {
         let Some(row) = self.rows.get(r).copied() else { return };
         if let Row::Show(n) = row {
+            if let Some((next, _)) = self.going.get(&n).filter(|_| self.view == View::Continue) {
+                let name = shows::place(self.playlist.item(*next).title).map_or("Play".to_string(), |p| format!("Play {}", shows::place_text(p.season, p.number)));
+                if ui.button(name).clicked() {
+                    acts.push(Act::PlayItem(*next, Start::Resume));
+                }
+            }
             if ui.button("Show the episodes").clicked() {
                 acts.push(Act::Open(n));
             }
@@ -1098,6 +1125,9 @@ impl App {
         self.channel_menu(ui, self.item_at(r).map_or(row, Row::Item), acts);
         if let Row::Show(n) = row {
             self.naming_menu(ui, n, acts);
+        }
+        if self.view == View::Continue && !matches!(row, Row::Item(_)) && ui.button("Remove from Continue").on_hover_text("It stays in the history, and comes back when you watch it again").clicked() {
+            acts.push(Act::Leave(self.key_of(row)));
         }
         // Also from the ordinary lists, where the watched part is shown.
         let key = if let Row::Show(_) = row { None } else { Some(self.key_of(row)) };

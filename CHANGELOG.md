@@ -1,5 +1,15 @@
 # Changes
 
+## 1.10.0
+
+- **Continue has each series once**, with the episode where you go on, for as long as there are episodes that you have not watched. That is also so when you began with the last one. **Play** goes straight on, and **Episodes** opens all seasons
+- **A series comes back under Continue when it gets new episodes**, at the top and marked **New**, also when you had watched all of it long ago
+- Continue has its own lists for **Series**, **Movies** and **Recent channels**. The watch history holds films and episodes only, so that channels no longer bury them
+- **Remove from Continue** with a right click. The title stays in the history, and comes back when you watch it again or there are new episodes
+- **The search finds programmes too**: besides channels with the name it shows the channels where it is on now, and when it comes next on others. Choose one that is still to come to be reminded
+- **What the programme is about, while you watch**: in full screen the list of channels has the description and the coming programmes of the chosen channel, and the controls have the description of what you are watching
+- Copying from the app, such as the code for Google Drive, and pasting into it from other programs works again
+
 ## 1.9.1
 
 - **Sync through Google Drive**: your watch history, favourites, categories and most settings are the same on your computers and your TV. Turn it on in Settings, **Backup and sync**, enter the code that it shows on any phone or computer, and use the same password on every device. The app keeps one file in your Drive, `IPanaTV.sync`, and can reach nothing else there. It is encrypted with your password before it leaves the device. Your playlists' links and logins stay out of it unless you tick that

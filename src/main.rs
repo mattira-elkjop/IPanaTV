@@ -87,6 +87,10 @@ enum Act {
     MoveFavourite { row: usize, to: usize },
     Categories(Change),
     Forget(String),
+    /// What of it is shown under Continue.
+    Begun(Section),
+    /// Away from Continue only.
+    Leave(String),
     /// Asks for a name, or for the series to join with this one.
     Dialog(series::Dialog),
     /// Undoes what the user has changed about the series with this key.
@@ -645,12 +649,15 @@ impl App {
         self.selected = None;
         self.seasons_at = None;
         self.lib.update_rows();
+        if !self.lib.search.trim().is_empty() {
+            self.lib.add_programmes(&self.guide, now(), false);
+        }
     }
 
     /// Makes a change that affects the list, and keeps the same title selected.
     fn keep_selection(&mut self, change: impl FnOnce(&mut Self)) {
         let row = self.selected;
-        let entry = |app: &Self, r: usize| app.entry_at(r).map(|e| e.key.clone());
+        let entry = |app: &Self, r: usize| app.rows.get(r).map(|r| app.key_of(*r));
         let key = row.filter(|_| self.in_history()).and_then(|r| entry(self, r));
         change(self);
         self.update_rows();
@@ -659,7 +666,7 @@ impl App {
 
     /// The row to go to with the keys: never a heading.
     fn row_by_keys(&self, to: usize) -> usize {
-        let heading = |r: usize| matches!(self.rows.get(r), Some(Row::Season(_)));
+        let heading = |r: usize| self.rows.get(r).is_some_and(|r| r.is_heading());
         if !heading(to) {
             return to;
         }
@@ -745,6 +752,11 @@ impl App {
                     self.programme = None;
                 }
                 self.selected = Some(row).filter(|r| *r < self.rows.len());
+                if let Some(Row::Aired(n)) = self.rows.get(row) {
+                    // That programme is what it tells about.
+                    let f = &self.lib.aired[*n];
+                    self.programme = Some((self.lib.tune(&self.guide, f.item).id, f.start));
+                }
             }
             Act::FilmList(on) => {
                 self.settings.film_list = on;
@@ -856,6 +868,16 @@ impl App {
                 let row = self.selected;
                 self.update_rows();
                 self.selected = row.and_then(|r| Some(r.min(self.rows.len().checked_sub(1)?)));
+            }
+            Act::Leave(key) => {
+                self.lib.leave(&key);
+                let row = self.selected;
+                self.update_rows();
+                self.selected = row.and_then(|r| Some(r.min(self.rows.len().checked_sub(1)?)));
+            }
+            Act::Begun(part) => {
+                self.lib.begun = part;
+                self.act(Act::Show(View::Continue));
             }
             Act::ClearHistory => {
                 let own = format!("{}/", self.account.id);

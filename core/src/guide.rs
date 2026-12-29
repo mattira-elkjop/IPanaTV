@@ -141,6 +141,19 @@ impl Guide {
         out.sort_by_key(|f| f.start);
         out
     }
+
+    /// For each of these channels the programme with these words that is on or comes next.
+    pub fn next<'a>(&'a self, channels: &[(usize, Tuned<'a>)], text: &str, now: i64) -> Vec<Found> {
+        let words = data::words(text);
+        if words.is_empty() {
+            return vec![];
+        }
+        let mut known = HashMap::new();
+        channels.iter().filter_map(|(item, t)| {
+            let p = self.titled(&t.id, &words, now - t.shift, &mut known).next()?;
+            Some(Found { item: *item, start: p.start + t.shift, stop: p.stop + t.shift, title: p.title.to_string() })
+        }).collect()
+    }
 }
 
 /// A programme that was looked for, with the channel's number in the playlist.
@@ -150,6 +163,13 @@ pub struct Found {
     pub start: i64,
     pub stop: i64,
     pub title: String,
+}
+
+impl Found {
+    /// How much of it has been shown, from 0 to 1.
+    pub fn part(&self, now: i64) -> f32 {
+        ((now - self.start) as f32 / (self.stop - self.start).max(1) as f32).clamp(0.0, 1.0)
+    }
 }
 
 /// The guide as one channel uses it: under this name there, and with its times moved by so many seconds.
@@ -170,6 +190,10 @@ impl<'a> Tuned<'a> {
     }
     pub fn on_now(&self, now: i64) -> Option<Programme<'a>> {
         self.guide.on_now(&self.id, now - self.shift).map(|p| Self::moved(p, self.shift))
+    }
+    /// When the same programme comes again after this time.
+    pub fn again(&self, title: &str, after: i64) -> Vec<i64> {
+        self.upcoming(after).filter(|p| p.start > after && p.title == title).map(|p| p.start).take(8).collect()
     }
     pub fn starting(&self, start: i64) -> Option<Programme<'a>> {
         self.guide.starting(&self.id, start - self.shift).map(|p| Self::moved(p, self.shift))

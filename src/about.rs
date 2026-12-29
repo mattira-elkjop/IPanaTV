@@ -51,7 +51,7 @@ impl App {
 
     pub(crate) fn about(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
         let look = self.look;
-        let row = self.selected.and_then(|r| Some(self.item_at(r).map_or(*self.rows.get(r)?, Row::Item))).filter(|r| !matches!(r, Row::Season(_)));
+        let row = self.selected.and_then(|r| Some(self.item_at(r).map_or(*self.rows.get(r)?, Row::Item))).filter(|r| !r.is_heading());
         // With nothing chosen it is about what is playing.
         let row = row.or_else(|| self.playing_item().map(Row::Item));
         let frame = egui::Frame::NONE.inner_margin(Margin { left: 16, right: 10, top: 12, bottom: 4 });
@@ -73,7 +73,7 @@ impl App {
                     Row::Show(n) => self.about_show(ui, n, acts),
                     Row::Item(n) if self.playlist.item(n).is_live() => self.about_channel(ui, n, acts),
                     Row::Item(n) => self.about_film(ui, n, acts),
-                    Row::Past(_) | Row::File(_) | Row::Season(_) => {
+                    _ => {
                         ui.add(Label::new(RichText::new(self.title_of(row)).font(bold(18.0)).color(look.text)).wrap());
                         let at = self.selected.unwrap_or(0);
                         match self.replay_key(&self.key_of(row), "", 0) {
@@ -192,7 +192,7 @@ impl App {
             self.images.paint(ui, &look, rect, logo, title, || match row {
                 Row::Show(n) => crate::finder::About::show(&lib.playlist.shows[n].name),
                 Row::Item(n) => crate::finder::About::of(&lib.playlist, n),
-                Row::Past(_) | Row::File(_) | Row::Season(_) => None,
+                _ => None,
             });
             ui.vertical(|ui| lines(self, ui));
         });
@@ -288,15 +288,29 @@ impl App {
             }
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                if look::button(ui, &look, Some(Icon::List), "Episodes", true).on_hover_text("Enter").clicked() {
-                    acts.push(Act::Open(n));
+                // Under Continue most want to go on, and elsewhere to choose.
+                let on = app.view == View::Continue && next.is_some();
+                let mut episodes = |ui: &mut Ui| {
+                    if look::button(ui, &look, Some(Icon::List), "Episodes", !on).on_hover_text("Enter").clicked() {
+                        acts.push(Act::Open(n));
+                    }
+                };
+                if !on {
+                    episodes(ui);
                 }
+                let mut play = false;
                 if let Some(next) = next {
                     let title = app.playlist.item(next).title;
                     let text = shows::place(title).map_or("Play".to_string(), |p| shows::place_text(p.season, p.number));
-                    if look::button(ui, &look, Some(Icon::Play), &text, false).on_hover_text(title).clicked() {
-                        acts.push(Act::PlayItem(next, Start::Resume));
+                    if look::button(ui, &look, Some(Icon::Play), &text, on).on_hover_text(title).clicked() {
+                        play = true;
                     }
+                }
+                if on {
+                    episodes(ui);
+                }
+                if let Some(next) = next.filter(|_| play) {
+                    acts.push(Act::PlayItem(next, Start::Resume));
                 }
                 app.star(ui, Row::Show(n), acts);
             });
