@@ -269,7 +269,7 @@ impl Recorder {
         };
         let end = (order.until > 0).then(|| Instant::now() + Duration::from_secs((order.until - start).max(1) as u64));
         let job = Arc::new(Job { key: key.clone(), channel: order.channel.clone(), account: order.account.clone(), stop: AtomicBool::new(false), until: Mutex::new((order.until, end)), status: Default::default(), begins: Default::default(), news: Condvar::new() });
-        let mut out = Out { folder: order.folder.clone(), base, limit: if splits(&order.folder) { part } else { u64::MAX }, parts: vec![], file: None, written: 0 };
+        let mut out = Out { folder: order.folder.clone(), base, limit: if part < PART || splits(&order.folder) { part } else { u64::MAX }, parts: vec![], file: None, written: 0 };
         // The first file is made at once, so that a place that can't be written to is found out now.
         out.next().map_err(|e| format!("Nothing can be written there: {}", disk(&e)))?;
         lock(&self.0.list).push(Recording { key, channel: order.channel, name: order.name, title, start, until: order.until, folder: order.folder, parts: out.parts.clone(), ..Default::default() });
