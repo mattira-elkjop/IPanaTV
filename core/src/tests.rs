@@ -267,6 +267,7 @@ fn storage_is_encrypted() {
     a_tv_searches_guides_and_goes_on();
     channels_as_the_user_wants_them();
     what_was_begun();
+    favourites_in_order();
     a_tv_with_a_pin_and_the_past();
     devices_share_what_was_done(&dir);
     a_drive_between_devices();
@@ -1376,9 +1377,9 @@ fn a_tv_walks_through_the_lists() {
 
     // The menu.
     let names = |tv: &mut Tv, row| tv.menu_of_row(row).iter().map(|o| o.name.clone()).collect::<Vec<_>>();
-    assert_eq!(names(&mut tv, 2), ["Continue from 9:55", "Play from the beginning", "Add to favourites", "Put into my categories", "Mark as watched", "Whole series and seasons", "Remove from history"]);
+    assert_eq!(names(&mut tv, 2), ["☆  Favourite series", "Continue from 9:55", "Play from the beginning", "Put into my categories", "Mark as watched", "Whole series and seasons", "Remove from history"]);
     let playing: Vec<_> = tv.menu_while_playing(2).iter().map(|o| o.name.clone()).collect();
-    assert_eq!((playing, tv.choose(0, 2)), (vec!["Play from the beginning".into(), "Add to favourites".to_string(), "Put into my categories".into()], Then::Play(2, true)));
+    assert_eq!((playing, tv.choose(0, 2)), (vec!["Play from the beginning".into(), "☆  Favourite series".to_string(), "Put into my categories".into()], Then::Play(2, true)));
     names(&mut tv, 2);
     let before = tv.menu().iter().position(|o| o.name == "Whole series and seasons").unwrap();
     assert_eq!(tv.choose(before, 2), Then::Menu);
@@ -1397,11 +1398,11 @@ fn a_tv_walks_through_the_lists() {
     assert!(!tv.side()[0].news);
     // What was begun is the first category of each part. News are marked there.
     tv.leave_show();
-    assert_eq!(sides(&tv)[..3], ["Continue ", "Watch history ", "All series 1"]);
+    assert_eq!(sides(&tv)[..2], ["Continue ", "All series 1"]);
     assert!(!tv.side()[0].news && !tv.covers() == tv.lib.settings.film_list);
     assert_eq!((tv.choose_side(0), tv.side_at(0), tv.place(), tv.covers(), tv.lib.rows.len()), (0, 0, Place::Series, true, 1));
     assert_eq!((tv.press(0).is_some(), tv.place(), tv.leave_show(), tv.side_at(0)), (true, Place::Series, Some(0), 0));
-    assert_eq!((tv.choose_side(1), tv.side_at(0), tv.covers(), tv.lib.rows.len()), (0, 1, false, 1));
+    favourites_of_a_part(&mut tv);
 
     // Categories can be moved, hidden and shown again.
     tv.go(Place::Live);
@@ -1503,20 +1504,19 @@ fn a_tv_searches_guides_and_goes_on() {
     let (row, key) = (tv.lib.rows[0], tv.key_at(0));
     tv.lib.toggle_favourite(&key, "Channel 11");
     tv.lib.arrange();
-    assert_eq!((tv.side().len(), tv.side()[1].name.as_str(), tv.side_at(0)), (all + 1, "Favourites", 3));
-    tv.choose_side(1);
-    assert_eq!((tv.place(), tv.guides(), tv.side_at(0), titles(&mut tv)), (Place::Live, true, 1, vec!["Channel 11".to_string()]));
+    assert_eq!((tv.side().len(), tv.side()[0].name.as_str(), tv.side_at(0)), (all + 1, "Favourites", tv.side_at(0)));
+    tv.choose_side(0);
+    assert_eq!((tv.place(), tv.guides(), tv.side_at(0), titles(&mut tv)), (Place::Live, true, 0, vec!["Channel 11".to_string()]));
     let p = tv.play(0, false).unwrap();
     tv.record(&p.key, &p.title, true, 0, 0);
-    tv.go(Place::Favourites);
-    assert_eq!((tv.place(), tv.guides(), tv.side_at(0)), (Place::Favourites, false, 0));
+    assert!(!tv.lib.sortable());
     let recent = tv.settings().iter().position(|s| s.name.starts_with("Recent channels")).unwrap();
     assert_eq!(tv.settings()[recent].value.as_deref(), Some("Off"));
     tv.change(recent);
     tv.go(Place::Live);
-    assert_eq!((tv.side()[0].name.as_str(), tv.side()[1].name.as_str(), tv.side_at(0)), ("Recent channels", "All channels 4".split(" 4").next().unwrap(), 1));
-    tv.choose_side(0);
-    assert_eq!((tv.guides(), tv.side_at(0), titles(&mut tv)), (true, 0, vec!["Channel 11".to_string()]));
+    assert_eq!((tv.side()[1].name.as_str(), tv.side()[2].name.as_str(), tv.side_at(0)), ("Recent channels", "All channels", 0));
+    tv.choose_side(1);
+    assert_eq!((tv.guides(), tv.side_at(0), titles(&mut tv)), (true, 1, vec!["Channel 11".to_string()]));
     // One that is still to come is not played but asked about.
     assert_eq!((tv.press_programme(0, t - 1800), tv.press_programme(0, t + 1800), tv.menu()[0].name.as_str()), (Then::Play(0, false), Then::Menu, "Remind me when it begins"));
     tv.change(recent);
@@ -1769,7 +1769,8 @@ fn four_channels() -> String {
     "#EXTM3U\n".to_string() + &(10..14).map(|n| format!("#EXTINF:-1 tvg-id=\"c{n}\" group-title=\"News {}\",FI: Channel {n} HD\nhttp://h.test/live/u/p/{n}.ts\n", n % 2)).collect::<String>()
 }
 
-/// Continue has each series once, until all of it was watched, and again when there is more of it.
+/// Continue has what was watched, the latest first, and each series once. One that was watched to its
+/// end and goes on comes before all others.
 fn what_was_begun() {
     use crate::library::{Library, Row, View};
     afresh();
@@ -1788,7 +1789,7 @@ fn what_was_begun() {
         lib.begun = part;
         lib.update_rows();
         let (opened, new) = (lib.opened_keys(), lib.new_items());
-        (0..lib.rows.len()).map(|r| { let l = lib.line(r, || &opened, &new); format!("{}{}|{} {}", if l.new { "NEW " } else { "" }, l.title, l.sub, l.text.as_deref().unwrap_or("")) }).collect::<Vec<_>>()
+        (0..lib.rows.len()).map(|r| { let l = lib.line(r, || &opened, &new); format!("{}{}{}|{} {}", if l.new { "NEW " } else { "" }, if l.done { "DONE " } else { "" }, l.title, l.sub, l.text.as_deref().unwrap_or("")) }).collect::<Vec<_>>()
     };
     assert_eq!(shown(&mut lib, Section::All).len(), 0);
     // Only the last episode was watched: the rest of the series is still there to watch.
@@ -1804,39 +1805,67 @@ fn what_was_begun() {
     watch(&mut lib, "live/11", 0);
     watch(&mut lib, "series/2", 500_000);
     assert_eq!(shown(&mut lib, Section::Series), ["Alex|S1 E2 Continue where you stopped"]);
-    assert!(lib.line(0, || unreachable!(), &[]).part.is_some_and(|p| (0.4..0.6).contains(&p)));
+    let opened = lib.opened_keys();
+    assert!(lib.line(0, || &opened, &[]).part.is_some_and(|p| (0.4..0.6).contains(&p)));
     // Each kind by itself, the latest first, and channels only there.
     assert_eq!(shown(&mut lib, Section::All).iter().map(|l| l.split('|').next().unwrap()).collect::<Vec<_>>(), ["Alex", "movie/50"]);
     assert_eq!((shown(&mut lib, Section::Movies).len(), shown(&mut lib, Section::Live).iter().map(|l| l.split('|').next().unwrap().to_string()).collect::<Vec<_>>()), (1, vec!["FI: Channel 11 HD".to_string(), "FI: Channel 10 HD".into()]));
-    // The history of each part, and of all of it.
-    let count = |lib: &mut Library, part| {
-        (lib.view, lib.begun) = (View::History, part);
-        lib.update_rows();
-        lib.rows.len()
-    };
-    assert_eq!([Section::All, Section::Movies, Section::Series].map(|p| count(&mut lib, p)), [4, 1, 3]);
     assert_eq!(lib.history.entries.len(), 6);
-    lib.view = View::Continue;
+    // A film that was watched to the end stays, with its mark. One that was only looked into does not come.
+    watch(&mut lib, "movie/50", 990_000);
+    assert!(shown(&mut lib, Section::Movies)[0].starts_with("DONE movie/50|"));
+    watch(&mut lib, "movie/50", 5_000);
+    lib.history.entries.iter_mut().filter(|e| e.key == "a/movie/50").for_each(|e| e.done = false);
+    assert_eq!(shown(&mut lib, Section::Movies).len(), 0);
+    watch(&mut lib, "movie/50", 400_000);
+    // Episodes that the provider has no more stand there once for their series.
+    lib.history.entries.extend(["Old S01E01", "Old S01E02"].iter().enumerate().map(|(n, t)| Watched { key: format!("a/series/{}", 70 + n), title: t.to_string(), live: false, position: 990_000, length: 1_000_000, last: 5, done: true }));
+    assert!(shown(&mut lib, Section::Series)[1].starts_with("DONE Old S01E01|"));
+    assert_eq!(lib.rows.len(), 2);
+    lib.history.entries.retain(|e| !e.title.starts_with("Old"));
     // Away from Continue, with all that is known, until it is watched again.
     lib.begun = Section::All;
     lib.leave("a/movie/50");
     lib.leave(&lib.key_of(alex));
     assert_eq!((shown(&mut lib, Section::All).len(), lib.history.entries.len()), (0, 6));
-    lib.own_picks().left.values_mut().for_each(|t| *t = 1061);
+    lib.own_picks().left.values_mut().for_each(|t| *t = 1091);
     watch(&mut lib, "series/2", 600_000);
     assert_eq!(shown(&mut lib, Section::All), ["Alex|S1 E2 Continue where you stopped"]);
-    // All watched: gone, also after it was closed and opened.
+    let badge = |lib: &Library, r: usize| { let opened = lib.opened_keys(); lib.line(r, || &opened, &[]).badge };
+    assert_eq!(badge(&lib, 0), "1 left");
+    // All watched: it stays, with its mark.
     watch(&mut lib, "series/2", 1_000_000);
     watch(&mut lib, "series/8", 300_000);
-    assert_eq!(shown(&mut lib, Section::All), ["Bea|S1 E1 Continue where you stopped"]);
+    let group = "Shows";
+    assert_eq!(shown(&mut lib, Section::All), ["Bea|S1 E1 Continue where you stopped".to_string(), format!("DONE Alex| {group}")]);
+    assert_eq!([badge(&lib, 0), badge(&lib, 1)], ["2 left", ""]);
+    // Taken away, it stays away, until there is more of it.
+    lib.leave(&lib.key_of(alex));
+    lib.own_picks().left.values_mut().for_each(|t| *t = 9000);
+    assert_eq!(shown(&mut lib, Section::All).len(), 1);
     // The provider adds an episode: it comes back, above what was watched later.
     lib.take(Some(data::parse_playlist(text(&[(4, "Alex S02E02 More")]))));
+    assert_eq!(lib.news().len(), 1);
     assert_eq!(shown(&mut lib, Section::All), ["NEW Alex|S2 E2 Next: More", "Bea|S1 E1 Continue where you stopped"]);
-    // Somebody has looked at it, but not watched it: it stays, in its place by time.
+    assert_eq!(badge(&lib, 0), "1 new episode");
+    // Taken away with its new episode, it does not come back for the same one.
+    let kept = lib.own_picks().series.values().map(|k| k.unseen.clone()).collect::<Vec<_>>();
+    lib.leave(&lib.key_of(lib.rows[0]));
+    assert_eq!((shown(&mut lib, Section::All).len(), lib.news().len()), (1, 0));
+    for (known, unseen) in lib.own_picks().series.values_mut().zip(kept) {
+        known.unseen = unseen;
+    }
+    lib.own_picks().left.retain(|k, _| !k.contains("/show/"));
+    lib.update_rows();
+    // Somebody has looked at its episodes, but watched nothing: it is still a suggestion.
     let Row::Show(n) = lib.rows[0] else { panic!() };
     let items: Vec<usize> = lib.playlist.shows[n].episodes.iter().map(|e| e.item as usize).collect();
     lib.saw(n, &items);
-    assert_eq!(shown(&mut lib, Section::All), ["Bea|S1 E1 Continue where you stopped", "Alex|S2 E2 Next: More"]);
+    assert_eq!(shown(&mut lib, Section::All), ["NEW Alex|S2 E2 Next: More", "Bea|S1 E1 Continue where you stopped"]);
+    // Begun, it is one like the others again.
+    watch(&mut lib, "series/4", 500_000);
+    watch(&mut lib, "series/8", 310_000);
+    assert_eq!(shown(&mut lib, Section::All), ["Bea|S1 E1 Continue where you stopped", "Alex|S2 E2 Continue: More"]);
     // Also when the series was never played here, but marked as watched.
     lib.history.entries.clear();
     let all: Vec<(String, String)> = [1, 2, 3, 4].map(|n| (format!("a/series/{n}"), "x".to_string())).into();
@@ -1845,16 +1874,145 @@ fn what_was_begun() {
     assert_eq!(shown(&mut lib, Section::All).len(), 0);
     lib.take(Some(data::parse_playlist(text(&[(4, "Alex S02E02 More"), (5, "Alex S02E03")]))));
     assert_eq!(shown(&mut lib, Section::All), ["NEW Alex|S2 E3 Next episode"]);
+    // And when not all of it was marked: what is announced is there.
+    lib.history.unmark(&[("a/series/1".into(), "x".into())]);
+    assert_eq!((shown(&mut lib, Section::All).len(), lib.news().len(), badge(&lib, 0).as_str()), (1, 1, "1 new"));
+    lib.history.mark(&[("a/series/1".into(), "x".into())], 2000);
     // What is marked by hand counts as much as what was played.
     watch(&mut lib, "series/9", 300_000);
     assert_eq!(shown(&mut lib, Section::All)[1], "Bea|S1 E2 Continue where you stopped");
     lib.history.mark(&[("a/series/8".into(), "x".into()), ("a/series/9".into(), "x".into())], 3000);
-    assert_eq!(shown(&mut lib, Section::All).len(), 1);
+    assert_eq!(shown(&mut lib, Section::All)[1], format!("DONE Bea| {group}"));
     lib.history.unmark(&[("a/series/8".into(), "x".into())]);
     assert_eq!(shown(&mut lib, Section::All)[1], "Bea|S1 E1 Next episode");
     // Nothing of it while its category waits for the PIN.
     lib.shut = vec![true; lib.playlist.groups.len()];
     assert_eq!(shown(&mut lib, Section::All).len(), 0);
+}
+
+/// Favourites are a category of their part, above the others, with a star for the whole series.
+fn favourites_of_a_part(tv: &mut crate::tv::Tv) {
+    use crate::library::View;
+    use crate::order::Loved;
+    use crate::tv::Place;
+    let names = |tv: &crate::tv::Tv| tv.side().into_iter().map(|s| s.name).collect::<Vec<_>>();
+    tv.go(Place::Series);
+    assert_eq!((names(tv)[0].as_str(), tv.starred(0)), ("Continue", Some(false)));
+    // From inside the series, whichever episode is chosen.
+    assert!(tv.press(0).is_some());
+    tv.star(3);
+    assert_eq!((tv.starred(1), tv.line(1).unwrap().star, tv.menu_of_row(1)[0].name.as_str()), (Some(true), None, "★  Favourite series"));
+    tv.leave_show();
+    assert_eq!((names(tv)[0].as_str(), names(tv)[1].as_str(), tv.side_at(0)), ("Favourites", "Continue", 2));
+    assert_eq!((tv.choose_side(0), &tv.lib.view, tv.lib.part, tv.lib.rows.len(), tv.place(), tv.covers()), (0, &View::Favourites, Section::Series, 1, Place::Series, true));
+    // Its order is one of its own, and not that of the other lists.
+    let sort = tv.menu_of_side(0).iter().position(|o| o.name == "Sort the list").unwrap();
+    tv.choose(sort, 0);
+    assert_eq!(tv.menu().iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), ["✓  Added last", "Watched last", "A to Z", "My own order"]);
+    tv.choose(3, 0);
+    assert!(tv.lib.settings.loved == Loved::Own && tv.lib.can_move_favourites());
+    // The last one is taken out: the list is empty, and the entry stays until another is opened.
+    assert_eq!((tv.star(0), tv.lib.rows.len(), names(tv)[0].as_str(), tv.side_at(0)), (0, 0, "Favourites", 0));
+    tv.choose_side(1);
+    assert_eq!((&tv.lib.view, tv.side_at(0), names(tv)[0].as_str()), (&View::Continue, 0, "Continue"));
+    tv.lib.settings.loved = Loved::Added;
+    // Each place opens again where it was left, also after the app was closed.
+    tv.go(Place::Live);
+    tv.choose_side(2);
+    let (view, key) = (tv.lib.view.clone(), tv.key_at(1));
+    tv.rest(1, &key);
+    tv.go(Place::Series);
+    tv.choose_side(0);
+    assert!(tv.press(0).is_some());
+    tv.rest(1, "some episode");
+    assert_eq!((tv.go(Place::Live), &tv.lib.view, tv.side_at(0)), (1, &view, 2));
+    assert_eq!((tv.go(Place::Series), &tv.lib.view), (0, &View::Continue));
+    tv.lib.private = true;
+    tv.rest(0, "");
+    tv.go(Place::Live);
+    tv.choose_side(1);
+    tv.rest(0, "");
+    tv.lib.private = false;
+    assert_eq!((tv.go(Place::Live), &tv.lib.view), (1, &view), "private mode left a trace");
+    // The search is no place to come back to.
+    tv.go(Place::Search);
+    tv.rest(0, "");
+    tv.go(Place::Live);
+    let mut again = crate::tv::Tv::default();
+    again.lib = crate::library::Library::open();
+    again.lib.account = tv.lib.account.clone();
+    assert_eq!(again.resume(), 0, "there is no playlist yet");
+    again.lib.playlist = std::mem::take(&mut tv.lib.playlist);
+    again.lib.arrange();
+    assert_eq!((again.resume(), again.lib.view.clone(), again.resume()), (1, view.clone(), 0));
+    // What is not there any more, or waits for the PIN, gives way to all titles.
+    let View::Group(name) = view else { panic!() };
+    again.lib.own_picks().hidden.insert(name);
+    again.lib.arrange();
+    assert_eq!((again.go(Place::Live), &again.lib.view), (0, &View::All));
+    again.lib.own_picks().hidden.clear();
+    again.lib.arrange();
+    tv.lib.playlist = std::mem::take(&mut again.lib.playlist);
+    tv.lib.places.clear();
+    // Films have none of it.
+    tv.go(Place::Movies);
+    assert!(!names(tv).contains(&"Favourites".to_string()));
+}
+
+/// The order of the favourites, those with new episodes, and episodes that were favourites before.
+fn favourites_in_order() {
+    use crate::library::{Library, Row, View};
+    use crate::order::Loved;
+    afresh();
+    let film = |n: u32, t: &str| format!("#EXTINF:-1 group-title=\"Films\",{t}\nhttp://h.test/movie/u/p/{n}.mkv\n");
+    let text = |more: &[(u32, &str)]| series(&[&[(1, "Alex S01E01"), (2, "Bea S01E01"), (3, "Cy S01E01"), (4, "Cy S01E02")], more].concat()) + &film(50, "Zed (2020)") + &film(51, "Ann (2021)");
+    let mut lib = library(&text(&[]));
+    lib.settings.loved = Loved::Added;
+    let show = |lib: &Library, name: &str| (0..lib.playlist.shows.len()).map(Row::Show).find(|r| lib.title_of(*r) == name).unwrap();
+    let shown = |lib: &mut Library, part: Section| {
+        (lib.view, lib.part) = (View::Favourites, part);
+        lib.update_rows();
+        lib.rows.iter().map(|r| lib.title_of(*r).to_string()).collect::<Vec<_>>()
+    };
+    // An episode and a series, as an earlier version saved them. Both mean the series.
+    for (key, title) in [("a/series/1".to_string(), "Alex S01E01"), (lib.key_of(show(&lib, "Bea")), "Bea"), ("a/series/2".to_string(), "Bea S01E01"), ("a/movie/50".into(), "Zed (2020)")] {
+        lib.own_picks().favourites.push(crate::store::Favourite { key, title: title.into(), added: 0 });
+    }
+    lib.arrange();
+    assert_eq!(lib.own_picks().favourites.len(), 3);
+    assert!(lib.is_favourite(show(&lib, "Alex")) && lib.is_favourite(Row::Item(lib.find("a/series/1").unwrap())));
+    // Without a time the last in the list was added last, and those with one are later.
+    assert_eq!(shown(&mut lib, Section::Series), ["Bea", "Alex"]);
+    let cy = lib.key_of(show(&lib, "Cy"));
+    lib.toggle_favourite(&cy, "Cy");
+    lib.toggle_favourite("a/movie/51", "Ann (2021)");
+    lib.own_picks().favourites.iter_mut().filter(|f| f.key == cy).for_each(|f| f.added = 7);
+    assert_eq!((shown(&mut lib, Section::Series), shown(&mut lib, Section::Movies)), (vec!["Cy".into(), "Bea".into(), "Alex".to_string()], vec!["Ann (2021)".into(), "Zed (2020)".to_string()]));
+    assert_eq!([Section::All, Section::Live, Section::Movies, Section::Series].map(|s| lib.favourites_in(s)), [5, 0, 2, 3]);
+    lib.settings.loved = Loved::Name;
+    assert_eq!(shown(&mut lib, Section::Series), ["Alex", "Bea", "Cy"]);
+    lib.settings.loved = Loved::Watched;
+    let watch = |lib: &mut Library, n: u32, last: i64| lib.record(Watched { key: format!("a/series/{n}"), title: "x".into(), live: false, position: 1_000_000, length: 1_000_000, last, done: true });
+    watch(&mut lib, 1, 20);
+    watch(&mut lib, 3, 10);
+    assert_eq!(shown(&mut lib, Section::Series), ["Alex", "Cy", "Bea"]);
+    // One that was watched to its end goes on: first in the orders by time, and only there. A
+    // favourite that was never begun tells of its new episodes, too, but not under Continue.
+    watch(&mut lib, 3, 30);
+    watch(&mut lib, 4, 31);
+    watch(&mut lib, 1, 40);
+    assert_eq!(shown(&mut lib, Section::Series)[0], "Alex");
+    lib.take(Some(data::parse_playlist(text(&[(5, "Cy S01E03"), (6, "Bea S01E02")]))));
+    assert_eq!(shown(&mut lib, Section::Series), ["Cy", "Alex", "Bea"]);
+    let opened = lib.opened_keys();
+    assert_eq!([0, 1, 2].map(|r| { let l = lib.line(r, || &opened, &[]); (l.badge, l.new, l.done) }), [("1 new episode".into(), true, false), (String::new(), false, true), ("1 new".to_string(), false, false)]);
+    assert!(lib.favourite_news());
+    assert_eq!(lib.news().iter().map(|(n, _)| lib.title_of(Row::Show(*n))).collect::<Vec<_>>(), ["Cy"]);
+    lib.settings.loved = Loved::Own;
+    assert_eq!(shown(&mut lib, Section::Series), ["Alex", "Bea", "Cy"]);
+    // Earlier versions find nothing in the file that they do not know, as long as no time is known.
+    let file = serde_json::to_string(&lib.own_picks().favourites[0]).unwrap();
+    assert!(!file.contains("added"), "{file}");
 }
 
 /// The search finds what is on and what comes, too: one row for each channel.
@@ -1994,7 +2152,7 @@ fn channels_as_the_user_wants_them() {
     // Locked categories: in no list and no search until the PIN is entered.
     assert!(!lib.set_pin("12") && !lib.set_pin("abcd") && lib.set_pin("2580"));
     lib.toggle_favourite(&key(10), "FI: Channel 10 HD");
-    lib.history.record(film(&key(10), 0));
+    lib.history.record(film(&key(10), 100_000));
     lib.toggle_lock("News 0");
     let count = |lib: &mut Library, view: View| {
         lib.view = view;
@@ -2002,7 +2160,7 @@ fn channels_as_the_user_wants_them() {
         lib.rows.len()
     };
     lib.begun = Section::All;
-    let all = |lib: &mut Library| [View::All, View::Group("News 0".into()), View::Favourites, View::History].map(|v| count(lib, v));
+    let all = |lib: &mut Library| [View::All, View::Group("News 0".into()), View::Favourites, View::Continue].map(|v| count(lib, v));
     assert_eq!(all(&mut lib), [5, 2, 1, 2]);
     lib.lock();
     assert_eq!(all(&mut lib), [3, 0, 0, 1]);
@@ -2101,7 +2259,8 @@ fn a_tv_with_a_pin_and_the_past() {
     // Without any films it is among the channels, if those watched last are shown.
     tv.lib.settings.recent = true;
     tv.go(Place::Live);
-    tv.choose_side(0);
+    let recent = tv.side().iter().position(|s| s.name == "Recent channels").unwrap();
+    tv.choose_side(recent);
     let row = tv.row_of(&p.key).unwrap();
     let again = tv.play(row, false).unwrap();
     assert_eq!((again.key.as_str(), again.start, again.from), (p.key.as_str(), 1_825_000, Some(1_800_000)));

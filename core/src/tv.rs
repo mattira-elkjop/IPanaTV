@@ -7,7 +7,7 @@ use crate::info::{self, Info, Infos};
 use crate::drive::{self, Step};
 use crate::library::{self, Library, Line, Replay, Row, View, count};
 use crate::names::{Names, Wanted};
-use crate::order::{self, Only, Order, Sort};
+use crate::order::{self, Loved, Only, Order, Sort};
 use crate::skip::{Chapter, Part, Skip};
 use crate::store::{self, LIVE_BUFFERS, REFRESH_HOURS, Reminder, SHIFT_MOST, SHIFT_STEP, Watched, refresh_name, shift_name};
 use crate::sync::{self, Change, Sync};
@@ -24,25 +24,23 @@ pub enum Place {
     Live,
     Movies,
     Series,
-    Favourites,
 }
 
 impl Place {
-    pub const EVERY: [Place; 5] = [Place::Search, Place::Live, Place::Movies, Place::Series, Place::Favourites];
+    pub const EVERY: [Place; 4] = [Place::Search, Place::Live, Place::Movies, Place::Series];
 
-    fn section(self) -> Option<Section> {
-        [Some(Section::All), Some(Section::Live), Some(Section::Movies), Some(Section::Series), None][self as usize]
+    fn section(self) -> Section {
+        [Section::All, Section::Live, Section::Movies, Section::Series][self as usize]
     }
 }
 
 /// What stands beside the list in a part of the playlist.
 #[derive(Clone, PartialEq)]
 enum Spot {
-    Begun,
-    History,
-    All,
-    /// The favourite channels.
+    /// The favourites of this part.
     Loved,
+    Begun,
+    All,
     Own(String),
     /// A category by its number in the playlist.
     Group(usize),
@@ -191,6 +189,7 @@ pub enum Deed {
     Carry(String),
     Order(Order),
     Sort(Sort),
+    SortLoved(Loved),
     Only(Only),
     /// Shows these channels in the TV guide.
     Guide(View),
@@ -274,7 +273,6 @@ pub struct Tv {
     back: Option<(View, usize, String)>,
     /// The search is open, or the TV guide.
     searching: bool,
-    loved: bool,
     /// The search looks only for programmes.
     programmes: bool,
     /// The row that was played last. A channel can be in the list more than once.
@@ -312,6 +310,9 @@ const PAST: &str = "What was on before";
 const VOLUME: &str = "Volume of this channel";
 const GUIDE: &str = "TV guide of this channel";
 const TIMES: &str = "Move its times in the TV guide";
+/// An offer that begins with one of these is a star, empty or full.
+const STAR: char = '☆';
+const STAR_FULL: char = '★';
 const FOLDERS: &str = "Put into my categories";
 const KEPT: [&str; 5] = [PAST, VOLUME, GUIDE, TIMES, FOLDERS];
 
@@ -495,45 +496,68 @@ impl Tv {
     // --- places ---
 
     pub fn has(&self, place: Place) -> bool {
-        place.section().is_none_or(|s| self.lib.playlist.groups.iter().any(|g| g.count(s) > 0))
+        self.lib.playlist.groups.iter().any(|g| g.count(place.section()) > 0)
     }
 
     pub fn place(&self) -> Place {
         if self.searching {
             return Place::Search;
         }
-        let view = match (&self.lib.view, &self.back) {
-            (View::Show(_), Some((view, ..))) => view,
-            (view, _) => view,
-        };
-        match view {
-            View::Favourites if !self.loved => Place::Favourites,
-            View::Favourites => Place::Live,
-            _ => match self.lib.section() {
-                Section::Movies => Place::Movies,
-                Section::Series => Place::Series,
-                _ => Place::Live,
-            },
+        match self.lib.section() {
+            Section::Movies => Place::Movies,
+            Section::Series => Place::Series,
+            _ => Place::Live,
         }
     }
 
-    pub fn go(&mut self, place: Place) {
+    /// Remembers where this place is left. `key` is the title that is chosen, by its row.
+    pub fn rest(&mut self, row: usize, key: &str) {
+        if self.searching {
+            return;
+        }
+        let (view, key) = match (&self.lib.view, &self.back) {
+            (View::Show(n), Some((view, ..))) => (view.clone(), self.lib.key_of(Row::Show(*n))),
+            (View::Show(_), None) => return,
+            (view, _) => (view.clone(), if self.key_at(row) == key { key.to_string() } else { String::new() }),
+        };
+        self.lib.note_place(&view, &key);
+    }
+
+    /// Opens the part of the playlist that was used last where it was left, once for each playlist.
+    /// Returns the row to choose.
+    pub fn resume(&mut self) -> usize {
+        if self.lib.placed == self.lib.account.id || self.lib.playlist.len() == 0 {
+            return 0;
+        }
+        self.lib.placed = self.lib.account.id.clone();
+        self.take_place()
+    }
+
+    fn take_place(&mut self) -> usize {
+        let key = self.lib.take_place();
+        self.update();
+        self.row_of(&key).unwrap_or(0)
+    }
+
+    /// Goes to a place, as it was left. Returns the row to choose.
+    pub fn go(&mut self, place: Place) -> usize {
         self.back = None;
         self.lib.search.clear();
         self.programmes = false;
         self.searching = place == Place::Search;
-        if std::mem::take(&mut self.loved) {
-            self.lib.part = Section::All;
-        }
         self.lib.only = Only::Everything;
-        self.lib.view = if place == Place::Favourites { View::Favourites } else { View::All };
-        if let Some(section) = place.section().filter(|s| *s != self.lib.settings.section) {
-            self.lib.settings.section = section;
+        self.lib.view = View::All;
+        if place.section() != self.lib.settings.section {
+            self.lib.settings.section = place.section();
             if place != Place::Search {
                 self.lib.settings.save();
             }
         }
+        if place != Place::Search {
+            return self.take_place();
+        }
         self.update();
+        0
     }
 
     /// Looks for titles with these words.
@@ -583,21 +607,29 @@ impl Tv {
     /// What stands beside the list, in its order.
     fn spots(&self) -> Vec<Spot> {
         let live = self.lib.section() == Section::Live;
-        let mut all = if !live { vec![Spot::Begun, Spot::History] } else if self.lib.settings.recent { vec![Spot::Begun] } else { vec![] };
-        all.push(Spot::All);
-        if live && self.lib.favourites.iter().any(|r| self.lib.section_of(*r) == Section::Live) {
+        let mut all = vec![];
+        // It stays in place when the last one is taken out of it.
+        if self.loved() > 0 || self.lib.view == View::Favourites {
             all.push(Spot::Loved);
         }
+        if !live || self.lib.settings.recent {
+            all.push(Spot::Begun);
+        }
+        all.push(Spot::All);
         all.extend(self.folders().into_iter().map(|f| Spot::Own(f.into())));
         all.extend(self.groups().into_iter().map(Spot::Group));
         all
+    }
+
+    /// How many favourites this part has.
+    fn loved(&self) -> usize {
+        self.lib.favourites_in(self.lib.section())
     }
 
     /// Which of them is open.
     fn spot(&self) -> Spot {
         match &self.lib.view {
             View::Continue => Spot::Begun,
-            View::History => Spot::History,
             View::Favourites => Spot::Loved,
             View::Own(name) => Spot::Own(name.clone()),
             View::Group(name) => self.groups().into_iter().find(|g| self.lib.playlist.groups[*g].name == *name).map_or(Spot::All, Spot::Group),
@@ -619,7 +651,6 @@ impl Tv {
     /// The parts of a playlist that can be searched.
     const SEARCHED: [(Section, &str); 5] = [(Section::All, "Everything"), (Section::Live, "Channels"), (Section::Live, Self::PROGRAMMES), (Section::Movies, "Movies"), (Section::Series, "Series")];
     const PROGRAMMES: &str = "TV programmes";
-    const PARTS: [(Section, &str); 4] = [(Section::All, "All favourites"), (Section::Live, "Channels"), (Section::Movies, "Movies"), (Section::Series, "Series")];
 
     pub fn side(&self) -> Vec<Side> {
         let lib = &self.lib;
@@ -630,16 +661,14 @@ impl Tv {
                 let note = |p: shows::Progress| if p.done == p.all { "Watched".into() } else if p.done > 0 { format!("{} of {}", p.done, p.all) } else { p.all.to_string() };
                 lib.progress_by_season(show).into_iter().map(|(s, p)| Side { name: shows::season_name(s), note: note(p), news: news.contains(&s) }).collect()
             }
-            View::Favourites if !self.loved => Self::PARTS.map(|(part, name)| entry(name, lib.favourites.iter().filter(|r| part.has(lib.section_of(**r))).count())).into(),
             _ if self.searching => Self::SEARCHED.map(|p| entry(p.1, 0)).into(),
             _ => {
                 let section = lib.section();
                 let all = ["All channels", "All movies", "All series", "Everything"][section as usize];
                 self.spots().into_iter().map(|s| match s {
                     Spot::Begun => Side { news: section != Section::Live && !lib.news().is_empty(), ..entry(if section == Section::Live { "Recent channels" } else { "Continue" }, 0) },
-                    Spot::History => entry("Watch history", 0),
                     Spot::All => entry(all, lib.titles(section)),
-                    Spot::Loved => entry("Favourites", lib.favourites.iter().filter(|r| lib.section_of(**r) == Section::Live).count()),
+                    Spot::Loved => Side { news: section != Section::Live && lib.favourite_news(), ..entry("Favourites", self.loved()) },
                     Spot::Own(name) => Side { name, note: "Yours".into(), news: false },
                     Spot::Group(g) if lib.shut[g] => Side { note: "PIN".into(), ..entry(&lib.playlist.groups[g].name, 0) },
                     Spot::Group(g) => entry(&lib.playlist.groups[g].name, lib.playlist.groups[g].count(section)),
@@ -656,7 +685,6 @@ impl Tv {
                 let season = rows.iter().rev().find_map(|r| if let Row::Season(s) = r { Some(*s) } else { None });
                 self.lib.playlist.shows[*show].seasons().iter().position(|s| Some(*s) == season).unwrap_or(0)
             }
-            View::Favourites if !self.loved => Self::PARTS.iter().position(|p| p.0 == self.lib.part).unwrap_or(0),
             _ if self.searching => Self::SEARCHED.iter().position(|p| p.0 == self.lib.settings.section && self.programmes == (p.1 == Self::PROGRAMMES)).unwrap_or(0),
             _ => self.place_of_spot(&self.spot()),
         }
@@ -669,21 +697,19 @@ impl Tv {
                 let season = self.lib.playlist.shows[show].seasons().get(n).copied();
                 return self.lib.rows.iter().position(|r| matches!(r, Row::Season(s) if Some(*s) == season)).map_or(0, |r| r + 1);
             }
-            View::Favourites if !self.loved => self.lib.part = Self::PARTS.get(n).map_or(Section::All, |p| p.0),
             _ if self.searching => {
                 let what = Self::SEARCHED.get(n).unwrap_or(&Self::SEARCHED[0]);
                 (self.lib.settings.section, self.programmes) = (what.0, what.1 == Self::PROGRAMMES);
             }
             _ => {
                 let spot = self.spots().get(n).cloned().unwrap_or(Spot::All);
-                self.loved = spot == Spot::Loved;
-                match spot {
-                    Spot::Begun | Spot::History => self.lib.show_begun(spot == Spot::History),
-                    Spot::All => self.lib.view = View::All,
-                    Spot::Loved => (self.lib.view, self.lib.part) = (View::Favourites, Section::Live),
-                    Spot::Own(name) => self.lib.view = View::Own(name),
-                    Spot::Group(g) => self.lib.view = View::Group(self.lib.playlist.groups[g].name.clone()),
-                }
+                self.lib.show(match spot {
+                    Spot::Loved => View::Favourites,
+                    Spot::Begun => View::Continue,
+                    Spot::All => View::All,
+                    Spot::Own(name) => View::Own(name),
+                    Spot::Group(g) => View::Group(self.lib.playlist.groups[g].name.clone()),
+                });
             }
         }
         self.update();
@@ -716,6 +742,24 @@ impl Tv {
         (self.lib.view, self.lib.search) = (view, search);
         self.update();
         Some(row.min(self.lib.rows.len().saturating_sub(1)))
+    }
+
+    /// Whether the title of a row, or the series that is open, is a favourite. None if it can't be one.
+    pub fn starred(&self, row: usize) -> Option<bool> {
+        self.star_of(row).map(|pick| self.lib.is_favourite(pick))
+    }
+
+    fn star_of(&self, row: usize) -> Option<Row> {
+        if let View::Show(n) = self.lib.view { Some(Row::Show(n)) } else { self.lib.pick_at(row) }
+    }
+
+    /// Makes it a favourite, or no longer one. Returns the row to choose.
+    pub fn star(&mut self, row: usize) -> usize {
+        let Some(pick) = self.star_of(row) else { return row };
+        let (key, title) = (self.lib.key_of(pick), self.lib.title_of(pick).to_string());
+        self.lib.toggle_favourite(&key, &title);
+        self.update();
+        row.min(self.lib.rows.len().saturating_sub(1))
     }
 
     // --- the list ---
@@ -966,7 +1010,9 @@ impl Tv {
     fn play_item(&mut self, n: usize, row: usize, begin: bool) -> Play {
         self.stopped();
         self.at = row;
-        let (i, key) = (self.lib.playlist.item(n), self.lib.key_of(Row::Item(n)));
+        let key = self.lib.key_of(Row::Item(n));
+        self.rest(row, &key);
+        let i = self.lib.playlist.item(n);
         let live = i.is_live();
         let past = self.lib.history.get(&key).filter(|_| !live);
         let start = past.and_then(Watched::resume).filter(|_| !begin).unwrap_or(0);
@@ -1420,6 +1466,11 @@ impl Tv {
         let row = if let Row::Aired(n) = row { Row::Item(lib.aired[n].item) } else { row };
         let mut all = vec![];
         let mut offer = |name: &str, what: Deed| all.push(Offer { name: name.into(), what });
+        // First, so that holding OK and pressing it once more is all it takes.
+        if let Some(pick) = lib.pick_at(r) {
+            let whole = matches!(pick, Row::Show(_)) && !matches!(row, Row::Show(_));
+            offer(&format!("{}  {}", if lib.is_favourite(pick) { STAR_FULL } else { STAR }, if whole { "Favourite series" } else { "Favourite" }), Deed::Favourite(pick));
+        }
         let item = lib.item_at(r);
         let entry = match row {
             Row::Show(_) => None,
@@ -1446,10 +1497,7 @@ impl Tv {
         if let (Some(n), false) = (show, matches!(row, Row::Show(_)) || matches!(lib.view, View::Show(_))) {
             offer("Show all episodes", Deed::Open(n));
         }
-        if let Some(pick) = lib.pick_at(r) {
-            offer(if lib.is_favourite(pick) { "Remove from favourites" } else { "Add to favourites" }, Deed::Favourite(pick));
-        }
-        if let Some(pick) = lib.pick_at(r) {
+        if let Some(pick) = lib.title_at(r) {
             offer(FOLDERS, Deed::More(self.folder_offers(&lib.key_of(pick), lib.title_of(pick))));
         }
         if lib.can_move_favourites() {
@@ -1500,6 +1548,9 @@ impl Tv {
 
     fn sorts(&self) -> Vec<Offer> {
         let s = &self.lib.settings;
+        if self.lib.view == View::Favourites {
+            return Loved::EVERY.into_iter().map(|l| Offer { name: format!("{}{}", if l == s.loved { "✓  " } else { "" }, l.name()), what: Deed::SortLoved(l) }).collect();
+        }
         let fits = |sort: &Sort| *sort != Sort::Added || self.lib.numbered;
         let sort = |sort: Sort| {
             let on = sort == s.sort;
@@ -1512,7 +1563,7 @@ impl Tv {
 
     fn offers_of_side(&self, n: usize) -> Vec<Offer> {
         let lib = &self.lib;
-        if matches!(lib.view, View::Show(_)) || self.place() == Place::Favourites {
+        if matches!(lib.view, View::Show(_)) {
             return vec![];
         }
         if self.searching {
@@ -1653,10 +1704,15 @@ impl Tv {
                 s.save();
                 to = Some(0);
             }
+            Deed::SortLoved(how) => {
+                self.lib.settings.loved = how;
+                self.lib.settings.save();
+                to = Some(0);
+            }
             Deed::Only(only) => (self.lib.only, to) = (only, Some(0)),
             Deed::Guide(view) => {
-                self.lib.part = if view == View::Favourites { Section::Live } else { Section::All };
-                (self.lib.view, to) = (view, Some(0));
+                self.lib.show(view);
+                to = Some(0);
             }
             Deed::Set(line, value) => {
                 self.set(line, value);

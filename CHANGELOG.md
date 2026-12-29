@@ -1,5 +1,20 @@
 # Changes
 
+## 1.13.0
+
+- **Favourites are the first category under Live, Movies and Series**, each with its own, and no longer a place of their own. The category is there once you have a favourite in that part
+- **Continue and the watch history are one list**: everything that you have watched, the latest first. A series is there once. Films and series that you have watched to the end stay in it, with a green tick, and the ones you have begun say how much is left
+- **A series that you had finished comes first when it gets a new episode**, with a mark on its cover, under Continue and among the favourites. It stays there until you watch the episode or take the series away
+- **The same marks in every list**: a green tick, "3 left" or "1 new episode"
+- **The order of favourite films and series is a choice**: added last, watched last, A to Z, or your own. Favourite channels stay in the order you give them
+- **A star always means the whole series**, also when you press it at an episode, so that the two can't be mixed up. Episodes that were favourites have become their series
+- A favourite series tells of its new episodes even if you have not begun to watch it
+- **Live, Movies and Series open where you left them**: the same category and the same title, also after the app was closed
+
+On Android TV also:
+- **A star at the top right** of films and series. Go right from the end of a row, or up from the first one, and press OK. Within a series it is to the right of the episodes
+- **Holding OK begins with that star**, so holding OK and pressing it once more is enough
+
 ## 1.12.0
 
 - **Fixed on Windows: after signing in to Google, the app did not ask for the password for syncing**, so that nothing was shared although it seemed to be connected. It asks now, and the page says so when the password is missing

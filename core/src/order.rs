@@ -32,6 +32,28 @@ impl Sort {
     }
 }
 
+/// The order of favourite films and series. Favourite channels are always as the user has moved them.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Loved {
+    #[default]
+    Added,
+    Watched,
+    Name,
+    Own,
+}
+
+impl Loved {
+    pub const EVERY: [Loved; 4] = [Loved::Added, Loved::Watched, Loved::Name, Loved::Own];
+    pub fn name(self) -> &'static str {
+        ["Added last", "Watched last", "A to Z", "My own order"][self as usize]
+    }
+    /// Whether what goes on with new episodes comes before the others.
+    pub fn news_first(self) -> bool {
+        matches!(self, Loved::Added | Loved::Watched)
+    }
+}
+
 /// The order of the categories.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
 #[serde(rename_all = "lowercase")]

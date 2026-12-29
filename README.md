@@ -21,12 +21,13 @@ A light IPTV player for Windows 10 and 11 (64-bit). The VLC engine is included, 
 - Sleep timer
 - Sorting by name, what was added last, year and what you watched last
 - The video plays beside the lists, or in full screen with the list over it
-- Favourites, categories of your own, and the provider's in your own order or hidden
+- Favourites as the first category of live, movies and series, categories of your own, and the provider's in your own order or hidden
 - A PIN for chosen categories or the whole app, and a private mode without history
 - The same history and favourites on several devices, through your Google Drive or a folder that you share between them. That is your backup too, with restore points from the last days and months. Or save it all to an encrypted file
 - Speed check, other versions of a title, and downloads that start playing as soon as they can be watched without stops
 - What a programme is about and what comes after it, over the picture while you watch
-- Continue is the first entry under movies and under series: films resume where you stopped, a series goes on with the right episode and comes back when it has new ones, live channels are always live
+- Continue has what you watched, the latest first: films resume where you stopped, a series goes on with the right episode and comes to the top when it has new ones, live channels are always live. A green tick marks what you have finished
+- Live, movies and series open where you left them
 - Subtitles and audio tracks, also from your own subtitle files
 - Downloads that continue after an interruption
 
@@ -60,7 +61,7 @@ You can check that the file is the one published here: its SHA-256 checksum is s
 | ← → among covers and in the TV guide | Choose |
 | Ctrl+K | Search |
 | Space | Pause |
-| S | Add to or remove from favourites |
+| S | Add to or remove from favourites. With an episode it is the whole series |
 | I | Skip the intro, recap or credits, while the button for it is there |
 | ← → elsewhere | Back 10 s, forward 30 s |
 | F or double-click | Full screen |

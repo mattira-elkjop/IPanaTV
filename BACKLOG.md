@@ -6,6 +6,7 @@ Everything must keep to the rules in `CLAUDE.md`: private, light, and with nothi
 ## Everyday use
 - **Reminders while the app is closed**: now they come only while it is open
 - **Import the watch history from another app's backup file**: resume points, watched titles and favourites, matched to the playlist by the provider's number in the address, then by title. First find out from a real backup what it holds. It contains the login, so never commit one. An import only adds: what this app knows already stays
+- **"Watch next" on an episode**: a mark for single episodes and films, apart from the favourites, which are for whole series. The mark goes away by itself when the title has been watched to its end, and stays when it was stopped before that
 - **Mini player**: a small video window that stays on top
 - **Recording**, at once or on a schedule: planned for a coming version, see [the plan](#plan-for-recording)
 - **Start with the last channel**, as a choice

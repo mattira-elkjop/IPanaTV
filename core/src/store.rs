@@ -172,6 +172,8 @@ pub struct Settings {
     pub audio: Option<String>,
     pub sort: Sort,
     pub descending: bool,
+    /// The order of favourite films and series.
+    pub loved: crate::order::Loved,
     /// Look for missing covers in public databases, which tells them the names of titles.
     pub find_covers: bool,
     /// Asks the provider what films, series and episodes are about.
@@ -199,7 +201,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { accounts: vec![], active: String::new(), volume: 100, background: THEMES[0].1, accent: THEMES[0].2, size: 80, compact: false, film_list: false, guide_view: false, subtitle: None, images: true, section: Section::Live, side: 0.42, live_buffer: 2.0, film_buffer: 10.0, refresh_hours: 12, next_episode: false, skip_intro: true, audio: None, sort: Sort::Playlist, descending: false, find_covers: false, descriptions: true, tmdb_key: String::new(), update_check: true, update_auto: false, tidy_names: false, hide_new: false, recent: false, guide_shift: 0, pin: String::new(), lock_app: false, shared: false }
+        Self { accounts: vec![], active: String::new(), volume: 100, background: THEMES[0].1, accent: THEMES[0].2, size: 80, compact: false, film_list: false, guide_view: false, subtitle: None, images: true, section: Section::Live, side: 0.42, live_buffer: 2.0, film_buffer: 10.0, refresh_hours: 12, next_episode: false, skip_intro: true, audio: None, sort: Sort::Playlist, descending: false, loved: Default::default(), find_covers: false, descriptions: true, tmdb_key: String::new(), update_check: true, update_auto: false, tidy_names: false, hide_new: false, recent: false, guide_shift: 0, pin: String::new(), lock_app: false, shared: false }
     }
 }
 
@@ -321,6 +323,16 @@ impl Gone {
 pub fn load_sync<T: DeserializeOwned + Default>() -> T {
     load("sync")
 }
+/// Where the lists were left. Only for this device, and nothing is lost with it.
+pub fn load_places<T: DeserializeOwned + Default>() -> T {
+    load("places")
+}
+pub fn save_places<T: Serialize>(value: &T) {
+    if save("places", value) {
+        drop_copies("places");
+    }
+}
+
 #[must_use]
 pub fn save_sync<T: Serialize>(value: &T) -> bool {
     // It is only a copy of what the other files hold, so older ones are of no use.
@@ -403,6 +415,13 @@ pub struct Favourite {
     pub key: String,
     /// Finds it again if the provider gives it another number.
     pub title: String,
+    /// When it became a favourite, if that is known.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub added: i64,
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
 }
 
 /// What the user has picked and arranged in one playlist.
@@ -501,7 +520,7 @@ impl Picks {
     pub fn toggle(&mut self, key: &str, title: &str) {
         match self.favourites.iter().position(|f| f.key == key) {
             Some(n) => drop(self.favourites.remove(n)),
-            None => self.favourites.push(Favourite { key: key.into(), title: title.into() }),
+            None => self.favourites.push(Favourite { key: key.into(), title: title.into(), added: crate::now() }),
         }
     }
 

@@ -38,6 +38,7 @@ pub struct Extras {
 }
 
 const ORANGE: egui::Color32 = egui::Color32::from_rgb(214, 96, 0);
+const GREEN: egui::Color32 = egui::Color32::from_rgb(47, 158, 91);
 /// An episode must be on screen this long before it counts as seen in the list.
 const LOOK: Duration = Duration::from_secs(1);
 /// Without the mouse or keyboard for this long, there may be nobody looking.
@@ -223,28 +224,6 @@ impl App {
         }
     }
 
-    /// The same series by name, above the watch history.
-    pub(crate) fn news_bar(&self, ui: &mut Ui, acts: &mut Vec<Act>) {
-        let news = self.news();
-        if news.is_empty() {
-            return;
-        }
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-            look::label(ui, "New episodes", None, 28.0);
-            for (n, p) in news {
-                let tip = if p.caught_up() { "You had watched every episode of this series, and now it goes on" } else { "You have started this series" };
-                let name = format!("      {}: {} new", self.playlist.shows[n].name, p.new);
-                let button = look::small_button(ui, &self.look, &name).on_hover_text(tip);
-                let at = button.rect.left_center() + egui::vec2(24.0, 0.0);
-                badge(ui.painter(), at, "", p.caught_up());
-                if button.clicked() {
-                    acts.push(Act::Open(n));
-                }
-            }
-        });
-    }
-
     /// The part of the right-click menu about what has been watched.
     pub(crate) fn watched_menu(&self, ui: &mut Ui, row: Row, item: Option<usize>, acts: &mut Vec<Act>) {
         let seen = |n: usize| self.history.get(&self.key_of(Row::Item(n))).is_some_and(|e| e.seen());
@@ -280,6 +259,21 @@ impl App {
 /// A small dot in the corner of something with news.
 pub fn dot(ui: &Ui, rect: egui::Rect) {
     ui.painter().circle_filled(rect.right_top() + egui::vec2(-5.0, 5.0), 3.5, ORANGE);
+}
+
+/// Watched to the end.
+pub fn tick(p: &egui::Painter, at: egui::Pos2, r: f32) {
+    p.circle_filled(at, r, GREEN);
+    let line = [(-0.45, 0.02), (-0.12, 0.36), (0.48, -0.34)].map(|(x, y)| at + egui::vec2(x, y) * r);
+    p.add(egui::Shape::line(line.into(), egui::Stroke::new(r * 0.24, egui::Color32::WHITE)));
+}
+
+/// What a cover says at its corner. What is new stands out.
+pub fn label(p: &egui::Painter, at: egui::Pos2, text: &str, new: bool) {
+    let text = p.layout_no_wrap(text.into(), crate::look::bold(11.0), if new { egui::Color32::BLACK } else { egui::Color32::WHITE });
+    let rect = egui::Rect::from_min_size(at, text.size() + egui::vec2(12.0, 5.0));
+    p.rect_filled(rect, 5.0, if new { ORANGE } else { egui::Color32::from_black_alpha(190) });
+    p.galley(at + egui::vec2(6.0, 2.5), text, egui::Color32::WHITE);
 }
 
 /// A round mark that ends at `right`. Returns where it begins.

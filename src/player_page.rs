@@ -1062,9 +1062,15 @@ impl App {
                 {
                     p.tracks = !p.tracks;
                 }
+                // An episode stands for its series.
+                let (key, name, of) = match self.playing_item().and_then(|n| self.playlist.show_of(n)) {
+                    Some(n) => (self.key_of(Row::Show(n)), self.playlist.shows[n].name.clone(), "the series "),
+                    None => (key.clone(), p_title.clone(), ""),
+                };
                 let star = self.picks.0.get(&self.account.id).is_some_and(|f| f.has(&key));
-                if self.plays_from(&self.account.id) && button(ui, if star { Icon::StarFull } else { Icon::Star }, if star { "Remove from favourites" } else { "Add to favourites" }, star) {
-                    self.toggle_favourite(&key, &p_title);
+                let tip = if star { format!("Remove {of}from favourites") } else { format!("Add {of}to favourites") };
+                if self.plays_from(&self.account.id) && button(ui, if star { Icon::StarFull } else { Icon::Star }, &tip, star) {
+                    self.toggle_favourite(&key, &name);
                 }
                 // The sound gets the room that is left.
                 let room = ui.available_width();

@@ -124,6 +124,20 @@ class Look(c: IntArray, private val dp: Float) {
         c.drawCircle(x, y, 4 * dp, fill)
     }
 
+    /** Watched to the end. */
+    fun tick(c: Canvas, x: Float, y: Float, r: Float) {
+        fill.color = GREEN
+        c.drawCircle(x, y, r * dp, fill)
+        icon(c, Icon.TICK, x, y, r * 2, -1)
+    }
+
+    /** A few words on a cover, with this corner at the top left. */
+    fun label(c: Canvas, x: Float, y: Float, text: String, new: Boolean) {
+        val wide = width(text, 12.5f, true)
+        fill(c, RectF(x, y, x + wide + 14 * dp, y + 21 * dp), if (new) alert else 0xCC000000.toInt(), 5f)
+        text(c, x + 7 * dp, y + 10.5f * dp, wide + dp, text, 12.5f, if (new) bg else -1, true)
+    }
+
     fun rule(c: Canvas, x1: Float, y1: Float, x2: Float, y2: Float) {
         stroke.color = line
         stroke.strokeWidth = dp
@@ -147,6 +161,8 @@ class Look(c: IntArray, private val dp: Float) {
     }
 }
 
+private const val GREEN = 0xFF2F9E5B.toInt()
+
 /** How large everything is, from the settings. Views take it when they are made. */
 var size = 1f
 
@@ -164,6 +180,7 @@ enum class Icon(shape: String) {
     SETTINGS("L 4 7 13.5 7; O 16 7 2.5; L 18.5 7 20 7; L 4 17 5.5 17; O 8 17 2.5; L 10.5 17 20 17"),
     PLAY("F 7.5 5.5 18.5 12 7.5 18.5"),
     PAUSE("L 8.5 5 8.5 19; L 15.5 5 15.5 19"),
+    TICK("L 7.5 12.3 10.7 15.6 16.6 8.8"),
     RIGHT("L 10 7 15 12 10 17");
 
     val full = shape.startsWith("F")

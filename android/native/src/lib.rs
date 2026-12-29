@@ -295,16 +295,30 @@ export! {
 export! {
     /// The place that is shown, and for every place whether it has anything: 2 if that is news.
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_places(env) -> jintArray, or NOTHING, {
-        let all = with(|tv| std::iter::once(tv.place() as i32).chain(Place::EVERY.map(|p| tv.has(p) as i32 + (p == Place::Series && !tv.lib.news().is_empty()) as i32)).collect::<Vec<_>>());
+        let all = with(|tv| std::iter::once(tv.place() as i32).chain(Place::EVERY.map(|p| tv.has(p) as i32 + (p == Place::Series && (!tv.lib.news().is_empty() || tv.lib.favourite_news())) as i32)).collect::<Vec<_>>());
         numbers(&env, &all)
     }
 }
 
 export! {
-    fn Java_io_github_mattira_1elkjop_ipanatv_Core_go(_env, place: jint) -> (), or (), {
-        if let Some(place) = Place::EVERY.get(row_from(place)) {
-            with(|tv| tv.go(*place));
-        }
+    /// Goes to a place as it was left, and returns the row to choose.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_go(_env, place: jint) -> jint, or 0, {
+        Place::EVERY.get(row_from(place)).map_or(0, |place| with(|tv| tv.go(*place) as jint))
+    }
+}
+
+export! {
+    /// Remembers this row, before another place is opened or the app is left.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_rest(env, row: jint, key: JString) -> (), or (), {
+        let key = text(&mut env, &key);
+        with(|tv| tv.rest(row_from(row), &key));
+    }
+}
+
+export! {
+    /// Opens the lists where they were left, once. Returns the row to choose.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_resume(_env) -> jint, or 0, {
+        with(|tv| tv.resume() as jint)
     }
 }
 
@@ -356,14 +370,15 @@ export! {
 
 export! {
     /// What a row says: key, number, title, beside it, at the right, below, how far in thousandths,
-    /// favourite, new, whether there is room for a picture, and its address. Null while the core is busy.
+    /// favourite, new, whether there is room for a picture, its address, watched to the end, and what
+    /// its cover says at the corner. Null while the core is busy.
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_row(env, n: jint) -> jstring, or NOTHING, {
         let row = quickly(|tv| {
             let l = tv.line(row_from(n))?;
             let part = l.part.map_or(String::new(), |p| ((p * 1000.0) as i32).to_string());
             let logo = l.logo.as_deref().unwrap_or("");
             let logo = if tv.may_load(logo) { logo } else { "" };
-            Some(fields([&tv.key_at(row_from(n)), &l.number, &l.title, &l.sub, &l.end, l.text.as_deref().unwrap_or(""), &part, yes(l.star == Some(true)), yes(l.new), yes(l.logo.is_some()), logo]))
+            Some(fields([&tv.key_at(row_from(n)), &l.number, &l.title, &l.sub, &l.end, l.text.as_deref().unwrap_or(""), &part, yes(l.star == Some(true)), yes(l.new), yes(l.logo.is_some()), logo, yes(l.done), &l.badge]))
         });
         match row {
             Some(row) => give(&env, &row.unwrap_or_default()),
@@ -426,6 +441,21 @@ export! {
     /// The name of the open series, or nothing.
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_series(env) -> jstring, or NOTHING, {
         give(&env, &with(|tv| tv.show_name().unwrap_or("").to_string()))
+    }
+}
+
+export! {
+    /// Whether the title of a row, or the open series, is a favourite. -1 if it can't be one.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_starred(_env, row: jint) -> jint, or -1, {
+        with(|tv| tv.starred(row_from(row)).map_or(-1, |on| on as jint))
+    }
+}
+
+export! {
+    /// Makes it a favourite, or no longer one. Returns the row to choose.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_star(env, row: jint, key: JString) -> jint, or row, {
+        let key = text(&mut env, &key);
+        with(|tv| { let row = tv.meant(row_from(row), &key); tv.star(row) as jint })
     }
 }
 

@@ -112,7 +112,7 @@ fn read<T: DeserializeOwned>(text: &str) -> Option<T> {
 
 /// Settings that suit every device. Sizes, layouts and buffers belong to the one they were chosen on,
 /// and so does the PIN and whatever asks other services.
-const SHARED: [&str; 15] = ["background", "accent", "subtitle", "audio", "images", "refresh_hours", "next_episode", "skip_intro", "sort", "descending", "descriptions", "tidy_names", "hide_new", "recent", "guide_shift"];
+const SHARED: [&str; 16] = ["background", "accent", "subtitle", "audio", "images", "refresh_hours", "next_episode", "skip_intro", "sort", "descending", "loved", "descriptions", "tidy_names", "hide_new", "recent", "guide_shift"];
 
 fn settings_of(s: &Settings) -> BTreeMap<String, String> {
     let all = serde_json::to_value(s).unwrap_or_default();
@@ -163,7 +163,13 @@ fn put_picks(id: &str, cells: &Cells, p: &mut Picks) {
     let place = sorted(read(order("favourites")).unwrap_or_default());
     let mut favourites = of("fav");
     favourites.sort_by_key(|(k, _)| place.get(k).copied().unwrap_or(usize::MAX));
-    p.favourites = favourites.into_iter().map(|(k, v)| Favourite { key: format!("{own}{k}"), title: read(&v).unwrap_or_default() }).collect();
+    // The cell knows since when it is there. What this device knows itself is more exact.
+    let known: BTreeMap<String, i64> = p.favourites.iter().map(|f| (f.key.clone(), f.added)).collect();
+    p.favourites = favourites.into_iter().map(|(k, v)| {
+        let key = format!("{own}{k}");
+        let added = known.get(&key).copied().filter(|t| *t > 0).or(cells.get(&format!("fav/{k}")).map(|c| c.t)).unwrap_or(0);
+        Favourite { key, title: read(&v).unwrap_or_default(), added }
+    }).collect();
     let place = sorted(read(order("own")).unwrap_or_default());
     let mut folders = of("own");
     folders.sort_by_key(|(k, _)| place.get(k).copied().unwrap_or(usize::MAX));

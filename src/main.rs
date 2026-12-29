@@ -62,6 +62,8 @@ enum Act {
     /// A title by its number in the playlist, whatever the list shows.
     PlayItem(usize, Start),
     Sort(Sort, bool),
+    /// The order of favourite films and series.
+    SortLoved(order::Loved),
     Only(Only),
     Show(View),
     Section(Section),
@@ -70,8 +72,6 @@ enum Act {
     FilmList(bool),
     /// Channels as a TV guide, or as a list.
     GuideView(bool),
-    /// Which favourites to show.
-    Part(Section),
     /// The programme in the TV guide that is chosen, by the channel's name there and its start.
     Programme(Option<(String, i64)>),
     Play { row: usize, start: Start },
@@ -87,9 +87,6 @@ enum Act {
     MoveFavourite { row: usize, to: usize },
     Categories(Change),
     Forget(String),
-    /// What of it is shown under Continue.
-    /// What was begun in the open part, or with `true` all that was watched there.
-    Begun(bool),
     /// Away from Continue only.
     Leave(String),
     /// Asks for a name, or for the series to join with this one.
@@ -576,6 +573,13 @@ impl App {
             None => row.filter(|r| *r < self.rows.len()),
         };
         self.opened[1] = self.opened[1].or_else(running_for);
+        // The first list after the start opens where the last one was left, unless the user was faster.
+        if self.placed != self.account.id && self.playlist.len() > 0 {
+            self.lib.placed = self.account.id.clone();
+            if self.view == View::All && self.search.is_empty() && self.selected.is_none() {
+                self.take_place();
+            }
+        }
     }
 
     fn download_ready(&mut self, d: &net::Download) {
@@ -608,6 +612,23 @@ impl App {
         self.versions = (None, vec![]);
         self.after = Default::default();
         self.here = Default::default();
+    }
+
+    /// Remembers what is open in this part of the playlist, and the title that is chosen.
+    fn note_place(&mut self) {
+        let (view, key) = match (&self.view, &self.back) {
+            (View::Show(n), Some((view, ..))) => (view.clone(), self.key_of(Row::Show(*n))),
+            (view, _) => (view.clone(), self.selected.and_then(|r| self.rows.get(r)).map_or(String::new(), |r| self.key_of(*r))),
+        };
+        self.lib.note_place(&view, &key);
+    }
+
+    /// Opens it as it was left.
+    fn take_place(&mut self) {
+        let key = self.lib.take_place();
+        self.update_rows();
+        self.selected = self.rows.iter().position(|r| self.key_of(*r) == key);
+        self.scroll_to = Some(self.selected.unwrap_or(0));
     }
 
     fn leave_show(&mut self) {
@@ -679,7 +700,7 @@ impl App {
             return;
         }
         // The other devices learn of it soon.
-        if !matches!(act, Act::Open(_) | Act::Back | Act::Season(_) | Act::Show(_) | Act::Section(_) | Act::Select(_) | Act::Part(_) | Act::Programme(_) | Act::Play { .. } | Act::PlayItem(..) | Act::Only(_) | Act::Ask(_) | Act::Dialog(_)) {
+        if !matches!(act, Act::Open(_) | Act::Back | Act::Season(_) | Act::Show(_) | Act::Section(_) | Act::Select(_) | Act::Programme(_) | Act::Play { .. } | Act::PlayItem(..) | Act::Only(_) | Act::Ask(_) | Act::Dialog(_)) {
             self.sync.soon();
         }
         match act {
@@ -716,6 +737,12 @@ impl App {
                 self.scroll_to = Some(0);
                 self.update_rows();
             }
+            Act::SortLoved(how) => {
+                self.settings.loved = how;
+                self.settings.save();
+                self.scroll_to = Some(0);
+                self.update_rows();
+            }
             Act::Only(only) => {
                 self.only = only;
                 self.scroll_to = Some(0);
@@ -723,16 +750,18 @@ impl App {
             }
             Act::Show(View::Group(name)) if self.is_shut(&name) => self.ask(mine::Ask::Unlock(Some(Box::new(Act::Show(View::Group(name)))))),
             Act::Show(view) => {
+                self.note_place();
                 self.page = None;
                 if self.view != view {
                     self.search.clear();
                 }
                 self.back = None;
-                self.view = view;
+                self.lib.show(view);
                 self.scroll_to = Some(0);
                 self.update_rows();
             }
             Act::Section(section) => {
+                self.note_place();
                 if self.settings.section != section {
                     self.settings.section = section;
                     self.settings.save();
@@ -744,6 +773,9 @@ impl App {
                 }
                 self.page = None;
                 self.back = None;
+                if section != Section::All {
+                    return self.take_place();
+                }
                 self.view = View::All;
                 self.scroll_to = Some(0);
                 self.update_rows();
@@ -768,13 +800,6 @@ impl App {
                 self.settings.guide_view = on;
                 self.settings.save();
                 (self.scroll_to, self.guide_from) = (self.selected, None);
-            }
-            Act::Part(part) => {
-                self.page = None;
-                self.back = None;
-                (self.view, self.part) = (View::Favourites, part);
-                self.scroll_to = Some(0);
-                self.update_rows();
             }
             Act::Programme(programme) => self.programme = programme,
             Act::Play { row, .. } if self.show_at(row).is_some() => {
@@ -808,6 +833,7 @@ impl App {
             }
             Act::Download(n) => self.start_download(n),
             Act::Favourite(row) => {
+                let row = self.whole(row);
                 let (key, title) = (self.key_of(row), self.title_of(row).to_string());
                 self.toggle_favourite(&key, &title);
             }
@@ -875,12 +901,6 @@ impl App {
                 let row = self.selected;
                 self.update_rows();
                 self.selected = row.and_then(|r| Some(r.min(self.rows.len().checked_sub(1)?)));
-            }
-            Act::Begun(history) => {
-                self.lib.show_begun(history);
-                let view = self.view.clone();
-                self.search.clear();
-                self.act(Act::Show(view));
             }
             Act::ClearHistory => {
                 let own = format!("{}/", self.account.id);
@@ -1028,6 +1048,7 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.remember(true);
         self.listened();
+        self.note_place();
         self.settings.save();
         if self.sync.on() {
             // The window goes at once, and what was watched last is still shared.

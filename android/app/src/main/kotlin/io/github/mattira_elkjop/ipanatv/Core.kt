@@ -27,7 +27,9 @@ object Core {
 
     // Places, what stands beside the list, and the list
     external fun places(): IntArray
-    external fun go(place: Int)
+    external fun go(place: Int): Int
+    external fun rest(row: Int, key: String)
+    external fun resume(): Int
     external fun search(words: String)
     external fun side(): Array<String>
     external fun chooseSide(n: Int): Int
@@ -87,6 +89,8 @@ object Core {
     external fun removal(): Array<String>
     external fun colours(): IntArray
     external fun status(): Array<String>
+    external fun starred(row: Int): Int
+    external fun star(row: Int, key: String): Int
     external fun tell(note: String)
     external fun image(url: String): ByteArray?
     external fun nameOf(url: String): String
@@ -131,6 +135,10 @@ class Row(s: String) {
     val new = f[8].isNotEmpty()
     val framed = f[9].isNotEmpty()
     val logo = f[10]
+    /** Watched to the end, for a series all of it. */
+    val done = f[11].isNotEmpty()
+    /** What its cover says at the corner. */
+    val badge = f[12]
 }
 
 class Side(s: String) {

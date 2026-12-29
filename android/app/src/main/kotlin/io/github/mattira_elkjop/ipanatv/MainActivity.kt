@@ -39,12 +39,11 @@ import java.util.concurrent.TimeUnit
 class App : Application()
 
 /** The places in the rail at the left. The core knows all but the last. */
-private val PLACES = listOf(Icon.SEARCH to "Search", Icon.LIVE to "Live", Icon.MOVIES to "Movies", Icon.SERIES to "Series", Icon.STAR to "Favourites", Icon.SETTINGS to "Settings")
+private val PLACES = listOf(Icon.SEARCH to "Search", Icon.LIVE to "Live", Icon.MOVIES to "Movies", Icon.SERIES to "Series", Icon.SETTINGS to "Settings")
 private const val SEARCH = 0
 private const val LIVE = 1
 private const val MOVIES = 2
-private const val FAVOURITES = 4
-private const val SETTINGS = 5
+private const val SETTINGS = 4
 /** The width of the places at the left, which are only in sight while they are used. */
 private const val RAIL = 90
 
@@ -302,6 +301,9 @@ class MainActivity : Activity(), Around {
     private lateinit var sideColumn: View
     private lateinit var details: View
     private lateinit var search: EditText
+    /** Makes the chosen title a favourite, or the series that is open. */
+    private lateinit var star: View
+    private var loved = -1
     private lateinit var guide: Timeline
     private var places = intArrayOf(0)
     private var sides = listOf<Side>()
@@ -345,7 +347,7 @@ class MainActivity : Activity(), Around {
                 addView(side, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
             }
             columns.addView(sideColumn, LinearLayout.LayoutParams(px(226), MATCH_PARENT).apply { leftMargin = px(6) })
-            title = label("", 22f).apply { setPadding(px(8), 0, 0, 0); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END }
+            title = label("", 22f).apply { setPadding(px(8), 0, px(STAR + 10), 0); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END }
             list = Lines(context, ROW, 2f, ::drawRow)
             details = object : View(context) {
                 override fun onDraw(c: Canvas) = drawDetails(c, width.toFloat())
@@ -353,7 +355,8 @@ class MainActivity : Activity(), Around {
             search = searchField()
             guide = Timeline(context, look, ::drawChannel).apply { visibility = View.GONE }
             empty = label("", 17f, look.muted).apply { setPadding(px(8), px(10), 0, 0); visibility = View.GONE }
-            columns.addView(LinearLayout(context).apply {
+            star = starButton()
+            val right = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 addView(title, LinearLayout.LayoutParams(MATCH_PARENT, px(38)))
                 addView(search, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = px(8) })
@@ -361,6 +364,10 @@ class MainActivity : Activity(), Around {
                 addView(empty, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
                 addView(list, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
                 addView(guide, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            }
+            columns.addView(FrameLayout(context).apply {
+                addView(right, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+                addView(star, FrameLayout.LayoutParams(px(STAR), px(STAR), Gravity.TOP or Gravity.END))
             }, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f).apply { leftMargin = px(14) })
             addView(FrameLayout(context).apply {
                 addView(columns, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
@@ -374,7 +381,7 @@ class MainActivity : Activity(), Around {
         lists = root.getChildAt(0)
         railed(false)
         rail.setOnFocusChangeListener { _, on -> if (on) railed(true) }
-        for (v in listOf(side, list, guide, search)) {
+        for (v in listOf(side, list, guide, search, star)) {
             val before = v.onFocusChangeListener
             v.setOnFocusChangeListener { of, on ->
                 before?.onFocusChange(of, on)
@@ -399,7 +406,7 @@ class MainActivity : Activity(), Around {
         rail.hold = { openMenu(null, -1) }
         rail.edge = { if (it > 0) if (rail.at == SETTINGS && settings == null) go(SETTINGS, true) else now { when { settings != null -> list.requestFocus(); places[0] == SEARCH && list.count == 0 -> search.requestFocus(); else -> side.requestFocus() } } }
         side.say = { sides.getOrNull(it)?.run { "$name $note" } ?: "" }
-        list.above = { if (search.visibility == View.VISIBLE) search.requestFocus() }
+        list.above = { if (search.visibility == View.VISIBLE) search.requestFocus() else if (settings == null) toStar() }
         side.moved = { n -> soon(if (series.isEmpty()) 250 else 0) { chooseSide(n, false) } }
         side.press = { chooseSide(it, true) }
         side.hold = { openMenu(null, it) }
@@ -408,12 +415,12 @@ class MainActivity : Activity(), Around {
         list.say = { n -> settings?.getOrNull(n)?.run { "$name $value" } ?: row(n)?.run { "$number $title $beside $end" } ?: "" }
         list.press = { n -> if (settings != null) settings?.getOrNull(n)?.press?.invoke() else row(n)?.let { r -> later({ Core.press(n, r.key) }) { act(it) } } }
         list.hold = { n -> openMenu(if (settings == null) row(n) else null, -1) }
-        list.edge = { if (it < 0) if (settings != null) rail.requestFocus() else side.requestFocus() }
+        list.edge = { if (it < 0) if (settings != null) rail.requestFocus() else side.requestFocus() else if (settings == null) toStar() }
         list.moved = ::moved
         empty.text = "Opening…"
         empty.visibility = View.VISIBLE
         about = null
-        update({ into() }) { 0 }
+        update({ into() }) { Core.resume() }
         list.requestFocus()
         background(true)
         main.removeCallbacks(lookForUpdate)
@@ -430,7 +437,7 @@ class MainActivity : Activity(), Around {
             if (!built) return
             status.invalidate()
             // Programmes have ended meanwhile.
-            if (!watching && settings == null && places[0] in listOf(LIVE, FAVOURITES)) again()
+            if (!watching && settings == null && places[0] == LIVE) again()
             background(false)
             share(0)
             remind()
@@ -523,6 +530,49 @@ class MainActivity : Activity(), Around {
         }
     }
 
+    // The star at the top right. The arrows reach it from the end of a line, and from the first one.
+
+    private fun starButton() = object : View(this) {
+        private val r = RectF()
+        override fun onDraw(c: Canvas) {
+            r.set(0f, 0f, width.toFloat(), height.toFloat())
+            if (isFocused) {
+                look.fill(c, r, look.raised, 9f)
+                look.frame(c, r, look.accentLine, 2f, 9f)
+            }
+            look.icon(c, if (loved == 1) Icon.STAR_FULL else Icon.STAR, r.centerX(), r.centerY(), 25f, if (loved == 1 || isFocused) look.accentLine else look.muted)
+        }
+        override fun onKeyDown(code: Int, event: KeyEvent): Boolean {
+            if (code != KeyEvent.KEYCODE_DPAD_LEFT && code != KeyEvent.KEYCODE_DPAD_DOWN) return code == KeyEvent.KEYCODE_DPAD_RIGHT || code == KeyEvent.KEYCODE_DPAD_UP || super.onKeyDown(code, event)
+            if (event.repeatCount == 0) into()
+            return true
+        }
+    }.apply {
+        isFocusable = true
+        isFocusableInTouchMode = false
+        defaultFocusHighlightEnabled = false
+        visibility = View.GONE
+        setOnFocusChangeListener { v, _ -> v.invalidate() }
+        setOnClickListener {
+            val (at, key) = list.at to (row(list.at)?.key ?: "")
+            // Out of its own list the title goes, and the star with it.
+            share(5000)
+            update({ if (star.visibility != View.VISIBLE || list.count == 0) { if (list.count > 0) list.requestFocus() else side.requestFocus() } }) { Core.star(at, key) }
+        }
+    }
+
+    private fun toStar() {
+        if (star.visibility == View.VISIBLE) star.requestFocus()
+    }
+
+    /** What the star stands for has changed: 1 is a favourite, and -1 has no star. */
+    private fun starred(now: Int) {
+        loved = now
+        star.contentDescription = if (series.isEmpty()) "Favourite" else "Favourite series"
+        star.visibility = if (now >= 0 && settings == null && !guiding && player == null && places[0] != SEARCH && (series.isNotEmpty() || details.visibility == View.VISIBLE)) View.VISIBLE else View.GONE
+        star.invalidate()
+    }
+
     private fun searchField() = EditText(this).apply {
         hint = "Search for channels, movies and series"
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -578,8 +628,9 @@ class MainActivity : Activity(), Around {
         if (!built || settings != null || watching) return
         val (at, key) = here to (if (guiding) "" else row(here)?.key ?: "")
         val start = if (guiding) guide.start else 0
-        later({ (if (guiding) Core.programme(at, start) else Core.about(at, key, false)) to Core.news() }) { (text, count) ->
+        later({ Triple(if (guiding) Core.programme(at, start) else Core.about(at, key, false), Core.news(), Core.starred(at)) }) { (text, count, loved) ->
             if (!built || settings != null || at != here || guiding && start != guide.start) return@later
+            starred(loved)
             about = About(text)
             details.invalidate()
             if (count != news) {
@@ -874,12 +925,12 @@ class MainActivity : Activity(), Around {
         if (what == null) then() else later({}) { if (built) then() }
     }
 
-    private class Lists(val row: Int, val places: IntArray, val sides: List<Side>, val list: IntArray, val series: String, val status: Array<String>)
+    private class Lists(val row: Int, val places: IntArray, val sides: List<Side>, val list: IntArray, val series: String, val status: Array<String>, val loved: Int)
 
     /** Has the core do something, and shows the lists as they are then. `job` returns the chosen row. */
     private fun update(then: () -> Unit = {}, job: () -> Int) = later({
         val row = job()
-        Lists(row, Core.places(), Core.side().map(::Side), Core.list(row), Core.series(), Core.status())
+        Lists(row, Core.places(), Core.side().map(::Side), Core.list(row), Core.series(), Core.status(), Core.starred(row))
     }) {
         if (built) {
             show(it)
@@ -923,13 +974,13 @@ class MainActivity : Activity(), Around {
             shut -> "This category is locked. Press OK on its name to enter the PIN."
             searching -> if (search.text.isBlank()) "Press OK to type. The keyboard has a microphone for speaking instead." else "Nothing found."
             places[0] == LIVE -> "No channels here."
-            places[0] == FAVOURITES -> "Nothing here yet. Hold OK on a title and choose Add to favourites."
-            places[0] >= MOVIES && l.list[2] == 0 -> "Nothing to continue. Films that you leave before the end come here, and series until you have watched all of them."
-            places[0] >= MOVIES && l.list[2] == 1 -> "What you watch is listed here."
+            sides.getOrNull(l.list[2])?.name == "Favourites" -> "Nothing here any more. The star at the top right adds a title, and so does holding OK on it."
+            sides.getOrNull(l.list[2])?.name == "Continue" -> "What you watch is listed here, the latest first."
             else -> "Nothing here."
         }
         status.invalidate()
         about = null
+        starred(l.loved)
         tellAbout()
         looked()
     }
@@ -961,7 +1012,8 @@ class MainActivity : Activity(), Around {
 
     private fun moved(n: Int) {
         if (settings != null) return
-        if (series.isNotEmpty()) Core.sideAt(n).let { if (it >= 0) side.choose(it) }
+        if (series.isEmpty()) row(n)?.let { starred(if (it.star) 1 else 0) }
+        else Core.sideAt(n).let { if (it >= 0) side.choose(it) }
         tellAbout()
         looked()
     }
@@ -981,11 +1033,19 @@ class MainActivity : Activity(), Around {
 
     private fun go(place: Int, into: Boolean) {
         waiting = null
+        rest()
         // Only the channels have the picture beside them.
         if (player != null && place != LIVE) closePlayer(false, false)
         if (place == SETTINGS) return openSettings()
         settings = null
-        update({ if (into) into() }) { Core.go(place); 0 }
+        update({ if (into) into() }) { Core.go(place) }
+    }
+
+    /** Each place opens again where it was left. The settings have a list of their own. */
+    private fun rest() {
+        if (!built || settings != null) return
+        val (at, key) = here to (row(here)?.key ?: return)
+        work.execute { Core.rest(at, key) }
     }
 
     private fun chooseSide(n: Int, into: Boolean) {
@@ -1128,8 +1188,11 @@ class MainActivity : Activity(), Around {
     }
 
     private fun offerEntries(offers: Array<String>, at: Int): List<Entry> = offers.mapIndexed { n, s ->
-        val (name, more) = fields(s)
-        Entry(name, more = more.isNotEmpty()) {
+        val (whole, more) = fields(s)
+        // The core writes a star before what a star is for.
+        val icon = when (whole.first()) { '☆' -> Icon.STAR; '★' -> Icon.STAR_FULL; else -> null }
+        val name = if (icon == null) whole else whole.drop(1).trim()
+        Entry(name, icon, more.isNotEmpty(), icon == Icon.STAR_FULL) {
             later({ Core.choose(n, at) }) { handle(it, name, at) }
         }
     }
@@ -1172,7 +1235,7 @@ class MainActivity : Activity(), Around {
             all[n].press?.invoke()
         }
         lines.edge = { if (it > 0) closeMenu() }
-        lines.fill(all.size, all.indexOfFirst { it.on || it.name.startsWith("✓") }.takeIf { it > 0 && (offers.isEmpty() || places.isEmpty()) } ?: 1)
+        lines.fill(all.size, all.indexOfFirst { it.on && it.icon != Icon.STAR_FULL || it.name.startsWith("✓") }.takeIf { it > 0 && (offers.isEmpty() || places.isEmpty()) } ?: 1)
         menu = FrameLayout(this).apply {
             setBackgroundColor(0x99000000.toInt())
             setOnClickListener { closeMenu() }
@@ -1226,6 +1289,7 @@ class MainActivity : Activity(), Around {
             list.visibility = View.VISIBLE
             title.text = "Settings"
             title.visibility = View.VISIBLE
+            starred(-1)
             rail.choose(SETTINGS)
             list.skip = { n -> settings?.let { it.getOrNull(n)?.press == null } ?: (n in headings) }
             list.fill(settings!!.size, at, 1, 44f)
@@ -1485,6 +1549,7 @@ class MainActivity : Activity(), Around {
             guide.isFocused && strayed && player != null -> toFront()
             guide.isFocused -> if (!guide.toNow()) side.requestFocus()
             series.isNotEmpty() -> update({ list.requestFocus() }) { Core.leave().coerceAtLeast(0) }
+            star.isFocused -> into()
             list.isFocused -> if (places[0] == SEARCH) search.requestFocus() else side.requestFocus()
             search.isFocused -> rail.requestFocus()
             side.isFocused -> rail.requestFocus()
@@ -1509,6 +1574,7 @@ class MainActivity : Activity(), Around {
 
     override fun onStop() {
         super.onStop()
+        rest()
         val view = player
         if (view != null) closePlayer(false)
         // What was watched has to be on the disk before Android may end the app. It allows five seconds.
@@ -1587,7 +1653,7 @@ class MainActivity : Activity(), Around {
 
     private fun drawDetails(c: Canvas, whole: Float) {
         val a = about ?: return
-        val w = if (player?.small == true) whole - columns.translationX - (BOX_WIDTH + 14) * dp else whole
+        val w = if (player?.small == true) whole - columns.translationX - (BOX_WIDTH + 14) * dp else if (star.visibility == View.VISIBLE) whole - (STAR + 6) * dp else whole
         val x = 8 * dp
         look.text(c, x, 15 * dp, w - 2 * x, a.title, 20f, look.text, true)
         look.text(c, x, 39 * dp, w - 2 * x, a.facts, 14.5f, look.muted)
@@ -1629,8 +1695,11 @@ class MainActivity : Activity(), Around {
         }
         val below = row.text.isNotEmpty()
         val up = if (below) y - (if (row.part >= 0) 14 else 10) * dp else if (row.part >= 0) y - 5 * dp else y
-        val end = if (row.new) "New" else row.end
-        val taken = look.textEnd(c, right, up, end, 14f, if (row.new) look.alert else look.muted)
+        var taken = look.textEnd(c, right, up, row.end, 14f, if (row.new) look.alert else look.muted)
+        if (row.done) {
+            look.tick(c, right - taken - 14 * dp, up, 8f)
+            taken += 26 * dp
+        }
         val room = right - x - (if (taken > 0) taken + 14 * dp else 0f)
         val wide = look.text(c, x, up, if (row.beside.isEmpty()) room else room * 0.8f, row.title, 17f, look.text, true)
         if (row.beside.isNotEmpty()) look.text(c, x + wide + 12 * dp, up, room - wide - 12 * dp, row.beside, 14f, look.muted)
@@ -1669,11 +1738,13 @@ class MainActivity : Activity(), Around {
             look.fill(c, box, look.bg, 13f)
             look.icon(c, Icon.STAR_FULL, box.centerX(), box.centerY(), 17f, look.accentLine)
         }
+        if (row.done) look.tick(c, r.left + 21 * dp, r.top + 21 * dp, 12f)
+        else if (row.badge.isNotEmpty()) look.label(c, r.left + 9 * dp, r.top + 9 * dp, row.badge, row.new)
         if (row.part >= 0) look.progress(c, r.left + 4 * dp, bottom + 5 * dp, r.right - 4 * dp, row.part, look.accentLine)
         // The year stands below the title, unless there is something more important to say.
         val year = YEAR.find(row.title)
         val name = if (year != null && year.range.first > 0) row.title.substring(0, year.range.first) else row.title
-        val says = if (row.new) "New" else row.end.ifEmpty { year?.groupValues?.get(1) ?: "" }
+        val says = row.end.ifEmpty { year?.groupValues?.get(1) ?: "" }
         val note = if (row.beside.isNotEmpty()) listOf(row.beside, says).filter { it.isNotEmpty() }.joinToString("  ·  ") else says
         look.text(c, r.left + 4 * dp, bottom + 18 * dp, r.width() - 8 * dp, name, 14f, look.text, true)
         look.text(c, r.left + 4 * dp, bottom + 36 * dp, r.width() - 8 * dp, note, 12.5f, if (row.new) look.alert else look.muted)
@@ -1710,6 +1781,8 @@ class MainActivity : Activity(), Around {
         const val ROW = 56f
         /** The height of what is told about the chosen title. */
         const val DETAILS = 108
+        /** The width and height of the star. */
+        const val STAR = 40
         /** Where a channel plays beside the guide. */
         const val BOX_WIDTH = 256
         const val BOX_HEIGHT = 144
