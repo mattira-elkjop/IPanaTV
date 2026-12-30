@@ -486,8 +486,8 @@ impl Library {
         all
     }
 
-    pub fn record_order(&self, item: usize, title: &str, until: i64, folder: std::path::PathBuf) -> Order {
-        Order { account: self.account.id.clone(), channel: self.key_of(Row::Item(item)), name: self.name_of(item), title: title.into(), url: self.playlist.item(item).url.into(), until, folder, patient: false }
+    pub fn record_order(&self, item: usize, title: &str, until: i64, usual: &std::path::Path) -> Order {
+        Order { account: self.account.id.clone(), channel: self.key_of(Row::Item(item)), name: self.name_of(item), title: title.into(), url: self.playlist.item(item).url.into(), until, folder: self.record_folder(usual), spare: usual.into(), patient: false }
     }
 
     /// What is planned, and what was missed. The first first.
@@ -947,6 +947,22 @@ impl Library {
         (own.join, own.favourite, own.lent) = (target, favourite, favourite && !other);
         self.tidy_own();
         Some(name)
+    }
+
+    /// What the user has decided about a series and can take back: the series it is about, which part of
+    /// it, and what to call that.
+    pub fn undos(&self, n: usize) -> Vec<(String, Undo, String)> {
+        let (show, key) = (&self.playlist.shows[n], self.key_of(Row::Show(n)));
+        let mut all = vec![];
+        for o in self.picks.0.get(&self.account.id).map_or(&[][..], |p| &p.own) {
+            if o.show == key && !o.name.is_empty() {
+                all.push((o.show.clone(), Undo::Name, format!("Back to the name “{}”", o.base)));
+            }
+            if !o.join.is_empty() && o.show != key && show.also.contains(&o.base) && self.find_show(&o.show) == Some(n) {
+                all.push((o.show.clone(), Undo::Join, format!("Take out “{}”", if o.name.is_empty() { &o.base } else { &o.name })));
+            }
+        }
+        all
     }
 
     pub fn undo_naming(&mut self, key: &str, what: Undo) -> bool {
@@ -1800,7 +1816,7 @@ impl Library {
                     facts.push(recorder::size(r.size));
                 }
                 match &r.how {
-                    _ if !r.there() => facts.push("Not there now. Is its drive connected?".into()),
+                    _ if !r.there() => facts.push(if crate::place::far(&r.folder) { "Its network folder can't be reached now" } else { "Not there now. Is its drive connected?" }.into()),
                     How::Broken(why) => facts.push(format!("Ended too soon: {why}")),
                     _ => {}
                 }
@@ -1890,6 +1906,11 @@ impl Library {
         if self.view == View::Recordings {
             self.recordings = self.recorder.list();
             self.plans = self.planned();
+        }
+        if self.view == View::Favourites && !self.followed.is_empty() {
+            let mut all = std::mem::take(&mut self.followed);
+            crate::events::sort(&mut all, |n| self.playlist.item(n).title.to_string(), now());
+            self.followed = all;
         }
         let words = data::words(&self.search);
         // Episodes are shown as their series.

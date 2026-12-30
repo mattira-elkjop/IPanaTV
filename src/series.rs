@@ -71,16 +71,9 @@ impl App {
             if ui.button("Join with another series…").clicked() {
                 acts.push(Act::Dialog(Dialog::Join(key.clone(), String::new())));
             }
-            let own = self.picks.0.get(&self.account.id).map_or(&[][..], |p| &p.own);
-            for o in own {
-                if o.show == key && !o.name.is_empty() && ui.button(format!("Back to the name \"{}\"", o.base)).clicked() {
-                    acts.push(Act::Undo(o.show.clone(), Undo::Name));
-                }
-                if !o.join.is_empty() && o.show != key && show.also.contains(&o.base) && self.find_show(&o.show) == Some(n) {
-                    let name = if o.name.is_empty() { &o.base } else { &o.name };
-                    if ui.button(format!("Take out \"{name}\"")).clicked() {
-                        acts.push(Act::Undo(o.show.clone(), Undo::Join));
-                    }
+            for (key, what, name) in self.lib.undos(n) {
+                if ui.button(name).clicked() {
+                    acts.push(Act::Undo(key, what));
                 }
             }
         });

@@ -204,6 +204,9 @@ pub struct Settings {
     pub guide_shift: i32,
     /// Where recordings go. Empty for the usual place.
     pub record_folder: String,
+    /// The folder in the network that was used last, and the logins for such ones. They stay on this device.
+    pub share_folder: String,
+    pub shares: Vec<crate::share::Login>,
     /// Minutes that a recording goes on after the end of its programme, which is often late.
     pub record_more: u32,
     /// Minutes that a planned one begins before its programme, which is sometimes early.
@@ -220,7 +223,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { accounts: vec![], active: String::new(), volume: 100, background: THEMES[0].1, accent: THEMES[0].2, size: 80, zoom: 100, compact: false, film_list: false, guide_view: false, subtitle: None, images: true, section: Section::Live, side: 0.42, live_buffer: 2.0, film_buffer: 10.0, refresh_hours: 12, next_episode: false, skip_intro: true, audio: None, sort: Sort::Playlist, descending: false, loved: Default::default(), find_covers: false, descriptions: true, tmdb_key: String::new(), ages: false, scores: false, omdb_key: String::new(), region: String::new(), update_check: true, update_auto: false, tidy_names: false, hide_new: false, recent: false, start_last: false, guide_shift: 0, record_folder: String::new(), record_more: 5, record_before: 2, record_awake: false, pin: String::new(), lock_app: false, shared: false }
+        Self { accounts: vec![], active: String::new(), volume: 100, background: THEMES[0].1, accent: THEMES[0].2, size: 80, zoom: 100, compact: false, film_list: false, guide_view: false, subtitle: None, images: true, section: Section::Live, side: 0.42, live_buffer: 2.0, film_buffer: 10.0, refresh_hours: 12, next_episode: false, skip_intro: true, audio: None, sort: Sort::Playlist, descending: false, loved: Default::default(), find_covers: false, descriptions: true, tmdb_key: String::new(), ages: false, scores: false, omdb_key: String::new(), region: String::new(), update_check: true, update_auto: false, tidy_names: false, hide_new: false, recent: false, start_last: false, guide_shift: 0, record_folder: String::new(), share_folder: String::new(), shares: vec![], record_more: 5, record_before: 2, record_awake: false, pin: String::new(), lock_app: false, shared: false }
     }
 }
 
@@ -269,6 +272,25 @@ pub const LIVE_BUFFERS: &[f32] = &[0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 30.0];
 pub const FILM_BUFFERS: &[f32] = &[5.0, 10.0, 20.0, 30.0, 60.0];
 
 impl Settings {
+    /// Recordings go to this folder in the network from now on.
+    pub fn use_share(&mut self, visit: &crate::share::Visit) {
+        self.shares.retain(|l| l.host != visit.login.host);
+        self.shares.push(visit.login.clone());
+        self.share_folder = visit.at.to_string_lossy().into();
+        self.record_folder = self.share_folder.clone();
+        crate::place::forget();
+        self.save();
+    }
+    /// Forgets the folder in the network with all logins. What was recorded there stays there.
+    pub fn forget_shares(&mut self) {
+        if self.record_folder == self.share_folder {
+            self.record_folder.clear();
+        }
+        self.share_folder.clear();
+        self.shares.clear();
+        crate::place::forget();
+        self.save_after_delete();
+    }
     /// The next larger buffer, unless it is the largest already. This stream may have more than the settings say.
     pub fn larger_buffer(&self, live: bool, own: Option<f32>) -> Option<f32> {
         let (now, all) = if live { (self.live_buffer, LIVE_BUFFERS) } else { (self.film_buffer, FILM_BUFFERS) };
@@ -277,12 +299,15 @@ impl Settings {
     pub fn load() -> Self {
         let s: Self = load("settings");
         take_over("settings", &s);
+        crate::share::know(&s.shares);
         s
     }
     pub fn save(&self) {
+        crate::share::know(&self.shares);
         save("settings", self);
     }
     pub fn save_after_delete(&self) {
+        crate::share::know(&self.shares);
         if save("settings", self) {
             drop_copies("settings");
         }

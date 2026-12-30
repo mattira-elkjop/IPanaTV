@@ -8,6 +8,7 @@ use crate::{Act, App, Row, View, browse, data, when};
 use eframe::egui::{self, Label, RichText, Ui, ViewportCommand};
 use ipanatv_core::recorder::{self, How, Order, Recording};
 use ipanatv_core::tv::status_of;
+use ipanatv_core::{place, share};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -95,7 +96,7 @@ impl App {
         if self.recordings.order.is_some() {
             return;
         }
-        let order = self.lib.record_order(n, title, until, self.record_folder());
+        let order = self.lib.record_order(n, title, until, &self.usual_folder());
         if self.playing.as_ref().is_some_and(|p| self.lib.is_disturbed(&p.key, &order.channel)) {
             if self.fullscreen() {
                 self.set_fullscreen(false);
@@ -153,8 +154,8 @@ impl App {
         let recorder = &self.lib.recorder;
         let (address, size) = recorder.address_now(key)?;
         let grows = recorder.running().is_some_and(|(r, _)| r.key == key);
-        Some(match &recorder.get(key)?.parts[..] {
-            [one] if !grows => (Source::File(recorder.get(key)?.folder.join(one)), size),
+        Some(match recorder.get(key)?.one_file() {
+            Some(one) if !grows => (Source::File(one), size),
             _ => (Source::Link(address), size),
         })
     }
@@ -162,7 +163,7 @@ impl App {
     pub(crate) fn play_recording(&mut self, key: String, start: Start) {
         let found = self.lib.recorder.get(&key).zip(self.recording_source(&key));
         let Some((r, source)) = found else {
-            self.status = "That recording can't be reached. Is its drive connected?".into();
+            self.status = "That recording can't be reached. Is its drive connected, or its device in the network on?".into();
             return;
         };
         self.play(key.clone(), r.title, false, source, start);
@@ -225,7 +226,8 @@ impl App {
             ui.horizontal(|ui| {
                 let (dot, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
                 ui.painter().circle_filled(dot.center(), 4.0, look.alert);
-                ui.weak(text);
+                // It can be long when something is wrong.
+                ui.add(Label::new(RichText::new(text).weak()).wrap());
             });
             ui.horizontal(|ui| {
                 if look::small_button(ui, &look, "Stop recording").clicked() {
@@ -252,7 +254,7 @@ impl App {
         if r.there() && ui.button("Play").clicked() {
             acts.push(Act::PlayRecording(r.key.clone(), Start::Resume));
         }
-        if let Some(file) = r.parts.first().map(|p| r.folder.join(p)).filter(|f| f.exists())
+        if let Some(file) = r.one_file().filter(|f| f.exists())
             && ui.button("Show in its folder").clicked()
         {
             browse::show_in_folder(&file);
@@ -278,7 +280,7 @@ impl App {
             ui.colored_label(look.alert, format!("It ended too soon: {why}."));
         }
         if !r.there() && !running {
-            ui.weak(format!("It can't be reached now. It is in {}.", r.folder.display()));
+            ui.weak(format!("It can't be reached now. It is in {}.", share::name(&r.folder)));
         } else if self.playing.as_ref().is_none_or(|p| p.key != r.key) {
             let resume = self.history.get(&r.key).and_then(Watched::resume);
             ui.horizontal_wrapped(|ui| {
@@ -380,9 +382,9 @@ impl App {
         let look = self.look;
         let folder = self.record_folder();
         crate::settings::title(ui, &look, "Where recordings go");
-        ui.add(Label::new(folder.display().to_string()).wrap());
+        ui.add(Label::new(share::name(&folder)).wrap());
         // Asking a drive takes a moment when it sleeps.
-        if self.room.as_ref().is_none_or(|(f, at, _)| *f != folder || at.elapsed() > Duration::from_secs(10)) {
+        if self.room.as_ref().is_none_or(|(f, at, _)| *f != folder || place::far(f) || at.elapsed() > Duration::from_secs(10)) {
             self.room = Some((folder.clone(), Instant::now(), recorder::room(&folder)));
         }
         ui.weak(self.room.as_ref().map_or("", |r| &r.2));
@@ -392,11 +394,20 @@ impl App {
             {
                 self.settings.record_folder = f.display().to_string();
             }
+            if look::small_button(ui, &look, "A folder in the network…").clicked() {
+                self.ask_network();
+            }
             if !self.settings.record_folder.is_empty() && look::small_button(ui, &look, "Use the usual one").clicked() {
                 self.settings.record_folder.clear();
             }
         });
-        crate::settings::note(ui, "Any folder of this computer or of a USB drive. The files are ordinary video files that other players open too. They are not encrypted.");
+        if place::far(&folder) {
+            crate::settings::note(ui, "If the network goes away during a recording, it goes on here on this computer, and is sent there when the network is back.");
+        }
+        if !self.settings.shares.is_empty() && look::small_button(ui, &look, "Forget the login for the network").on_hover_text("What was recorded there stays there, but can't be played here until you connect again").clicked() {
+            self.settings.forget_shares();
+        }
+        crate::settings::note(ui, "Any folder of this computer, of a USB drive or in your network. The files are ordinary video files that other players open too. They are not encrypted.");
         crate::settings::title(ui, &look, "The end");
         ui.horizontal(|ui| {
             ui.label("Go on after the end of the programme for");

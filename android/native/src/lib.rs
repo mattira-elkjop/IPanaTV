@@ -584,6 +584,7 @@ fn then(what: Option<Then>) -> [i32; 2] {
         Some(Then::Backup) => [12, 0],
         Some(Then::Restore) => [13, 0],
         Some(Then::Record) => [14, 0],
+        Some(Then::Visit) => [15, 0],
     }
 }
 
@@ -1001,7 +1002,15 @@ export! {
     /// What the user has to type: title, text, whether only digits, and whether to hide it.
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_question(env) -> jstring, or NOTHING, {
         let q = with(|tv| tv.question());
-        give(&env, &fields([q.title, q.text, yes(q.digits), yes(q.secret)]))
+        give(&env, &fields([q.title, q.text, yes(q.digits), yes(q.secret), &q.fields.join("\n"), &q.typed]))
+    }
+}
+
+export! {
+    /// What a device in the network has said, once it has: a line for the user, and what to do then.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_visited(env) -> jstring, or NOTHING, {
+        let said = with(|tv| tv.visited());
+        give(&env, &said.map_or(String::new(), |(text, next)| { let [what, row] = then(Some(next)); fields([&text, &what.to_string(), &row.to_string()]) }))
     }
 }
 

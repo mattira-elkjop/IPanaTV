@@ -7,6 +7,7 @@ mod icons;
 mod images;
 mod look;
 mod mine;
+mod network;
 mod overlay;
 mod plan;
 mod player_page;
@@ -226,6 +227,8 @@ struct App {
     dialog: Option<series::Dialog>,
     asking: Option<mine::Dialog>,
     recordings: record::Recordings,
+    /// The dialog for a folder in the network.
+    network: Option<network::Network>,
     plans: plan::Plans,
     /// How much room there is where recordings go, and when that was looked up.
     room: Option<(PathBuf, Instant, String)>,
@@ -382,6 +385,7 @@ impl App {
             dialog: None,
             asking: None,
             recordings: Default::default(),
+            network: None,
             plans: Default::default(),
             room: None,
             sync: ipanatv_core::sync::Sync::load(),

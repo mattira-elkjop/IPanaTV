@@ -33,7 +33,7 @@ impl Playing {
         if self.size == 0 || self.live {
             return None;
         }
-        let (byte, its) = recorder.byte_at(&self.key, ms)?;
+        let (byte, its) = recorder.byte_soon(&self.key, ms)?;
         Some(((byte as f64 / self.size as f64).min(0.999) as f32, its))
     }
 

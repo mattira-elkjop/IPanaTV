@@ -107,6 +107,7 @@ object Core {
     // What the user has to type, the PIN, and other devices
     external fun ask(what: Int)
     external fun question(): String
+    external fun visited(): String
     external fun answer(typed: String, row: Int): String
     external fun mustUnlock(): Boolean
     external fun lock(): Boolean
@@ -146,6 +147,7 @@ const val SIGN_IN = 11
 const val BACKUP = 12
 const val RESTORE = 13
 const val RECORD = 14
+const val VISIT = 15
 
 /** What `Core.ask` makes ready to ask for. */
 const val ASK_PIN = 0
@@ -228,6 +230,9 @@ class Question(s: String) {
     val text = f[1]
     val digits = f[2].isNotEmpty()
     val secret = f[3].isNotEmpty()
+    /** The names of several fields, each with a letter in front as for `Core.phone`, and what is in them. */
+    val names = f[4].split('\n').filter { it.isNotEmpty() }
+    val typed = f[5].split('\n')
 }
 
 /** What a title is about. */

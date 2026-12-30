@@ -1,5 +1,5 @@
 //! Recordings of made-up channels.
-use super::afresh;
+use super::{afresh, keep_key};
 use crate::recorder::{How, Order, Recorder};
 use crate::stream::{self, PACKET, Stream};
 use crate::store;
@@ -176,7 +176,7 @@ fn ask(address: &str, range: &str) -> (String, Vec<u8>) {
 }
 
 fn order(url: String, folder: &Path) -> Order {
-    Order { account: "a".into(), channel: "a/live/5".into(), name: "One".into(), title: "News: today?".into(), url, until: 0, folder: folder.into(), patient: false }
+    Order { account: "a".into(), channel: "a/live/5".into(), name: "One".into(), title: "News: today?".into(), url, until: 0, folder: folder.into(), spare: folder.with_extension("spare"), patient: false }
 }
 
 pub fn recording_a_channel(dir: &Path) {
@@ -280,7 +280,7 @@ pub fn recording_a_channel(dir: &Path) {
     std::fs::OpenOptions::new().write(true).open(&last).unwrap().set_len(n - 100).unwrap();
     let again = Recorder::open();
     let r2 = again.list().remove(0);
-    assert!(matches!(r2.how, How::Broken(_)) && (0..=100).contains(&(done.length - r2.length)) && r2.size == done.size - 100, "{r2:?}");
+    assert!(matches!(r2.how, How::Broken(_)) && (0..=100).contains(&(done.length - r2.length)) && r2.size == done.size - PACKET as u64, "{r2:?}");
 
     // The drive was taken out: it is still in the list. It is deleted with its files.
     std::fs::rename(&folder, dir.join("away")).unwrap();
@@ -344,7 +344,7 @@ pub fn recording_in_pieces(dir: &Path) {
 
 pub fn recording_on_a_tv(dir: &Path) {
     use crate::accounts::Account;
-    use crate::tv::{Deed, Then, Tv};
+    use crate::tv::{Deed, Place, Then, Tv};
     use crate::{data, library::{Row, View}, now};
     afresh();
     let folder = dir.join("rec3");
@@ -395,8 +395,9 @@ pub fn recording_on_a_tv(dir: &Path) {
     assert!(tv.play(1, false).unwrap().url.starts_with(&server) && tv.lib.recorder.running().is_some());
 
     // It is in a list of its own, and can be watched from its beginning already.
-    let at = tv.side().iter().position(|s| s.name == "Recordings").unwrap();
-    tv.choose_side(at);
+    assert!(tv.has(Place::Recordings) && tv.place() == Place::Live && tv.side().iter().all(|s| !s.name.contains("ecordings")));
+    tv.go(Place::Recordings);
+    assert!(tv.place() == Place::Recordings && tv.side().len() == 1 && tv.side_at(0) == 0);
     assert!(tv.lib.view == View::Recordings && tv.lib.rows == [Row::Rec(0)] && !tv.guides() && tv.starred(0).is_none());
     let line = tv.line(0).unwrap();
     assert!(line.title == "Today" && line.end == "Recording now" && line.text.unwrap().starts_with("One"), "{:?}", line.title);
@@ -430,8 +431,9 @@ pub fn recording_on_a_tv(dir: &Path) {
         assert!(tv.row_of(&rec.key).is_none());
     }
     tv.go(crate::tv::Place::Live);
-    let at = tv.side().iter().position(|s| s.name == "Recordings").unwrap();
-    tv.choose_side(at);
+    assert!(tv.has(Place::Recordings) && tv.place() == Place::Live && tv.side().iter().all(|s| !s.name.contains("ecordings")));
+    tv.go(Place::Recordings);
+    assert!(tv.place() == Place::Recordings && tv.side().len() == 1 && tv.side_at(0) == 0);
     let row = tv.row_of(&rec.key).unwrap();
     assert!((30_000..50_000).contains(&tv.play(row, false).unwrap().start));
     // Other devices are not told of it.
@@ -445,7 +447,7 @@ pub fn recording_on_a_tv(dir: &Path) {
     pick(&mut tv, "Delete it for good", row);
     assert!(tv.lib.history.get(&rec.key).is_none() && std::fs::read_dir(&folder).unwrap().count() == 0);
     tv.go(crate::tv::Place::Live);
-    assert!(!tv.side().iter().any(|s| s.name == "Recordings"));
+    assert!(!tv.has(Place::Recordings) && tv.place() == Place::Live);
 
     // On the other drive. With two connections nothing is asked.
     let line = tv.settings().iter().position(|s| s.name == "Keep recordings on").unwrap();
@@ -468,4 +470,213 @@ pub fn recording_on_a_tv(dir: &Path) {
     assert!(tv.lib.recorder.await_end(Duration::from_secs(5)) && std::fs::read_dir(dir.join("rec4")).unwrap().count() == 1);
     assert_eq!(crate::net::read_connections(br#"{"user_info":{"max_connections":"3"}}"#), 3);
     assert_eq!((crate::net::read_connections(b"{}"), crate::net::read_connections(b"x")), (0, 0));
+}
+
+/// A channel that never ends, ten times as fast as real ones: 100 ms of it each 10 ms, about 2 MB per second.
+fn endless(s: &mut TcpStream) {
+    let _ = s.write_all(OK);
+    for t in 0..6000u64 {
+        if s.write_all(&channel(t * 100, t * 100 + 100, 110)).is_err() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Whether each packet of the made-up channel is there once and in its order.
+fn unbroken(b: &[u8]) -> bool {
+    let numbers: Vec<u32> = b.chunks_exact(PACKET).filter(|p| p[4..].ends_with(&[0xbb]) && p[3] & 0x20 == 0).map(|p| u32::from_be_bytes(p[4..8].try_into().unwrap())).collect();
+    let wrong: Vec<_> = numbers.windows(2).enumerate().filter(|(_, w)| w[1] != w[0] + 1 && w[1] != (w[0] / 1000 + 1) * 1000).map(|(n, w)| (n * PACKET, w)).collect();
+    if !wrong.is_empty() || b.len() % PACKET != 0 {
+        println!("{} bytes, wrong at {:?}", b.len(), &wrong[..wrong.len().min(5)]);
+    }
+    numbers.len() > 1000 && wrong.is_empty()
+}
+
+/// A folder in the network that goes away and comes back. `set` does that.
+fn over_the_network(folder: &Path, dir: &Path, set: &dyn Fn(bool)) {
+    let spare = dir.join("spare");
+    let _ = std::fs::remove_dir_all(&spare);
+    let here = || std::fs::read_dir(&spare).map_or(0, |d| d.count());
+    let (server, asked) = provider(Box::new(|_, _, s| endless(s)));
+    let r = Recorder::open();
+    let order = || Order { spare: spare.clone(), ..order(format!("{server}/live/5.ts"), folder) };
+    let size = || r.running().map_or(0, |s| s.1.size);
+    let problem = || r.running().map_or(String::new(), |s| s.1.problem);
+    let whole = |key: &str| ask(&r.address(key).unwrap(), "").1;
+
+    // It is away at first, and comes: what was recorded meanwhile gets there too. The channel can be
+    // watched all the time.
+    set(false);
+    let key = r.start(order(), || {}).unwrap();
+    until("the trouble", 60, || problem().contains("meanwhile"));
+    until("a file here", 30, || here() == 1);
+    let live = r.live_address("a/live/5").unwrap();
+    let watching = std::thread::spawn(move || {
+        let (host, path) = live.strip_prefix("http://").unwrap().split_once('/').unwrap();
+        let mut s = TcpStream::connect(host).unwrap();
+        write!(s, "GET /{path} HTTP/1.1\r\n\r\n").unwrap();
+        let mut all = vec![];
+        s.read_to_end(&mut all).unwrap();
+        let from = all.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        all.split_off(from)
+    });
+    assert!(r.bytes(&key) > 0 && unbroken(&whole(&key)));
+    let before = size();
+    set(true);
+    until("the way back", 60, || problem().is_empty() && here() == 0);
+    // Away once more in the middle, for longer than the memory lasts.
+    set(false);
+    until("the trouble", 60, || !problem().is_empty());
+    let at = size();
+    until("more", 40, || size() > at + 14_000_000 && here() == 1);
+    // All of it can be read, wherever it is, except what only the folder has.
+    set(true);
+    until("the way back", 60, || problem().is_empty() && here() == 0);
+    assert!(unbroken(&whole(&key)) && size() > before);
+    r.stop();
+    assert!(r.await_end(Duration::from_secs(30)));
+    let done = r.get(&key).unwrap();
+    assert!(done.how == How::Whole && done.parts.len() == 1 && done.size == r.bytes(&key) && done.there(), "{done:?}");
+    let all = whole(&key);
+    assert!(all.len() as u64 == done.size && unbroken(&all) && asked.lock().unwrap().len() == 1, "{} {done:?}", all.len());
+    assert!(unbroken(&watching.join().unwrap()));
+    assert_eq!(here(), 0);
+    let (_, its) = r.picture_at(&key, done.length / 2).unwrap();
+    assert!((its - done.length / 2).abs() < 200, "{its} of {}", done.length);
+    assert!(r.take_news().unwrap().starts_with("Recorded"));
+
+    // It goes away and stays away: the rest is on the device, and plays as one with what is there.
+    let key = r.start(order(), || {}).unwrap();
+    until("some of it", 30, || r.get(&key).is_some_and(|g| !g.parts.is_empty()) && size() > 6_000_000);
+    set(false);
+    until("the trouble", 60, || !problem().is_empty());
+    let at = size();
+    until("more", 10, || size() > at + 1_000_000);
+    r.stop();
+    assert!(r.await_end(Duration::from_secs(60)));
+    let done = r.get(&key).unwrap();
+    assert!(done.how == How::Whole && done.parts.len() == 2 && here() == 1 && r.take_news().unwrap().contains("on this device"), "{done:?}");
+    set(true);
+    let all = whole(&key);
+    assert!(all.len() as u64 == done.size && unbroken(&all), "{} {done:?}", all.len());
+    // The app died before it could write that down.
+    let mut list = store::load_recordings();
+    let one = list.iter_mut().find(|g| g.key == key).unwrap();
+    (one.how, one.size, one.length) = (How::Running, 0, 0);
+    store::save_recordings(&list);
+    let again = Recorder::open();
+    until("its size", 30, || again.get(&key).unwrap().size == done.size);
+    assert!((again.get(&key).unwrap().length - done.length).abs() <= 200);
+    // Both are deleted, wherever their files are.
+    for g in again.list() {
+        until("the way there", 40, || g.there());
+        again.delete(&g.key).unwrap();
+    }
+    until("the end of the files", 20, || here() == 0);
+    assert!(again.count() == 0 && again.take_news().is_none());
+}
+
+pub fn recording_over_the_network(dir: &Path) {
+    afresh();
+    let folder = dir.join("far").join("video");
+    crate::place::tests::set(&folder, true);
+    over_the_network(&folder, dir, &|there| crate::place::tests::set(&folder, there));
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+}
+
+/// The same with a real file server, which needs one: IPANATV_SHARE is "device:port/share/folder user
+/// password", and IPANATV_SHARE_SWITCH a program that is given "on" or "off".
+#[test]
+#[ignore = "needs a file server"]
+fn a_real_share() {
+    let text = std::env::var("IPANATV_SHARE").unwrap();
+    let mut w = text.split(' ').map(str::to_string);
+    let (folder, user, password) = (crate::share::tidy(&w.next().unwrap()).unwrap(), w.next().unwrap(), w.next().unwrap());
+    let dir = std::env::temp_dir().join(format!("ipanatv-share-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    assert!(std::env::var_os("IPANATV_DATA").is_some(), "never in the real one");
+    keep_key();
+    let login = crate::share::Login { host: crate::share::host(&folder).unwrap(), user, password };
+    let switch = |on: bool| assert!(std::process::Command::new(std::env::var("IPANATV_SHARE_SWITCH").unwrap()).arg(if on { "on" } else { "off" }).status().unwrap().success());
+    switch(true);
+    // A wrong password, and a share that is not there.
+    crate::share::know(&[crate::share::Login { password: "wrong".into(), ..login.clone() }]);
+    assert_eq!(crate::share::folders(&folder).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+    crate::share::know(std::slice::from_ref(&login));
+    println!("{:?}", crate::share::shares(&login).unwrap());
+    assert!(crate::share::free(&folder).unwrap() > 0);
+    chosen_on_a_tv(&folder, &login, &dir);
+    over_the_network(&folder, &dir, &switch);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The way to a folder in the network with the remote: a wrong password first, then down to the folder.
+fn chosen_on_a_tv(folder: &Path, login: &crate::share::Login, dir: &Path) {
+    use crate::tv::{Then, Tv};
+    let mut tv = Tv::default();
+    tv.places = vec![("This device".into(), dir.join("here"))];
+    let line = tv.settings().iter().position(|s| s.name == "Keep recordings on").unwrap();
+    let find = |tv: &Tv, name: &str| tv.menu().iter().position(|o| o.name.starts_with(name)).unwrap_or_else(|| panic!("no {name} in {:?}", tv.menu().iter().map(|o| &o.name).collect::<Vec<_>>()));
+    let wait = |tv: &mut Tv| { let t = Instant::now(); loop { if let Some(said) = tv.visited() { return said; } assert!(t.elapsed().as_secs() < 30); std::thread::sleep(Duration::from_millis(20)); } };
+    assert_eq!(tv.change(line), Then::Menu);
+    let n = find(&tv, "A folder in your network");
+    assert_eq!(tv.choose(n, 0), Then::Ask);
+    assert!(tv.question().fields.len() == 3 && tv.question().typed.is_empty());
+    assert!(tv.answer("\n\n", 0).is_err());
+    let typed = |password: &str| format!("{}\n{}\n{password}", login.host, login.user);
+    assert_eq!(tv.answer(&typed("wrong"), 0), Ok(Then::Visit));
+    let (said, next) = wait(&mut tv);
+    assert!(next == Then::Ask && said.contains("password") && !said.contains("wrong") && tv.question().typed == typed("wrong"), "{said}");
+    assert_eq!(tv.answer(&typed(&login.password), 0), Ok(Then::Visit));
+    let parts: Vec<String> = folder.to_str().unwrap().trim_start_matches("smb://").split('/').skip(1).map(str::to_string).collect();
+    crate::share::make_folder(folder).unwrap();
+    for part in &parts {
+        assert_eq!(wait(&mut tv).1, Then::Menu);
+        let n = find(&tv, part);
+        assert_eq!(tv.choose(n, 0), Then::Visit);
+    }
+    assert_eq!(wait(&mut tv).1, Then::Menu);
+    assert!(tv.lib.settings.record_folder.is_empty());
+    let n = find(&tv, "Keep them in a new folder");
+    assert_eq!(tv.choose(n, 0), Then::Visit);
+    assert_eq!(wait(&mut tv).1, Then::Settings);
+    let own = folder.join("IPanaTV");
+    assert!(tv.lib.settings.record_folder == own.to_str().unwrap() && tv.lib.settings.shares.len() == 1);
+    assert!(crate::share::folders(&own).unwrap().is_empty());
+    // It is still there after closing the app, and can be left and forgotten.
+    let again = crate::store::Settings::load();
+    assert!(again.shares == tv.lib.settings.shares && again.record_folder == tv.lib.settings.record_folder);
+    until("the free room", 20, || tv.settings()[line].value.as_ref().unwrap().contains("free, about"));
+    tv.change(line);
+    let n = find(&tv, "This device");
+    assert_eq!(tv.choose(n, 0), Then::Settings);
+    assert!(tv.lib.settings.record_folder.is_empty() && !tv.lib.settings.share_folder.is_empty());
+    tv.change(line);
+    let n = find(&tv, "Forget the folder");
+    assert_eq!(tv.choose(n, 0), Then::Menu);
+    let n = find(&tv, "Forget it");
+    assert_eq!(tv.choose(n, 0), Then::Settings);
+    assert!(crate::store::Settings::load().shares.is_empty());
+    crate::share::know(std::slice::from_ref(login));
+}
+
+#[test]
+fn addresses_in_the_network() {
+    use crate::share::{Login, host, name, tidy};
+    for typed in ["nas/video/tv", " \\\\nas\\video\\tv\\ ", "smb://nas/video/tv/", "//nas/video//tv"] {
+        let at = tidy(typed).unwrap_or_else(|| panic!("{typed}"));
+        assert_eq!((at.to_str().unwrap(), host(&at).as_deref(), name(&at).as_str()), ("smb://nas/video/tv", Some("nas"), "video/tv on nas"), "{typed}");
+    }
+    assert!(tidy("  ").is_none() && tidy("smb://").is_none());
+    // A login is never shown, not even by accident, and stays on the device.
+    let login = Login { host: "nas".into(), user: "me".into(), password: "SECRETPW".into() };
+    let mut lib = crate::library::Library::default();
+    lib.settings.shares = vec![login];
+    lib.settings.record_folder = "smb://nas/video".into();
+    lib.settings.share_folder = "smb://nas/video".into();
+    let mut b = crate::sync::Bundle::default();
+    b.note(&lib, true);
+    let all = serde_json::to_string(&b).unwrap();
+    assert!(!all.contains("SECRETPW") && !all.contains("nas/video"));
 }

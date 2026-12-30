@@ -268,6 +268,7 @@ fn storage_is_encrypted() {
     names_from_the_provider();
     a_library_goes_on_after_a_refresh();
     a_library_names_and_joins_series();
+    a_tv_names_and_joins_series();
     a_tv_walks_through_the_lists();
     a_tv_searches_guides_and_goes_on();
     channels_as_the_user_wants_them();
@@ -286,6 +287,7 @@ fn storage_is_encrypted() {
     recording::recording_a_channel(&dir);
     recording::recording_in_pieces(&dir);
     recording::recording_on_a_tv(&dir);
+    recording::recording_over_the_network(&dir);
     schedule::planned_for_real(&dir);
     schedule::planned_on_a_tv(&dir);
     a_tv_with_a_pin_and_the_past();
@@ -1446,6 +1448,55 @@ fn a_library_names_and_joins_series() {
     assert!(show(&lib, "Alex").is_some() && show(&lib, "Alex UK").is_some());
 }
 
+fn a_tv_names_and_joins_series() {
+    use crate::library::Row;
+    use crate::tv::{Place, Then, Tv};
+    let mut tv = Tv::default();
+    tv.lib = library(&series(&[(1, "Alex S01E01"), (2, "Alex UK S02E01"), (3, "Berta S01E01")]));
+    tv.go(Place::Series);
+    let row = |tv: &Tv, name: &str| tv.lib.rows.iter().position(|r| matches!(r, Row::Show(_)) && tv.lib.title_of(*r) == name).unwrap_or_else(|| panic!("no {name}"));
+    let pick = |tv: &mut Tv, name: &str, row: usize| {
+        let n = tv.menu().iter().position(|o| o.name.starts_with(name)).unwrap_or_else(|| panic!("no {name} in {:?}", tv.menu().iter().map(|o| &o.name).collect::<Vec<_>>()));
+        tv.choose(n, row)
+    };
+    let names = |tv: &Tv| tv.lib.rows.iter().map(|r| tv.lib.title_of(*r).to_string()).collect::<Vec<_>>();
+    // The likely one is offered first, right after the search.
+    let uk = row(&tv, "Alex UK");
+    tv.menu_of_row(uk);
+    assert_eq!(pick(&mut tv, "Name and join", uk), Then::Menu);
+    assert_eq!(tv.menu().len(), 2);
+    assert_eq!(pick(&mut tv, "Join with", uk), Then::Menu);
+    assert!(tv.menu()[1].name.starts_with("Alex  ·  ") && tv.menu().len() == 3, "{:?}", tv.menu());
+    // Another one is found by typing.
+    assert_eq!(pick(&mut tv, "Search by name", uk), Then::Ask);
+    assert!(tv.answer("nobody", uk).is_err());
+    assert_eq!(tv.answer("alex", uk), Ok(Then::Menu));
+    let Then::Lists(at) = pick(&mut tv, "Alex", uk) else { panic!() };
+    assert_eq!((names(&tv), tv.lib.title_of(tv.lib.rows[at])), (vec!["Alex".to_string(), "Berta".into()], "Alex"));
+    assert!(tv.status()[1].contains("Joined as Alex"));
+    // A name, with the one from before to begin with.
+    tv.menu_of_row(at);
+    pick(&mut tv, "Name and join", at);
+    assert_eq!(pick(&mut tv, "Name this", at), Then::Ask);
+    assert_eq!(tv.question().typed, "Alex");
+    assert!(tv.answer("  ", at).is_err());
+    let Ok(Then::Lists(at)) = tv.answer("Alexandra", at) else { panic!() };
+    assert_eq!(tv.lib.title_of(tv.lib.rows[at]), "Alexandra");
+    // Also from inside, which stays open.
+    tv.press(at);
+    let first = tv.lib.rows.iter().position(|r| matches!(r, Row::Item(_))).unwrap();
+    tv.menu_of_row(first);
+    pick(&mut tv, "Name and join", first);
+    pick(&mut tv, "Back to the name “Alex”", first);
+    assert!(matches!(tv.lib.view, crate::library::View::Show(_)));
+    tv.leave_show();
+    let at = row(&tv, "Alex");
+    tv.menu_of_row(at);
+    pick(&mut tv, "Name and join", at);
+    pick(&mut tv, "Take out “Alex UK”", at);
+    assert_eq!(names(&tv), ["Alex", "Alex UK", "Berta"]);
+}
+
 #[test]
 fn every_colour_can_be_read() {
     const STEPS: [u8; 8] = [0, 51, 102, 119, 128, 153, 204, 255];
@@ -1518,7 +1569,7 @@ fn a_tv_walks_through_the_lists() {
 
     // The menu.
     let names = |tv: &mut Tv, row| tv.menu_of_row(row).iter().map(|o| o.name.clone()).collect::<Vec<_>>();
-    assert_eq!(names(&mut tv, 2), ["☆  Favourite series", "Continue from 9:55", "Play from the beginning", "Add to Watch next", "Put into my categories", "Mark as watched", "Whole series and seasons", "Remove from history"]);
+    assert_eq!(names(&mut tv, 2), ["☆  Favourite series", "Continue from 9:55", "Play from the beginning", "Add to Watch next", "Put into my categories", "Mark as watched", "Whole series and seasons", "Name and join", "Remove from history"]);
     let playing: Vec<_> = tv.menu_while_playing(2).iter().map(|o| o.name.clone()).collect();
     assert_eq!((playing, tv.choose(0, 2)), (vec!["Play from the beginning".into(), "☆  Favourite series".to_string(), "Put into my categories".into()], Then::Play(2, true)));
     names(&mut tv, 2);
@@ -2107,7 +2158,7 @@ fn events_are_followed() {
     use crate::tv::{Place, Then, Tv};
     afresh();
     let live = |n: u32, group: &str, t: &str| format!("#EXTINF:-1 group-title=\"{group}\",{t}\nhttp://h.test/live/u/p/{n}.ts\n");
-    let always = "#EXTM3U\n".to_string() + &live(1, "News", "Sport News") + &live(2, "Events", "SPORT: Icehockey Top-League, Reds - Blues 18:30") + &live(3, "Events", "Sport: Tennis 19:00") + &live(4, "Other", "League Sport Studio");
+    let always = "#EXTM3U\n".to_string() + &live(1, "News", "Sport News") + &live(2, "Events", "SPORT: Icehockey Top-League, Reds - Blues 18:30") + &live(3, "Events", "Sport: Tennis 18:30") + &live(4, "Other", "League Sport Studio");
     let film = "#EXTINF:-1 group-title=\"Films\",Sport League (2020)\nhttp://h.test/movie/u/p/9.mkv\n";
     let mut tv = Tv::default();
     tv.lib = library(&(always.clone() + film));
@@ -2153,7 +2204,7 @@ fn events_are_followed() {
     assert_eq!(shown(&mut tv), ["4", "1", "2", "3"]);
     // It is saved. When the provider takes an event away it goes, and a new one comes by itself.
     tv.lib.picks = crate::store::AllPicks::load();
-    let later = always.replace("Tennis 19:00", "Golf") + &live(5, "Events", "League: Greens - Reds (Sport 1)");
+    let later = always.replace("Tennis 18:30", "Golf") + &live(5, "Events", "League: Greens - Reds (Sport 1)");
     tv.lib.take(Some(data::parse_playlist(later)));
     assert_eq!(shown(&mut tv), ["4", "1", "2", "5"]);
     // Nothing on now: the entry stays, so that the words can still be changed.

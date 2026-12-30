@@ -39,11 +39,12 @@ import java.util.concurrent.TimeUnit
 class App : Application()
 
 /** The places in the rail at the left. The core knows all but the last. */
-private val PLACES = listOf(Icon.SEARCH to "Search", Icon.LIVE to "Live", Icon.MOVIES to "Movies", Icon.SERIES to "Series", Icon.SETTINGS to "Settings")
+private val PLACES = listOf(Icon.SEARCH to "Search", Icon.LIVE to "Live", Icon.MOVIES to "Movies", Icon.SERIES to "Series", Icon.RECORDINGS to "Recordings", Icon.SETTINGS to "Settings")
 private const val SEARCH = 0
 private const val LIVE = 1
 private const val MOVIES = 2
-private const val SETTINGS = 4
+private const val RECORDINGS = 4
+private const val SETTINGS = 5
 /** The width of the places at the left, which are only in sight while they are used. */
 private const val RAIL = 90
 
@@ -305,8 +306,8 @@ class MainActivity : Activity(), Around {
                 background = form.background
                 form.background = null
                 addView(form, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-                addView(phoneCard(q.title, q.text, listOf((if (q.secret) "s" else "t") + q.title)) { all ->
-                    form.findViewById<EditText>(FIELD).setText(all[0].trim())
+                addView(phoneCard(q.title, q.text, q.names.ifEmpty { listOf((if (q.secret) "s" else "t") + q.title) }) { all ->
+                    all.forEachIndexed { n, t -> if (t.isNotBlank() || q.names.isEmpty()) form.findViewById<EditText>(FIELD + n).setText(t.trim()) }
                     (form.getChildAt(form.childCount - 1)).performClick()
                 }, LinearLayout.LayoutParams(px(220), WRAP_CONTENT).apply { topMargin = px(20); rightMargin = px(12); bottomMargin = px(14) })
             }
@@ -336,9 +337,12 @@ class MainActivity : Activity(), Around {
         if (q.text.isNotEmpty()) add(label(q.text, 15f, look.muted), 6)
         val hidden = if (q.digits) InputType.TYPE_NUMBER_VARIATION_PASSWORD else InputType.TYPE_TEXT_VARIATION_PASSWORD
         val kind = if (q.digits) InputType.TYPE_CLASS_NUMBER else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-        val field = field("", if (q.secret) kind or hidden else kind)
+        val many = q.names.mapIndexed { n, name ->
+            field(name.drop(1), if (name[0] == 's') InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD else kind or InputType.TYPE_TEXT_VARIATION_URI, q.typed.getOrElse(n) { "" }).also { it.id = FIELD + n }
+        }
+        val field = many.lastOrNull() ?: field("", if (q.secret) kind or hidden else kind, q.typed[0]).also { it.id = FIELD }
         val wrong = label(problem, 15f, look.alert).apply { visibility = if (problem.isEmpty()) View.GONE else View.VISIBLE }
-        fun give() = later({ fields(Core.answer(field.text.toString(), at)) }) { f ->
+        fun give() = later({ fields(Core.answer(if (many.isEmpty()) field.text.toString() else many.joinToString("\n") { it.text.toString() }, at)) }) { f ->
             if (!field.isAttachedToWindow) return@later
             if (f[0].isEmpty()) {
                 getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(field.windowToken, 0)
@@ -350,7 +354,7 @@ class MainActivity : Activity(), Around {
                 field.selectAll()
             }
         }
-        field.id = FIELD
+        many.dropLast(1).forEach { add(it, 10) }
         field.imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE or android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI
         field.setOnEditorActionListener { _, _, event -> if (event == null || event.action == KeyEvent.ACTION_DOWN) give(); true }
         add(field, 12)
@@ -561,7 +565,7 @@ class MainActivity : Activity(), Around {
             if (!built) return
             status.invalidate()
             // Programmes have ended meanwhile.
-            if (!watching && settings == null && places[0] == LIVE) again()
+            if (!watching && settings == null && (places[0] == LIVE || places[0] == RECORDINGS)) again()
             background(false)
             share(0)
             remind()
@@ -1113,7 +1117,7 @@ class MainActivity : Activity(), Around {
             shut -> "This category is locked. Press OK on its name to enter the PIN."
             searching -> if (search.text.isBlank()) "Press OK to type. The keyboard has a microphone for speaking instead." else "Nothing found."
             places[0] == LIVE && sides.getOrNull(l.list[2])?.name == "Favourites" -> "Nothing here right now. Hold OK on a channel to make it a favourite, or to follow events like it."
-            places[0] == LIVE && sides.getOrNull(l.list[2])?.name == "Recordings" -> "No recordings. Hold OK on a channel and choose Record to make one."
+            places[0] == RECORDINGS -> "No recordings. Hold OK on a channel and choose Record to make one."
             places[0] == LIVE -> "No channels here."
             sides.getOrNull(l.list[2])?.name == "Favourites" -> "Nothing here any more. The star at the top right adds a title, and so does holding OK on it."
             sides.getOrNull(l.list[2])?.name == "Continue" -> "What you watch is listed here, the latest first."
@@ -1231,7 +1235,26 @@ class MainActivity : Activity(), Around {
             BACKUP -> saveBackup()
             RESTORE -> findBackup()
             RECORD -> record()
+            VISIT -> visit(row.takeIf { it > 0 } ?: here)
         }
+    }
+
+    /** Waits for a device in the network, and goes on with what it says. */
+    private fun visit(at: Int) {
+        val text = textPage(22f)
+        text.text = "Asking the device in your network…"
+        fun look(): Unit = later({ if (text.isAttachedToWindow) Core.visited() else "" }) { said ->
+            if (!text.isAttachedToWindow) return@later
+            if (said.isEmpty()) return@later Unit.also { main.postDelayed({ look() }, 300) }
+            val f = fields(said)
+            closeMenu()
+            when (f[1].toInt()) {
+                ASK -> question(at, f[0])
+                MENU -> more(f[0], at)
+                else -> act(intArrayOf(f[1].toInt(), f[2].toInt()))
+            }
+        }
+        look()
     }
 
     // Recording

@@ -301,7 +301,7 @@ impl App {
             _ if p.trial => wrapped(ui, "Let the computer sleep before that time. If it wakes up by itself, planned recordings work also while it sleeps. Nothing is recorded, and nothing plays.".into()),
             _ => {
                 wrapped(ui, format!("It is recorded from {} to {}. The computer may sleep until then, and IPanaTV may be closed, but the computer must not be shut down.", when(p.from(), "%H:%M"), when(p.until(), "%H:%M")));
-                ui.weak(format!("It goes into {}", p.folder.display()));
+                ui.weak(format!("It goes into {}", ipanatv_core::share::name(&p.folder)));
             }
         }
         self.plan_menu(ui, p, acts);

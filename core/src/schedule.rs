@@ -373,7 +373,7 @@ impl Schedule {
     fn begin(&self, id: i64, time: i64) {
         let Some(plan) = self.get(id) else { return };
         let end = end_of(&lock(&self.0.plans), &plan);
-        let order = |folder: &Path| Order { account: plan.account.clone(), channel: plan.channel.clone(), name: plan.name.clone(), title: plan.title.clone(), url: plan.url.clone(), until: end, folder: folder.into(), patient: true };
+        let order = |folder: &Path| Order { account: plan.account.clone(), channel: plan.channel.clone(), name: plan.name.clone(), title: plan.title.clone(), url: plan.url.clone(), until: end, folder: folder.into(), spare: plan.spare.clone(), patient: true };
         let wake = || { let all = Arc::downgrade(&self.0); move || if let Some(a) = all.upgrade() { a.poke.notify_all(); if let Some(w) = &*lock(&a.wake) { w() } } };
         let mut done = self.0.recorder.start(order(&plan.folder), wake());
         let mut note = format!("Recording {}", plan.title());

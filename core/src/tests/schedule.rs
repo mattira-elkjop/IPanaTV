@@ -317,9 +317,8 @@ pub fn planned_on_a_tv(dir: &Path) {
     assert_eq!((when(own.start, "%F %H:%M"), own.stop - own.start, own.before, own.after, own.title()), (when(t + 86_400, "%F 21:35"), 5400, 0, 0, "One"));
 
     // They have a list, above the recordings.
-    let at = tv.side().iter().position(|s| s.name == "Recordings").unwrap();
-    assert!(tv.side()[at].note == "3", "{:?}", tv.side()[at]);
-    tv.choose_side(at);
+    tv.go(Place::Recordings);
+    assert!(tv.side()[0].note == "3", "{:?}", tv.side());
     assert_eq!((tv.lib.view.clone(), &tv.lib.rows[..]), (View::Recordings, &[Row::Heading("Planned"), Row::Plan(0), Row::Plan(1), Row::Plan(2)][..]));
     assert_eq!((tv.line(1).unwrap().title, tv.line(3).unwrap().end), ("A Match".into(), "Tomorrow 21:35".into()));
     assert!(tv.about(2, true).text.contains("This device") && tv.about(2, true).title == "A Film");
@@ -348,8 +347,8 @@ pub fn planned_on_a_tv(dir: &Path) {
     tv.lib.schedule.made_way(film);
     until("the recording", 5, || tv.recording().is_some());
     assert_eq!(tv.recording().unwrap().0, "One: A Film");
-    tv.planned("");
-    assert_eq!(tv.status()[1], "Recording A Film");
+    // It is told a moment after it has begun.
+    until("the news", 5, || { tv.planned(""); tv.status()[1] == "Recording A Film" });
     // That channel is watched from the recording, and stopping it is for good.
     assert!(tv.play(0, false).unwrap().url.starts_with("http://127.0.0.1:"));
     tv.menu_while_playing(0);

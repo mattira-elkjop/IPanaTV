@@ -64,7 +64,7 @@ impl App {
 
     pub(crate) fn browse(&mut self, ui: &mut Ui, status: Option<&vlc::Status>) {
         let mut acts = vec![];
-        let modal = self.confirm_clear || self.dialog.is_some() || self.asking.is_some() || self.has_question() || self.sync.is_signing();
+        let modal = self.confirm_clear || self.dialog.is_some() || self.asking.is_some() || self.network.is_some() || self.has_question() || self.sync.is_signing();
         // Esc has already left the text field when it gets here, and must not also stop the player.
         let wants = ui.ctx().egui_wants_keyboard_input();
         let typing = std::mem::replace(&mut self.typing, wants) || wants;
@@ -163,6 +163,7 @@ impl App {
         }
         self.series_dialog(ui.ctx());
         self.asking_dialog(ui.ctx());
+        self.network_dialog(ui.ctx());
         self.recording_dialog(ui.ctx());
         self.plan_dialogs(ui.ctx());
         self.uncover_popups(ui.ctx());
