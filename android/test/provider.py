@@ -16,6 +16,8 @@ CHANNELS = {
 }
 # Every request, for the tests: when, and what.
 seen = []
+# When the app let go of which channel.
+over = []
 # When the fault of a channel was.
 failed = {}
 # The channels that have stopped pausing.
@@ -78,7 +80,7 @@ class Provider(http.server.BaseHTTPRequestHandler):
                 self.send_header('Content-Length', '0')
                 self.end_headers()
         except OSError:
-            pass  # The player went away.
+            over.append((time.time(), path))  # The player went away.
 
     def channel(self, n):
         """Three seconds at once and then as it is made, except for the fault that this channel has."""
