@@ -1982,7 +1982,7 @@ impl Library {
         match item {
             Some(i) => self.playlist.item(i).section,
             None if e.live => Section::Live,
-            None if crate::past::read_key(&e.key).is_some() || recorder::is_key(&e.key) => if self.playlist.groups.iter().any(|g| g.count(Section::Movies) > 0) { Section::Movies } else { Section::Live },
+            None if crate::past::read_key(&e.key).is_some() => if self.playlist.groups.iter().any(|g| g.count(Section::Movies) > 0) { Section::Movies } else { Section::Live },
             None if e.key.split('/').nth(1) == Some("series") => Section::Series,
             None => Section::Movies,
         }
@@ -2074,7 +2074,8 @@ impl Library {
         }
         // Episodes that the provider has no more, by the name of their series.
         let mut gone = HashSet::new();
-        for (n, e) in self.own_history().filter(|(_, e)| !e.marked()) {
+        // Recordings have a place of their own, which tells how far they were watched.
+        for (n, e) in self.own_history().filter(|(_, e)| !e.marked() && !recorder::is_key(&e.key)) {
             let item = items.get(&n).copied();
             let show = item.and_then(|i| self.playlist.show_of(i));
             let (row, section) = match (show, item) {
@@ -2092,9 +2093,6 @@ impl Library {
             }
             if let Some(s) = show {
                 add(s, e.last, &mut rows, &mut found);
-                continue;
-            }
-            if recorder::is_key(&e.key) && !self.recorder.get(&e.key).is_some_and(|r| r.there()) {
                 continue;
             }
             if !item.is_none_or(|i| self.is_open(Row::Item(i))) || !data::has_words(&e.title.to_lowercase(), words) || left(&self.key_of(row), e.last) {

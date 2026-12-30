@@ -239,11 +239,10 @@ impl App {
         });
     }
 
-    /// The recording that a row stands for, among the recordings or in the history.
+    /// The recording that a row stands for.
     pub(crate) fn recording_of(&self, row: Row) -> Option<Recording> {
         match row {
             Row::Rec(n) => self.lib.recordings.get(n).cloned(),
-            Row::Past(_) => Some(self.key_of(row)).filter(|k| recorder::is_key(k)).and_then(|k| self.lib.recorder.get(&k)),
             _ => None,
         }
     }

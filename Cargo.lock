@@ -1563,7 +1563,7 @@ dependencies = [
 
 [[package]]
 name = "ipanatv"
-version = "1.18.0"
+version = "1.18.1"
 dependencies = [
  "chrono",
  "eframe",

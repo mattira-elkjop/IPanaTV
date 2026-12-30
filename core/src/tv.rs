@@ -1203,11 +1203,10 @@ impl Tv {
 
     // --- recordings ---
 
-    /// The recording in a row, also where it is under Continue.
+    /// The recording in a row.
     fn recording_at(&self, row: usize) -> Option<recorder::Recording> {
         match *self.lib.rows.get(row)? {
             Row::Rec(n) => self.lib.recordings.get(n).cloned(),
-            Row::Past(n) => Some(&self.lib.history.entries[n].key).filter(|k| recorder::is_key(k)).and_then(|k| self.lib.recorder.get(k)),
             _ => None,
         }
     }
@@ -1927,9 +1926,6 @@ impl Tv {
             }
             if running {
                 offer("Stop recording", Deed::StopRecording);
-            }
-            if lib.view == View::Continue {
-                offer("Remove from Continue", Deed::Leave(rec.key.clone()));
             }
             let sure = vec![Offer { name: "Keep it".into(), what: Deed::Stay }, Offer { name: format!("Delete it for good, {}", recorder::size(rec.size)), what: Deed::Erase(rec.key.clone()) }];
             offer("Delete the recording", Deed::More(sure));

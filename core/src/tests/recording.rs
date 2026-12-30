@@ -413,8 +413,8 @@ pub fn recording_on_a_tv(dir: &Path) {
     assert!(tv.recording().is_none() && tv.status()[1].starts_with("Recorded: Today") && tv.status()[0] == "1 recording", "{:?}", tv.status());
     until("the end of the other", 3, || tv.source(&one.key, &one.url).starts_with(&server));
 
-    // Half watched, it is under Continue with the films, and that stays when the playlist changes: it
-    // must not turn into the film of the same name.
+    // Half watched, it goes on from there under Recordings, and is nowhere else. That stays when the
+    // playlist changes: it must not turn into the film of the same name.
     let length = tv.lib.recorder.length(&rec.key);
     assert_eq!(tv.lib.history.entries[0].length, length);
     tv.record(&rec.key, &rec.title, false, 35_000, length);
@@ -422,6 +422,15 @@ pub fn recording_on_a_tv(dir: &Path) {
     assert_eq!(tv.lib.history.entries[0].key, rec.key);
     tv.go(crate::tv::Place::Movies);
     let at = tv.side().iter().position(|s| s.name == "Continue").unwrap();
+    tv.choose_side(at);
+    assert!(tv.row_of(&rec.key).is_none());
+    for begun in [crate::data::Section::All, crate::data::Section::Live, crate::data::Section::Series] {
+        (tv.lib.view, tv.lib.begun) = (crate::library::View::Continue, begun);
+        tv.lib.update_rows();
+        assert!(tv.row_of(&rec.key).is_none());
+    }
+    tv.go(crate::tv::Place::Live);
+    let at = tv.side().iter().position(|s| s.name == "Recordings").unwrap();
     tv.choose_side(at);
     let row = tv.row_of(&rec.key).unwrap();
     assert!((30_000..50_000).contains(&tv.play(row, false).unwrap().start));

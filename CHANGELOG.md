@@ -1,5 +1,9 @@
 # Changes
 
+## 1.18.1
+
+- **Recordings are only under Recordings.** One that you had begun to watch also stood under Continue in Movies. Recordings itself shows how far you are, and goes on from there
+
 ## 1.18.0
 
 - **Planned recordings.** Right-click a programme in the TV guide and choose **Record it**. For a channel without a guide, choose **Record**, **At another time…**
