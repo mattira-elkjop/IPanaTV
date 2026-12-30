@@ -81,6 +81,12 @@ object Core {
     external fun recordStart(): Boolean
     external fun recording(): String
     external fun recordStop()
+    // Planned recordings. `schedule` comes before all others about recordings, if `start` was not called.
+    external fun schedule(folder: String, safe: Class<Safe>): Boolean
+    external fun wakeAt(): Long
+    external fun duty(): String
+    external fun planned(playing: String): String
+    external fun madeWay(id: Long)
     external fun source(key: String, url: String): String
     /** Follows a channel: 0 another begins, 1 it plays, 2 a wait is not its fault, 3 the connection was lost.
      *  `empty` is that of the engine.

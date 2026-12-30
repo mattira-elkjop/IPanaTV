@@ -35,19 +35,23 @@ type Ends = Vec<(String, i64, String)>;
 
 impl App {
     pub(crate) fn record_folder(&self) -> PathBuf {
+        self.lib.record_folder(&self.usual_folder())
+    }
+    /// Where they go if the user has chosen nothing.
+    pub(crate) fn usual_folder(&self) -> PathBuf {
         let videos = PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join("Videos");
-        self.lib.record_folder(&std::env::var_os("IPANATV_DATA").map(PathBuf::from).unwrap_or(videos).join("IPanaTV"))
+        std::env::var_os("IPANATV_DATA").map(PathBuf::from).unwrap_or(videos).join("IPanaTV")
     }
 
     /// Something waits for the user, and the rest of the window for that.
     pub(crate) fn has_question(&self) -> bool {
-        self.recordings.question.is_some()
+        self.recordings.question.is_some() || self.has_plan_question()
     }
 
     /// Call it once per frame.
     pub(crate) fn follow_recording(&mut self, ctx: &egui::Context) {
         if let Some((_, since)) = &self.recordings.order {
-            let free = self.player.as_ref().is_none_or(|p| p.status().state == State::Idle);
+            let free = self.player.as_ref().is_none_or(|p| p.status().state == State::Idle) && (self.download.is_none() || self.account.connections > 1);
             if free || since.elapsed() > Duration::from_secs(4) {
                 let (order, _) = self.recordings.order.take().unwrap();
                 let (name, channel) = (order.name.clone(), order.channel.clone());
@@ -114,13 +118,16 @@ impl App {
             } else if self.playing.as_ref().is_some_and(|p| self.lib.is_disturbed(&p.key, &order.channel)) {
                 self.close_player();
             }
+            if let Some(d) = self.download.as_ref().filter(|_| self.account.connections < 2) {
+                d.stop();
+            }
         }
         self.recordings.order = Some((order, Instant::now()));
         self.ctx.request_repaint();
     }
 
     pub(crate) fn stop_recording(&mut self) {
-        self.lib.recorder.stop();
+        self.lib.stop_recording();
         self.lib.recorder.await_end(Duration::from_secs(2));
     }
 
@@ -173,6 +180,10 @@ impl App {
                 acts.push(if records { Act::RecordUntil(until) } else { Act::Record(n, title, until) });
                 ui.close();
             }
+        }
+        if !records && ui.button("At another time…").clicked() {
+            acts.push(Act::PlanTime(n));
+            ui.close();
         }
     }
 
@@ -352,6 +363,7 @@ impl App {
             }
             (_, Question::Delete(key, _)) => self.delete_recording(&key),
             (_, Question::Close) => {
+                self.lib.schedule.give_up_running();
                 self.recordings.closing = true;
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
@@ -390,7 +402,8 @@ impl App {
             });
         });
         crate::settings::note(ui, "Programmes often end later than the TV guide says.");
+        self.plans_page(ui);
         crate::settings::title(ui, &look, "How to record");
-        crate::settings::note(ui, "Right-click a channel and choose Record, or press the round button while it plays. The computer does not go to sleep by itself during a recording, but IPanaTV has to stay open. Most providers allow one stream at a time: then you can watch the channel that is recorded, your recordings and your downloads meanwhile.");
+        crate::settings::note(ui, "Right-click a channel and choose Record, or press the round button while it plays. The computer does not go to sleep by itself during a recording, but IPanaTV has to stay open until it ends. Most providers allow one stream at a time: then you can watch the channel that is recorded, your recordings and your downloads meanwhile.");
     }
 }

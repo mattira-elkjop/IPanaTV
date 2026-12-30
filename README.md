@@ -24,6 +24,7 @@ A light IPTV player for Windows 10 and 11 (64-bit). The VLC engine is included, 
 - Follow events, such as the matches of your team, by the words in their names: they are among the favourites for as long as your provider lists them
 - Watch next: a mark for single films and episodes, which goes by itself when you have watched them to the end
 - Record a channel to a folder or a USB drive, and watch it meanwhile with the same connection
+- Plan recordings from the TV guide or by time. The device may sleep: it is woken for them
 - Missing covers and descriptions, and age ratings, found without any account, if you turn them on
 - On a TV: type long links, logins and passwords on your phone, through a QR code
 - Age ratings for your country, and scores from IMDb and Rotten Tomatoes, if you turn them on

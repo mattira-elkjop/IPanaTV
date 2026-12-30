@@ -30,7 +30,7 @@ fn plain(n: u32) -> Vec<u8> {
 }
 
 /// From one time to another, with a tick each 100 ms and `n` packets between them.
-fn channel(from: u64, to: u64, n: u32) -> Vec<u8> {
+pub fn channel(from: u64, to: u64, n: u32) -> Vec<u8> {
     (from / 100..to / 100).flat_map(|t| [tick(t * 100)].into_iter().chain((0..n).map(move |i| plain(t as u32 * 1000 + i)))).flatten().collect()
 }
 
@@ -90,7 +90,7 @@ fn a_recording_has_an_even_clock() {
 type Answer = dyn Fn(&str, usize, &mut TcpStream) + Send + Sync;
 
 /// A provider. It is told the path and how many have asked before.
-fn provider(answer: Box<Answer>) -> (String, Arc<Mutex<Vec<String>>>) {
+pub fn provider(answer: Box<Answer>) -> (String, Arc<Mutex<Vec<String>>>) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let server = format!("http://{}", l.local_addr().unwrap());
     let asked = Arc::new(Mutex::new(vec![]));
@@ -110,14 +110,14 @@ fn provider(answer: Box<Answer>) -> (String, Arc<Mutex<Vec<String>>>) {
     (server, asked)
 }
 
-const OK: &[u8] = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n";
+pub const OK: &[u8] = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n";
 
 fn whole(s: &mut TcpStream, body: &[u8]) {
     let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
     let _ = s.write_all(body);
 }
 
-fn until(what: &str, most: u64, mut done: impl FnMut() -> bool) {
+pub fn until(what: &str, most: u64, mut done: impl FnMut() -> bool) {
     let end = Instant::now() + Duration::from_secs(most);
     while !done() {
         assert!(Instant::now() < end, "{what} did not happen");
@@ -137,7 +137,7 @@ fn ask(address: &str, range: &str) -> (String, Vec<u8>) {
 }
 
 fn order(url: String, folder: &Path) -> Order {
-    Order { account: "a".into(), channel: "a/live/5".into(), name: "One".into(), title: "News: today?".into(), url, until: 0, folder: folder.into() }
+    Order { account: "a".into(), channel: "a/live/5".into(), name: "One".into(), title: "News: today?".into(), url, until: 0, folder: folder.into(), patient: false }
 }
 
 pub fn recording_a_channel(dir: &Path) {
@@ -161,7 +161,7 @@ pub fn recording_a_channel(dir: &Path) {
     }));
     let r = Recorder::open();
     let secret = "/live/user/geheim/5.ts";
-    assert_eq!(r.start_with(order(format!("{server}{secret}"), &folder), 100 * PACKET as u64, || {}), Ok(()));
+    assert_eq!(r.start_with(order(format!("{server}{secret}"), &folder), 100 * PACKET as u64, || {}).is_ok(), true);
     assert!(r.records("a/live/5") && !r.records("a/live/6") && r.needs_connection("a") && !r.needs_connection("b"));
     assert!(r.start(order(server.clone(), &folder), || {}).unwrap_err().contains("Another"));
     r.allow_both();

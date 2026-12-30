@@ -257,9 +257,129 @@ def test_update_keeps_the_place():
     assert back >= left - 15, f'left after second {left}, but back at {back}'
 
 
+def device_time():
+    return int(sh('date +%s'))
+
+
+def to_channels():
+    """The list of channels, from its top, wherever the test before has left the app."""
+    sh(f'am force-stop {APP}')
+    begin()
+    see('Steady One|Counting Film')
+    keys(BACK, wait=1)
+    keys(*[LEFT] * 4, *[UP] * 5, DOWN, OK)
+    see('Steady Two')
+    keys(*[UP] * 9, DOWN, wait=0.2)
+
+
+def menu():
+    """The same as holding OK, which the older Android does too briefly in a test."""
+    keys(82, wait=1)
+
+
+def plan():
+    """Plans a recording of the first channel, as soon as there is time for a warning. Tells when it begins."""
+    to_channels()
+    menu()
+    see('Record')
+    # After the star and Play.
+    keys(DOWN, DOWN, OK, wait=1)
+    see('At another time')
+    keys(*[DOWN] * 12, OK, wait=0.3)
+    see('Tomorrow')
+    now = device_time()
+    start = (now + 170) // 300 * 300 + 300
+    keys(OK, wait=1.5)
+    keys(*[DOWN] * (start // 3600 - now // 3600), OK, wait=1.5)
+    first = max(start // 3600 * 3600, now // 300 * 300 + 300)
+    keys(*[DOWN] * ((start - first) // 300), OK, wait=1.5)
+    see('15 min')
+    keys(OK)
+    at = see(r'will be recorded \w+ (\d\d:\d\d)')[1]
+    assert at == time.strftime('%H:%M', time.gmtime(start)), f'it was planned for {at}'
+    say(f'it is planned for {start - device_time()} s from now')
+    return start
+
+
+def begins(start, asked):
+    """Waits until it is recorded, with one new connection."""
+    wait_for(lambda: len(requests(FIRST)) > asked, start - device_time() + 60, 'it was not recorded')
+    late = device_time() - start
+    say(f'it began {late} s after its time')
+    assert -5 < late < 30, 'that is not when it should'
+
+
+def one_at_a_time():
+    say(f'the channel was let go {requests(FIRST)[-1][0] - provider.over[-1][0]:.1f} s before the recording')
+
+
+def stop():
+    to_channels()
+    menu()
+    see('Stop recording')
+    keys(DOWN, DOWN, OK, wait=2)
+    menu()
+    see('Record')
+    assert 'Stop recording' not in look(), 'it goes on'
+    keys(BACK)
+
+
+FIRST = '/live/u/p/1.ts'
+
+
+def test_planned_recording():
+    """Turns the TV off and lets Android end the app, as it does when it needs the memory."""
+    start = plan()
+    asked = len(requests(FIRST))
+    keys(3, 223, wait=3)
+    sh(f'am kill {APP}')
+    time.sleep(3)
+    if sh(f'pidof {APP}').strip():
+        say('Android keeps the app, although it was asked to end it')
+    sh('dumpsys deviceidle force-idle')
+    begins(start, asked)
+    time.sleep(30)
+    assert len(requests(FIRST)) == asked + 1, 'it connected again'
+    sh('dumpsys deviceidle unforce')
+    keys(224, 82, wait=2)
+    stop()
+
+
+def test_recording_ends_what_plays():
+    start = plan()
+    channel(8)
+    plays()
+    asked = len(requests(FIRST))
+    see(r'will be recorded at \d\d:\d\d', max(5, start - device_time()))
+    # Nobody answers.
+    begins(start, asked)
+    begun = requests(FIRST)[-1][0]
+    wait_for(lambda: provider.over and provider.over[-1][1] == '/live/u/p/8.ts', 5, 'the channel still plays')
+    assert provider.over[-1][0] < begun + 0.3, f'both were open for {provider.over[-1][0] - begun:.1f} s'
+    one_at_a_time()
+    stop()
+
+
+def test_recording_of_what_plays():
+    start = plan()
+    channel(1)
+    plays()
+    asked = len(requests(FIRST))
+    begins(start, asked)
+    begun = requests(FIRST)[-1][0]
+    wait_for(lambda: provider.over and provider.over[-1][0] > begun - 10, 6, 'the connection of before is still open')
+    assert provider.over[-1][0] < begun + 0.3, f'both were open for {provider.over[-1][0] - begun:.1f} s'
+    one_at_a_time()
+    time.sleep(6)
+    say(f'the picture goes on at second {plays()}')
+    assert len(requests(FIRST)) == asked + 1, 'it connected again'
+    stop()
+
+
 TESTS = [
     test_playlist, test_channel, test_other_channel, test_broken_connection, test_silent_provider,
     test_larger_buffer_picture, test_larger_buffer_sound, test_lighter_version, test_film_resumes, test_update_keeps_the_place,
+    test_planned_recording, test_recording_ends_what_plays, test_recording_of_what_plays,
 ]
 
 if __name__ == '__main__':

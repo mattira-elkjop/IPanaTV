@@ -7,7 +7,7 @@ Everything must keep to the rules in `CLAUDE.md`: private, light, and with nothi
 - **Reminders while the app is closed**: now they come only while it is open
 - **More for the events that are followed** (following itself is built): a notice when a new one appears, which can only come when the playlist is refreshed, and sorting them by the time in their names, if providers write it in a way that can be read
 - **Mini player**: a small video window that stays on top
-- **Recording on a schedule, to network shares and to cloud drives**: see [the plan](#plan-for-recording). Recording at once to a folder or USB drive is built
+- **Recording to network shares and to cloud drives, and every episode of a series**: see [the plan](#plan-for-recording). Recording at once and planned, to a folder or USB drive, is built
 - **Pause and rewind live TV** from a buffer on disk, as a choice. Normally a channel goes on at the live moment after a pause
 - **Several channels at once**: needs as many connections as channels, which many providers do not allow
 
@@ -16,6 +16,15 @@ These would send something to an outside service, or fit a TV better than a comp
 - Watch history in Trakt (sends everything that is watched)
 - Matching the screen's refresh rate to the video
 - Stalker portals, an external player, and changing the User-Agent
+
+## When the app is more or less finished
+- **Easy to install on every device, from here alone**. No app stores to begin with: their tests and reviews are a lot of work. The README is rewritten for people who have never installed an app by hand:
+  - At its top, one link for each device that always gets the newest file: Windows, Android TV, Android phones and tablets, and Samsung and LG TVs if there are versions for them
+  - Below, step by step for each device, with pictures: how to get the file onto it, what to allow, what the warnings mean, and how it is updated. Without a keyboard or a computer wherever that is possible
+  - GitHub's `releases/latest/download/<name>` always leads to the newest release, but only if the file has the same name in each. Now the version is in the names. Names such as `IPanaTV-Windows.zip` would do, and the installed Windows versions still find their updates by them
+  - An address short enough to type with a remote control, or a QR code, for the TV versions
+  - Samsung: packages are `.wgt` for web apps and `.tpk` for others. A TV takes one only with a certificate that names that TV, in developer mode and from a computer, see [the findings](#findings-on-tizen). So everybody has to sign it for their own TV: to find out is whether a small guided tool can do that. Tizen Studio is large and has a licence of its own, so it is linked to, not kept here
+  - LG: to find out. Its developer mode is known to switch itself off after a while, which would have to be said plainly
 
 ## Plan for recording
 Asked for by the owner: a recording that has been started or scheduled must happen, whatever the device's own settings for sleep, automatic switching off and saving power are.
@@ -46,7 +55,7 @@ Room, which a stick or a Chromecast has very little of:
 - Some room is always left free on the device. If the place fills up or is lost anyway, what was recorded stays whole and can be watched, and the app goes on in another place if the user has named one
 - Written in parts, so that a power cut costs seconds at most, and so that drives with a limit of 4 GB for a file (FAT32) work
 
-In this order: 1. recording at once to a folder or USB drive (**built**, in `core/src/recorder.rs`), 2. the schedule with waking and warnings, tried for real on a Chromecast, a stick, a PC and a phone, 3. network shares, 4. cloud drives. The schedule and the sums of room belong in the core, with tests that interrupt a recording in every way.
+In this order: 1. recording at once to a folder or USB drive (**built**, in `core/src/recorder.rs`), 2. the schedule with waking and warnings (**built**, in `core/src/schedule.rs`. Still to do: trying it on a real Chromecast, stick and PC, and the questions about a battery), 3. network shares, 4. cloud drives. The schedule and the sums of room belong in the core, with tests that interrupt a recording in every way.
 
 ## Other devices
 Possible ports, not decided. Android has a plan. Tizen has been looked into, and comes after Android if at all:

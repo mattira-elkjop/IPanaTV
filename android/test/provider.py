@@ -3,12 +3,13 @@
 Usage: provider.py FOLDER. It makes the videos there first, with ffmpeg. A big number in the picture
 counts the seconds, from 1000, so that a picture tells where it is.
 """
-import http.server, os, re, subprocess, sys, threading, time
+import http.server, os, re, select, subprocess, sys, threading, time
 
 PORT = 8099
 # How the emulator calls the computer that it runs on. An address of the TV itself would mean a recording.
 HOST = f'http://10.0.2.2:{PORT}'
-LENGTH = 600
+# The tests read numbers below 1700.
+LENGTH = 690
 BEGUN = time.time()
 CHANNELS = {
     1: 'Steady One', 2: 'Pausing Picture', 3: 'Pausing Sound', 4: 'Narrow FHD', 5: 'Narrow HD',
@@ -16,6 +17,8 @@ CHANNELS = {
 }
 # Every request, for the tests: when, and what.
 seen = []
+# When the app let go of which channel.
+over = []
 # When the fault of a channel was.
 failed = {}
 # The channels that have stopped pausing.
@@ -78,7 +81,7 @@ class Provider(http.server.BaseHTTPRequestHandler):
                 self.send_header('Content-Length', '0')
                 self.end_headers()
         except OSError:
-            pass  # The player went away.
+            over.append((time.time(), path))  # The player went away.
 
     def channel(self, n):
         """Three seconds at once and then as it is made, except for the fault that this channel has."""
@@ -88,7 +91,8 @@ class Provider(http.server.BaseHTTPRequestHandler):
         self.close_connection = True
         video = open(f"{self.folder}/{'sound' if n == 3 else 'picture'}.ts", 'rb').read()
         second = len(video) // LENGTH // 188 * 188
-        at = int(time.time() - BEGUN)
+        # A stream does not begin anew in the middle, so each has more than nine minutes until the end.
+        at = int(time.time() - BEGUN) % 120
         begun = time.monotonic()
         lost = 0.0
         for sent in range(100_000):
@@ -102,8 +106,9 @@ class Provider(http.server.BaseHTTPRequestHandler):
                 return
             pace = 1.65 if n == 4 else 1
             wait = begun + max(0, sent - 3) * pace + lost - time.monotonic()
-            if wait > 0:
-                time.sleep(wait)
+            # The player says nothing more, so if there is something to read, it has gone away.
+            if select.select([self.connection], [], [], max(0, wait))[0]:
+                raise ConnectionResetError
             place = (at + sent) % LENGTH * second
             self.wfile.write(video[place:place + second])
 

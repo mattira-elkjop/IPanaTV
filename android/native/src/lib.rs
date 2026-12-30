@@ -1,6 +1,6 @@
 //! The core for the Android app: what `Core.kt` calls, and Android's safe for the key.
 #![cfg(target_os = "android")]
-use ipanatv_core::{accounts::{Account, Kind}, data::{self, Playlist}, drive::Step, finder, media::{Details, Flow, Help}, names::{self, Names}, net, phone::{Kind as Field, Phone}, recorder::Recorder, secret::{self, Closed, Keeper}, store, tv::{self, About, Deed, Offer, Place, Play, Then, Tv}};
+use ipanatv_core::{accounts::{Account, Kind}, data::{self, Playlist}, drive::Step, finder, media::{Details, Flow, Help}, names::{self, Names}, net, phone::{Kind as Field, Phone}, recorder::Recorder, schedule::Schedule, secret::{self, Closed, Keeper}, store, tv::{self, About, Deed, Offer, Place, Play, Soon, Then, Tv}, now};
 use jni::objects::{GlobalRef, JByteArray, JClass, JFloatArray, JLongArray, JObject, JObjectArray, JString, JValue};
 use jni::sys::{jboolean, jbyteArray, jint, jintArray, jlong, jobjectArray, jstring};
 use jni::{JNIEnv, JavaVM};
@@ -138,14 +138,70 @@ export! {
     /// Before anything else. 0 without a playlist, 1 with one, and 2 if what is saved can't be opened now.
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_start(env, folder: JString, safe: JClass) -> jint, or 2, {
         let folder = text(&mut env, &folder);
-        if let (Ok(vm), Ok(class)) = (env.get_java_vm(), env.new_global_ref(safe)) {
-            store::keep_in(folder.into());
-            secret::protect_with(Box::new(Safe { vm, class }));
-        }
-        if !secret::ready(&store::folder()) {
+        if !prepare(&mut env, folder, safe) {
             return 2;
         }
         with(|tv| tv.open().is_some() as jint)
+    }
+}
+
+/// Whether what is saved can be read now.
+fn prepare(env: &mut JNIEnv, folder: String, safe: JClass) -> bool {
+    if let (Ok(vm), Ok(class)) = (env.get_java_vm(), env.new_global_ref(safe)) {
+        store::keep_in(folder.into());
+        secret::protect_with(Box::new(Safe { vm, class }));
+    }
+    secret::ready(&store::folder())
+}
+
+export! {
+    /// Only what planned recordings need: the device may have woken up just for one, without a screen.
+    /// They begin by themselves from then on. Before this nothing else about recordings may be asked.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_schedule(env, folder: JString, safe: JClass) -> jboolean, or 0, {
+        let folder = text(&mut env, &folder);
+        let good = prepare(&mut env, folder, safe);
+        if good {
+            Schedule::the();
+        }
+        good as jboolean
+    }
+}
+
+export! {
+    /// When the device has to be awake next, in seconds, or 0.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_wakeAt(_env) -> jlong, or 0, {
+        Schedule::the().wake_at(now()).unwrap_or(0)
+    }
+}
+
+export! {
+    /// What the device has to stay awake for although nothing is being recorded, or nothing.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_duty(env) -> jstring, or NOTHING, {
+        give(&env, &Schedule::the().duty(now()).unwrap_or_default())
+    }
+}
+
+export! {
+    /// Whether something that is planned needs the screen, which tells what plays. First the seconds
+    /// until the next question, then: nothing, or `ask` with the heading of a menu that is ready, or
+    /// `way` or `same` with a number: let go of the connection and call `madeWay`. With `same` the
+    /// channel goes on from the recording.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_planned(env, playing: JString) -> jstring, or NOTHING, {
+        let playing = text(&mut env, &playing);
+        let soon = with(|tv| tv.planned(&playing));
+        let wait = Schedule::the().patience().to_string();
+        let (what, more) = match soon {
+            Soon::Nothing => ("", String::new()),
+            Soon::Asks(heading) => ("ask", heading),
+            Soon::MakeWay(id, same) => (if same { "same" } else { "way" }, id.to_string()),
+        };
+        give(&env, &fields([&wait, what, &more]))
+    }
+}
+
+export! {
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_madeWay(_env, id: jlong) -> (), or (), {
+        Schedule::the().made_way(id)
     }
 }
 
@@ -608,7 +664,10 @@ export! {
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_recordPlaces(env, all: JObjectArray) -> (), or (), {
         let all: Vec<String> = (0..env.get_array_length(&all).unwrap_or(0)).filter_map(|n| { let s = env.get_object_array_element(&all, n).ok()?; Some(text(&mut env, &s.into())) }).collect();
         let places = all.chunks_exact(2).map(|p| (p[0].clone(), p[1].clone().into())).collect();
-        with(|tv| tv.places = places)
+        with(|tv| {
+            tv.places = places;
+            tv.settle_plans();
+        })
     }
 }
 
@@ -680,6 +739,7 @@ export! {
 
 export! {
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_recordStop(_env) -> (), or (), {
+        Schedule::the().give_up_running();
         Recorder::the().stop()
     }
 }

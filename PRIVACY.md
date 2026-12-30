@@ -7,7 +7,7 @@ IPanaTV is a media player for Windows and Android TV. It is free and open source
 ## What stays on your device
 Your playlists with their links and logins, watch history, favourites, what you want to watch next, the words you follow, categories, settings and your keys for other services are saved on your device, encrypted. If you delete the app's data, they are gone.
 
-Recordings and downloads are different: they are ordinary video files in the folder that you choose, and are not encrypted. They stay there until you delete them.
+Recordings and downloads are different: they are ordinary video files in the folder that you choose, and are not encrypted. They stay there until you delete them. What you plan to record is kept encrypted, on that device only. So that Windows can wake the computer, its Task Scheduler is told the times, but not what is recorded.
 
 ## Whom the app contacts
 - **Your own provider**, and the servers named in your playlist: to fetch the playlist, the TV guide, pictures, descriptions and what you play. Your login goes only to your provider. Like every server on the internet, they see your IP address.

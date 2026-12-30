@@ -17,8 +17,9 @@ import android.os.Looper
 import android.os.PowerManager
 
 /**
- * Keeps the app, the processor and the Wi-Fi awake while the core records. It does nothing else, and
- * ends by itself with the recording.
+ * Keeps the app, the processor and the Wi-Fi awake while the core records, and from shortly before a
+ * planned recording. It does nothing else, and ends by itself when there is no more of that. It may be
+ * all there is of the app: the device has then woken up for it.
  */
 class RecordService : Service() {
     private val main = Handler(Looper.getMainLooper())
@@ -26,12 +27,21 @@ class RecordService : Service() {
     private var wifi: WifiManager.WifiLock? = null
     private var said = ""
 
+    /** What is saved can be read. */
+    private var open = false
+    private var turns = 0
+    private var last = 0
+
     private val look = object : Runnable {
         override fun run() {
             val now = Core.recording()
-            if (now.isEmpty()) return stopSelf()
+            val duty = if (now.isEmpty()) Core.duty() else ""
+            // If the app is ended by force, the alarm brings it back while there is something to record.
+            if (turns++ % 30 == 0 || now.isEmpty() && duty.isEmpty()) Waker.arm(this@RecordService)
+            // Not if another start has come meanwhile.
+            if (now.isEmpty() && duty.isEmpty()) return Unit.also { stopSelfResult(last) }
             // A notice that changes all the time would only cost power.
-            val text = fields(now)[0]
+            val text = if (now.isEmpty()) "$WAITS$duty" else fields(now)[0]
             if (text != said) {
                 said = text
                 getSystemService(NotificationManager::class.java).notify(ID, notice(text))
@@ -39,6 +49,18 @@ class RecordService : Service() {
             main.postDelayed(this, 2000)
         }
     }
+
+    /** Android's safe can be late after a restart. Without it nothing can be known, so it is asked again. */
+    private fun prepare() = Thread {
+        for (n in 1..30) {
+            if (Core.schedule(filesDir.path, Safe::class.java)) {
+                main.post { open = true; if (power != null) { main.removeCallbacks(look); look.run() } }
+                return@Thread
+            }
+            Thread.sleep(2000)
+        }
+        main.post { stopSelf() }
+    }.start()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -48,14 +70,15 @@ class RecordService : Service() {
         // Android ends the app if this does not come first.
         val notice = notice(said)
         if (Build.VERSION.SDK_INT >= 34) startForeground(ID, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE) else startForeground(ID, notice)
-        if (intent?.action == STOP) Core.recordStop()
+        last = id
+        if (intent?.action == STOP && open) Core.recordStop()
         if (power == null) {
             power = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "IPanaTV:recording").apply { acquire() }
             @Suppress("DEPRECATION")
             wifi = applicationContext.getSystemService(WifiManager::class.java)?.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "IPanaTV:recording")?.apply { acquire() }
         }
         main.removeCallbacks(look)
-        main.post(look)
+        if (open) main.post(look) else prepare()
         return START_NOT_STICKY
     }
 
@@ -63,6 +86,7 @@ class RecordService : Service() {
         main.removeCallbacks(look)
         power?.release()
         wifi?.release()
+        power = null
         super.onDestroy()
     }
 
@@ -70,13 +94,15 @@ class RecordService : Service() {
         getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("recording", "Recordings", NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val stop = PendingIntent.getService(this, 1, Intent(this, RecordService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
-        return Notification.Builder(this, "recording").setSmallIcon(R.mipmap.icon).setContentTitle("IPanaTV is recording").setContentText(text)
-            .setOngoing(true).setContentIntent(open).addAction(Notification.Action.Builder(null, "Stop", stop).build()).build()
+        val waits = text.isEmpty() || text.startsWith(WAITS)
+        return Notification.Builder(this, "recording").setSmallIcon(R.mipmap.icon).setContentTitle(if (waits) "IPanaTV is ready to record" else "IPanaTV is recording").setContentText(text.removePrefix(WAITS))
+            .setOngoing(true).setContentIntent(open).apply { if (!waits) addAction(Notification.Action.Builder(null, "Stop", stop).build()) }.build()
     }
 
     companion object {
         private const val ID = 1
         private const val STOP = "stop"
+        private const val WAITS = "\u001f"
 
         fun start(context: Context) {
             // Without it the recording still goes on, as long as the app is open.

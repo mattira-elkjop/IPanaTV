@@ -1,5 +1,21 @@
 # Changes
 
+## 1.18.0
+
+- **Planned recordings.** Right-click a programme in the TV guide and choose **Record it**. For a channel without a guide, choose **Record**, **At another time…**
+  - The computer may sleep and the app may be closed: Windows wakes the computer and starts the app out of the way. A computer that is shut down can't be woken. For a computer that does not wake up, Settings, **Recordings** has a trial of ten minutes that tells, and can keep it awake from a day before
+  - If something else plays when it is time, the app asks two minutes before. Without an answer the recording is made, because that is what was planned. If you watch the same channel, it goes on from the recording with the same one connection
+  - Two at the same time are noticed when you plan the second one
+  - It begins some minutes before the programme and ends some after it, as you choose in Settings. If the TV guide moves the programme, the recording moves along
+  - **Recordings** lists what is planned, and tells what was missed, and why. If the chosen drive is not there, the usual folder is used
+- **A category of your own stays where you made it.** One made under Series no longer shows up under Live and Movies too
+  - The ones you have are placed by what is in them. One with both films and series is shown in both. An empty one is shown everywhere until you put the first title into it
+  - The same name can be used under each, for different categories
+
+On Android TV also:
+- Planned recordings are here too: hold OK on a programme or a channel. The TV can be off, but must not be cut from power. **Try whether this device wakes up** in Settings tells whether yours does
+- When you change the channel, the old connection is closed before the new one opens. They could overlap for a moment, which a provider that allows only one may refuse
+
 ## 1.17.0
 
 - **A channel that keeps stopping gets a larger buffer by itself.** After three stops within five minutes, the app fetches more ahead: 5 seconds in place of the usual 2, and 10 if that is not enough. A line below the picture says so

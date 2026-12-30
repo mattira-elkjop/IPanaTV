@@ -10,6 +10,7 @@ use crate::shows::{self, Progress};
 use crate::guide::{Found, Guide, Tuned};
 use crate::past::{self, Kept};
 use crate::recorder::{self, How, Order, Recorder, Recording};
+use crate::schedule::{Plan, Schedule, State};
 use crate::store::{AllPicks, Downloads, Favourite, Folder, Follow, Gone, History, Known, Picks, Reminder, Settings, Watched};
 use crate::{now, secret, when};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -46,6 +47,8 @@ pub enum Row {
     File(usize),
     /// A recording, by its number in `recordings`.
     Rec(usize),
+    /// What is planned to be recorded, by its number in `plans`.
+    Plan(usize),
     /// A programme that was searched for, by its number in `aired`. Otherwise it is as its channel.
     Aired(usize),
     /// The heading above a part of what was found.
@@ -129,6 +132,9 @@ pub struct Library {
     pub recorder: Recorder,
     /// The recordings among the rows, as they were when the list was made.
     pub recordings: Vec<Recording>,
+    pub schedule: Schedule,
+    /// What is planned, among the rows. What is being recorded is a recording already.
+    pub plans: Vec<Plan>,
     /// In the history views, the playlist item behind each row, if it is still there.
     pub found: Vec<Option<usize>>,
     /// Something could not be saved. The app takes this and tells the user.
@@ -169,7 +175,7 @@ pub struct Replay {
 impl Library {
     /// With everything that is saved, apart from the playlist.
     pub fn open() -> Self {
-        Self { settings: Settings::load(), history: History::load(), downloads: Downloads::load(), picks: AllPicks::load(), gone: Gone::load(), places: crate::store::load_places(), part: Section::All, begun: Section::All, recorder: Recorder::the(), ..Default::default() }
+        Self { settings: Settings::load(), history: History::load(), downloads: Downloads::load(), picks: AllPicks::load(), gone: Gone::load(), places: crate::store::load_places(), part: Section::All, begun: Section::All, recorder: Recorder::the(), schedule: Schedule::the(), ..Default::default() }
     }
 
     pub fn save_history(&mut self) {
@@ -202,6 +208,7 @@ impl Library {
         }
         self.follow_renamed_shows();
         self.find_new_episodes(regrouped);
+        self.settle_folders();
         self.arrange();
         if let Some(key) = show {
             // The series may have another number now, or be gone.
@@ -480,7 +487,46 @@ impl Library {
     }
 
     pub fn record_order(&self, item: usize, title: &str, until: i64, folder: std::path::PathBuf) -> Order {
-        Order { account: self.account.id.clone(), channel: self.key_of(Row::Item(item)), name: self.name_of(item), title: title.into(), url: self.playlist.item(item).url.into(), until, folder }
+        Order { account: self.account.id.clone(), channel: self.key_of(Row::Item(item)), name: self.name_of(item), title: title.into(), url: self.playlist.item(item).url.into(), until, folder, patient: false }
+    }
+
+    /// What is planned, and what was missed. The first first.
+    fn planned(&self) -> Vec<Plan> {
+        self.schedule.list().into_iter().filter(|p| !matches!(p.state, State::Running(_))).collect()
+    }
+    /// How many there are of these and of the recordings.
+    pub fn count_recordings(&self) -> usize {
+        self.recorder.count() + self.planned().len()
+    }
+
+    /// A programme to come, or `title` is empty and it is only a time. `usual` is as for `record_folder`.
+    pub fn plan(&self, item: usize, title: &str, start: i64, stop: i64, usual: &std::path::Path) -> Plan {
+        let guided = !title.is_empty();
+        let more = |minutes: u32| if guided { minutes as i64 * 60 } else { 0 };
+        Plan {
+            account: self.account.id.clone(), channel: self.key_of(Row::Item(item)), name: self.name_of(item), title: title.into(),
+            url: self.playlist.item(item).url.into(), start, stop, before: more(self.settings.record_before), after: more(self.settings.record_more), guided,
+            folder: self.record_folder(usual), spare: usual.into(), ..Default::default()
+        }
+    }
+
+    /// Tells the plans of new addresses and times, after the playlist or the TV guide was taken.
+    pub fn update_plans(&self, guide: &Guide) {
+        if self.playlist.len() == 0 || !self.schedule.has_any(&self.account.id) {
+            return;
+        }
+        let address = |key: &str| self.find(key).map(|n| self.playlist.item(n).url.to_string());
+        self.schedule.follow(&self.account.id, address, |key, title, start| {
+            let on = self.tune(guide, self.find(key)?);
+            let near: Vec<(i64, i64)> = on.upcoming(start - 3 * 3600).take_while(|p| p.start <= start + 3 * 3600).filter(|p| p.title.eq_ignore_ascii_case(title)).map(|p| (p.start, p.stop)).collect();
+            near.into_iter().min_by_key(|p| (p.0 - start).abs())
+        });
+    }
+
+    /// Ends what is being recorded for good, also if it was planned to go on.
+    pub fn stop_recording(&self) {
+        self.schedule.give_up_running();
+        self.recorder.stop();
     }
 
     /// Whether playing this now would take the connection away from the recording that is running, as
@@ -651,23 +697,91 @@ impl Library {
     pub fn in_folder(&self, name: &str, key: &str) -> bool {
         self.folders().iter().any(|f| f.name == name && f.titles.iter().any(|t| t.key == key))
     }
-    /// Makes a category. False if there is one of that name.
-    pub fn add_folder(&mut self, name: &str) -> bool {
+    /// Those of a part of the playlist.
+    pub fn folders_in(&self, section: Section) -> Vec<&Folder> {
+        self.folders().iter().filter(|f| section == Section::All || f.homes.is_empty() || f.homes.contains(&section)).collect()
+    }
+    pub fn has_folder(&self, name: &str, section: Section) -> bool {
+        self.folders_in(section).iter().any(|f| f.name == name)
+    }
+    /// What each of these is.
+    fn kinds(&self, titles: &[Favourite]) -> Vec<Option<Section>> {
+        let found: HashMap<String, Section> = self.find_all(titles).into_iter().map(|r| (self.key_of(r), self.section_of(r))).collect();
+        titles.iter().map(|t| found.get(&t.key).copied().or(match t.key.split('/').nth(1) {
+            Some("live") => Some(Section::Live),
+            Some("movie") => Some(Section::Movies),
+            Some("series" | "show") => Some(Section::Series),
+            _ => None,
+        })).collect()
+    }
+    /// The part of the playlist that a title is in, or else the one that is open.
+    pub fn home_of(&self, key: &str) -> Section {
+        self.kinds(&[Favourite { key: key.into(), ..Default::default() }])[0].unwrap_or(self.section())
+    }
+    /// Earlier versions had every category everywhere. Each belongs where its titles are.
+    fn settle_folders(&mut self) {
+        let kinds: Vec<Vec<Option<Section>>> = self.folders().iter().map(|f| self.kinds(&f.titles)).collect();
+        let Some(picks) = self.picks.0.get_mut(&self.account.id) else { return };
+        let mut changed = false;
+        for (f, kinds) in picks.folders.iter_mut().zip(kinds) {
+            for kind in kinds.into_iter().flatten() {
+                if !f.homes.contains(&kind) {
+                    f.homes.push(kind);
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.save_picks();
+        }
+    }
+    /// Makes a category there. False if there is one of that name.
+    pub fn add_folder(&mut self, name: &str, section: Section) -> bool {
         let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-        if name.is_empty() || self.folders().iter().any(|f| f.name == name) {
+        if name.is_empty() || self.has_folder(&name, section) {
             return false;
         }
-        self.own_picks().folders.push(Folder { name, titles: vec![] });
+        self.put_folder(name, vec![], if section == Section::All { vec![] } else { vec![section] }, None);
         self.save_picks();
         true
     }
+    /// Adds these to the category of that name, or makes one, at this place in the list if one is given.
+    fn put_folder(&mut self, name: String, titles: Vec<Favourite>, homes: Vec<Section>, at: Option<usize>) {
+        let all = &mut self.own_picks().folders;
+        match all.iter_mut().find(|f| f.name == name) {
+            Some(f) => {
+                let new: Vec<Section> = homes.into_iter().filter(|h| !f.homes.contains(h)).collect();
+                f.homes.extend(new);
+                let new: Vec<Favourite> = titles.into_iter().filter(|t| !f.titles.iter().any(|o| o.key == t.key)).collect();
+                f.titles.extend(new);
+            }
+            None => all.insert(at.unwrap_or(all.len()).min(all.len()), Folder { name, titles, homes }),
+        }
+    }
+    /// Takes away what a category has in the part that is open, with where it stood. What another part
+    /// has under the same name stays.
+    fn take_folder(&mut self, name: &str) -> Option<(usize, Vec<Favourite>, Vec<Section>)> {
+        let section = self.section();
+        let at = self.folders().iter().position(|f| f.name == name)?;
+        let f = self.folders()[at].clone();
+        let (gone, homes): (Vec<Section>, Vec<Section>) = f.homes.iter().partition(|h| section.has(**h));
+        let mut kinds = self.kinds(&f.titles).into_iter();
+        let (titles, rest): (Vec<Favourite>, Vec<Favourite>) = f.titles.into_iter().partition(|_| kinds.next().flatten().map_or(homes.is_empty(), |k| section.has(k)));
+        let all = &mut self.own_picks().folders;
+        if rest.is_empty() && homes.is_empty() {
+            all.remove(at);
+        } else {
+            (all[at].titles, all[at].homes) = (rest, homes);
+        }
+        Some((at, titles, gone))
+    }
     pub fn rename_folder(&mut self, name: &str, to: &str) -> bool {
         let to = to.split_whitespace().collect::<Vec<_>>().join(" ");
-        if to.is_empty() || self.folders().iter().any(|f| f.name == to) {
+        if to.is_empty() || self.has_folder(&to, self.section()) {
             return false;
         }
-        if let Some(f) = self.own_picks().folders.iter_mut().find(|f| f.name == name) {
-            f.name = to.clone();
+        if let Some((at, titles, homes)) = self.take_folder(name) {
+            self.put_folder(to.clone(), titles, homes, Some(at));
         }
         if self.view == View::Own(name.into()) {
             self.view = View::Own(to);
@@ -676,7 +790,7 @@ impl Library {
         true
     }
     pub fn remove_folder(&mut self, name: &str) {
-        self.own_picks().folders.retain(|f| f.name != name);
+        self.take_folder(name);
         if self.view == View::Own(name.into()) {
             self.view = View::All;
         }
@@ -684,10 +798,16 @@ impl Library {
     }
     /// Copies a title into a category, or takes it out again.
     pub fn toggle_in_folder(&mut self, name: &str, key: &str, title: &str) {
+        let home = self.home_of(key);
         let Some(f) = self.own_picks().folders.iter_mut().find(|f| f.name == name) else { return };
         match f.titles.iter().position(|t| t.key == key) {
             Some(n) => drop(f.titles.remove(n)),
-            None => f.titles.push(Favourite { key: key.into(), title: title.into(), added: 0 }),
+            None => {
+                f.titles.push(Favourite { key: key.into(), title: title.into(), added: 0 });
+                if home != Section::All && !f.homes.contains(&home) {
+                    f.homes.push(home);
+                }
+            }
         }
         self.save_picks();
     }
@@ -901,6 +1021,7 @@ impl Library {
             Row::Season(_) | Row::Heading(_) => String::new(),
             Row::File(n) => self.downloads.files[n].key.clone(),
             Row::Rec(n) => self.recordings[n].key.clone(),
+            Row::Plan(n) => format!("plan/{}", self.plans[n].id),
             Row::Aired(n) => self.key_of(Row::Item(self.aired[n].item)),
         }
     }
@@ -912,6 +1033,7 @@ impl Library {
             Row::Past(n) => &self.history.entries[n].title,
             Row::Season(_) | Row::Heading(_) => "",
             Row::Rec(n) => &self.recordings[n].title,
+            Row::Plan(n) => self.plans[n].title(),
             Row::Aired(n) => self.title_of(Row::Item(self.aired[n].item)),
             Row::File(n) => self.downloads.files[n].path.file_stem().and_then(|n| n.to_str()).unwrap_or("?"),
         }
@@ -1015,7 +1137,7 @@ impl Library {
         match *self.rows.get(row)? {
             Row::Item(n) => Some(n),
             Row::Aired(n) => Some(self.aired.get(n)?.item),
-            Row::Show(_) | Row::Season(_) | Row::Heading(_) | Row::Rec(_) => None,
+            Row::Show(_) | Row::Season(_) | Row::Heading(_) | Row::Rec(_) | Row::Plan(_) => None,
             Row::Past(_) | Row::File(_) => *self.found.get(row)?,
         }
     }
@@ -1529,6 +1651,7 @@ impl Library {
         self.save_history_after_delete();
         let own = format!("{id}/");
         self.gone.0.retain(|k, _| !k.starts_with(&own));
+        self.schedule.remove_account(id);
         self.picks.0.remove(id);
         self.save_picks();
         self.places.retain(|k, _| !k.starts_with(&own));
@@ -1684,6 +1807,17 @@ impl Library {
                 let long = length((r.length / 1000) as u32);
                 Line { logo: logo(), title: self.title_of(row).into(), text: text(&facts.join("  ·  ")), end: if running { "Recording now".into() } else { past.map(end).filter(|e| !e.is_empty()).unwrap_or(long) }, part: past.and_then(part), done: past.is_some_and(Watched::seen), new: running, ..Default::default() }
             }
+            Row::Plan(n) => {
+                let (p, time) = (&self.plans[n], now());
+                let name = if p.trial { "Nothing is recorded".into() } else { p.name.clone() };
+                let (end, more) = match &p.state {
+                    State::Missed(why) => ("Not recorded".into(), format!("{}  ·  {why}", when(p.start, "%a %d %b, %H:%M"))),
+                    State::Told(what) => ("Done".into(), what.clone()),
+                    _ if p.trial => (day(p.start, time), "Turn the device off as you usually do, and look here afterwards".into()),
+                    _ => (day(p.start, time), format!("{} to {}", when(p.start, "%a %d %b, %H:%M"), when(p.stop, "%H:%M"))),
+                };
+                Line { logo: logo(), title: p.title().into(), text: text(&format!("{name}  ·  {more}")), end, ..Default::default() }
+            }
             Row::File(n) => {
                 let f = &self.downloads.files[n];
                 let place = f.path.parent().map_or(String::new(), |p| p.display().to_string());
@@ -1755,6 +1889,7 @@ impl Library {
         self.settle_recordings();
         if self.view == View::Recordings {
             self.recordings = self.recorder.list();
+            self.plans = self.planned();
         }
         let words = data::words(&self.search);
         // Episodes are shown as their series.
@@ -1784,7 +1919,17 @@ impl Library {
             }
             View::Continue => vec![],
             View::Next => self.waiting.iter().copied().filter(|r| self.section().has(self.section_of(*r)) && data::has_words(&self.title_of(*r).to_lowercase(), &words)).collect(),
-            View::Recordings => (0..self.recordings.len()).rev().map(Row::Rec).filter(|r| data::has_words(&self.title_of(*r).to_lowercase(), &words)).collect(),
+            View::Recordings => {
+                let fits = |r: &Row| data::has_words(&self.title_of(*r).to_lowercase(), &words);
+                let coming: Vec<Row> = (0..self.plans.len()).map(Row::Plan).filter(fits).collect();
+                let done: Vec<Row> = (0..self.recordings.len()).rev().map(Row::Rec).filter(fits).collect();
+                // Without plans it needs no headings.
+                match (coming.is_empty(), done.is_empty()) {
+                    (true, _) => done,
+                    (_, true) => [vec![Row::Heading("Planned")], coming].concat(),
+                    _ => [vec![Row::Heading("Planned")], coming, vec![Row::Heading("Recorded")], done].concat(),
+                }
+            }
             // The latest first, and only what is still there.
             View::Downloads => self.downloads.files.iter().enumerate().rev().filter(|(n, f)| f.path.exists() && data::has_words(&self.title_of(Row::File(*n)).to_lowercase(), &words)).map(|(n, _)| Row::File(n)).collect(),
         };
@@ -1811,6 +1956,7 @@ impl Library {
                 match r {
                     Row::File(n) => keys.entry(&self.downloads.files[*n].key).or_default().push(row),
                     Row::Rec(n) => keys.entry(&self.recordings[*n].channel).or_default().push(row),
+                    Row::Plan(n) => keys.entry(&self.plans[*n].channel).or_default().push(row),
                     _ => {}
                 }
             }
@@ -1874,7 +2020,7 @@ impl Library {
         let there = match &view {
             // One that waits for the PIN would ask for it each time.
             View::Group(name) => self.playlist.groups.iter().position(|g| g.name == *name).is_some_and(|g| self.playlist.groups[g].count(section) > 0 && self.can_see(g)),
-            View::Own(name) => self.folders().iter().any(|f| f.name == *name),
+            View::Own(name) => self.has_folder(name, section),
             View::Favourites => self.has_favourites(section),
             View::Continue => section != Section::Live || self.settings.recent,
             View::Next => self.next_in(section) > 0,
@@ -2062,6 +2208,37 @@ pub fn day(start: i64, now: i64) -> String {
     let format = if date(start) == date(now) { "%H:%M" } else if date(start) == date(now + 86_400) { "Tomorrow %H:%M" } else if start < now + 6 * 86_400 { "%a %H:%M" } else { "%a %d %b %H:%M" };
     when(start, format)
 }
+
+/// The start of the hour, where the user is: not everywhere is the difference to UTC in whole hours.
+fn hour_of(time: i64) -> i64 {
+    let hour = time - time.rem_euclid(60);
+    hour - when(hour, "%M").parse::<i64>().unwrap_or(0) * 60
+}
+/// The days that a recording can be planned for, each with its first hour.
+pub fn coming_days(now: i64) -> Vec<(String, i64)> {
+    let first = hour_of(now);
+    let mut all: Vec<(String, i64, String)> = vec![];
+    // Hour by hour, because some days have 23 or 25.
+    for t in (0..14 * 24).map(|h| first + h * 3600) {
+        let date = when(t, "%F");
+        if all.last().is_none_or(|l| l.2 != date) {
+            let name = match all.len() { 0 => "Today".into(), 1 => "Tomorrow".into(), _ => when(t, "%A %d %B") };
+            all.push((name, t, date));
+        }
+    }
+    all.into_iter().map(|(name, t, _)| (name, t)).collect()
+}
+/// The hours of a day from this one.
+pub fn hours_from(first: i64) -> Vec<(String, i64)> {
+    let date = when(first, "%F");
+    (0..25).map(|h| first + h * 3600).take_while(|t| when(*t, "%F") == date).map(|t| (when(t, "%H:00"), t)).collect()
+}
+/// Every five minutes of an hour, without those that are over.
+pub fn minutes_from(hour: i64, now: i64) -> Vec<(String, i64)> {
+    (0..12).map(|m| hour + m * 300).filter(|t| *t > now).map(|t| (when(t, "%H:%M"), t)).collect()
+}
+/// How long it can be, in minutes.
+pub const LENGTHS: [i64; 11] = [15, 30, 45, 60, 90, 120, 150, 180, 240, 300, 480];
 
 /// When the provider added a title, or nothing if it does not tell.
 pub fn added(time: i64) -> String {

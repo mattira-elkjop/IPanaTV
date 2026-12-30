@@ -153,7 +153,7 @@ impl App {
         if matches!(row, Row::Item(_) | Row::Show(_)) {
             let (key, title) = (self.key_of(row), self.title_of(row).to_string());
             ui.menu_button("Put into my categories", |ui| {
-                for f in self.folders() {
+                for f in self.folders_in(self.section_of(row)) {
                     let mut on = self.in_folder(&f.name, &key);
                     if ui.checkbox(&mut on, &f.name).clicked() {
                         acts.push(Act::Folder(f.name.clone(), key.clone(), title.clone()));
@@ -223,7 +223,14 @@ impl App {
     pub(crate) fn programme_buttons(&self, start: i64, stop: i64, n: usize, time: i64) -> Vec<(&'static str, Box<dyn FnOnce(String) -> Act>)> {
         if start > time {
             let on = self.reminds(&self.key_of(Row::Item(n)), start);
-            vec![(if on { "Do not remind me" } else { "Remind me" }, Box::new(move |title| Act::Remind(n, title, start)))]
+            let planned = self.lib.schedule.of(&self.key_of(Row::Item(n)), start);
+            vec![
+                (if on { "Do not remind me" } else { "Remind me" }, Box::new(move |title| Act::Remind(n, title, start))),
+                match planned {
+                    Some(id) => ("Do not record it", Box::new(move |_| Act::Unplan(id))),
+                    None => ("Record it", Box::new(move |title| Act::Plan(n, title, start, stop, false))),
+                },
+            ]
         } else if self.can_replay(n, start, time) {
             vec![(if stop > time { "Watch it from its beginning" } else { "Watch this programme" }, Box::new(move |title| Act::Replay(n, title, start, stop)))]
         } else {
@@ -270,7 +277,7 @@ impl App {
         let (title, note, hint, main) = match &d.ask {
             Ask::Unlock(_) => ("Enter your PIN", "", "", "Unlock"),
             Ask::NewPin(_) => ("Choose a PIN", "4 to 8 digits. It keeps others at this computer out of what you lock. If you forget it, only deleting the app's data helps, so write it down.", "", "Save"),
-            Ask::Folder(_) => ("A new category of your own", "Right-click a title to put it in.", "Its name", "Make it"),
+            Ask::Folder(_) => ("A new category of your own", "It is shown in the part of the app that is open now: Live TV, Movies or Series. Right-click a title to put it in.", "Its name", "Make it"),
             Ask::Rename(_) => ("Rename the category", "", "Its name", "Save"),
             Ask::Channel(_) => ("The channel's name in the TV guide", "The likely ones come first.", "Search by name", ""),
             Ask::Programme(_) => ("Search the TV guide", "Looks in all channels that you can see: what is on, what comes, and what can still be watched.", "Words of the title", ""),
@@ -341,14 +348,15 @@ impl App {
                 acts.extend(then.take().map(|a| *a));
             }
             Ask::Folder(title) => {
-                if !self.add_folder(&d.text) {
+                let home = title.as_ref().map_or(self.section(), |t| self.home_of(&t.0));
+                if !self.add_folder(&d.text, home) {
                     return Err("There is a category of that name already.".into());
                 }
                 let name = d.text.split_whitespace().collect::<Vec<_>>().join(" ");
                 if let Some((key, title)) = title.take() {
                     self.lib.toggle_in_folder(&name, &key, &title);
                 }
-                self.status = format!("{name} is among your categories now.");
+                self.status = format!("{name} is among the categories of {} now.", home.name());
             }
             Ask::Rename(name) => {
                 if d.text.trim() != name && !self.lib.rename_folder(name, &d.text) {
@@ -564,7 +572,7 @@ impl App {
         if self.playlist.len() > 0 {
             self.take_playlist(None);
         }
-        if matches!(&self.view, View::Own(name) if !self.folders().iter().any(|f| f.name == *name)) {
+        if matches!(&self.view, View::Own(name) if !self.has_folder(name, self.section())) {
             self.act(Act::Show(View::All));
         }
     }
