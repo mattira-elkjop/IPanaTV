@@ -143,12 +143,19 @@ impl App {
         true
     }
 
-    /// A file of its own, or the way to several of them as one.
+    /// A file of its own, or the way to several of them, or to one that still grows, as one that stays as it is.
     pub(crate) fn recording_source(&self, key: &str) -> Option<Source> {
-        let (r, address) = self.lib.recorder.get(key).zip(self.lib.recorder.address(key))?;
-        Some(match &r.parts[..] {
-            [one] => Source::File(r.folder.join(one)),
-            _ => Source::Link(address),
+        self.recording_now(key).map(|(source, _)| source)
+    }
+
+    /// Also how many bytes it has.
+    pub(crate) fn recording_now(&self, key: &str) -> Option<(Source, u64)> {
+        let recorder = &self.lib.recorder;
+        let (address, size) = recorder.address_now(key)?;
+        let grows = recorder.running().is_some_and(|(r, _)| r.key == key);
+        Some(match &recorder.get(key)?.parts[..] {
+            [one] if !grows => (Source::File(recorder.get(key)?.folder.join(one)), size),
+            _ => (Source::Link(address), size),
         })
     }
 

@@ -87,6 +87,45 @@ fn a_recording_has_an_even_clock() {
     assert_eq!(stream::length(b"nothing"), None);
 }
 
+#[test]
+fn a_jump_begins_with_a_whole_picture() {
+    // One in ten seconds, as some channels have. The other ticks come with parts of pictures.
+    let make = |marked: bool| -> Vec<u8> {
+        (0..400u64).flat_map(|n| {
+            let mut p = tick(10_000 + n * 100);
+            if n % 100 != 0 || !marked {
+                p[5] = 0x10;
+            }
+            if n % 100 == 0 && !marked {
+                // Not marked, but the description of the picture is there.
+                p[30..35].copy_from_slice(&[0, 0, 0, 1, 0x67]);
+            }
+            [p, plain(n as u32)]
+        }).flatten().collect()
+    };
+    for all in [make(true), make(false)] {
+        for piece in [6, 50, 5000] {
+            let read = |at: u64| Some(all[at as usize..(at as usize + piece * PACKET).min(all.len())].to_vec());
+            let find = |ms: i64| {
+                let byte = stream::find_moment(ms, all.len() as u64, (piece * PACKET) as u64, read).unwrap();
+                stream::picture_before(byte + PACKET as u64, (piece * PACKET) as u64, read)
+            };
+            for (ms, picture) in [(0, 0), (50, 0), (9_950, 0), (10_000, 100), (19_000, 100), (39_999, 300)] {
+                assert_eq!(find(ms), Some(picture * 2 * PACKET as u64), "{ms} with {piece}");
+            }
+        }
+    }
+    // It begins between two pictures: then with the first, wherever it is looked for before that.
+    let all = make(true)[60 * PACKET..].to_vec();
+    for piece in [6, 50, 5000] {
+        let read = |at: u64| Some(all[(at as usize).min(all.len())..(at as usize + piece * PACKET).min(all.len())].to_vec());
+        assert!([1, 40, 140].iter().all(|n| stream::picture_before(n * PACKET as u64, (piece * PACKET) as u64, read) == Some(140 * PACKET as u64)));
+    }
+    // Only sound: there is none, and the moment itself does.
+    let sound: Vec<u8> = (0..300).flat_map(plain).collect();
+    assert_eq!(stream::picture_before(sound.len() as u64, 1880, |at| Some(sound[(at as usize).min(sound.len())..(at as usize + 1880).min(sound.len())].to_vec())), None);
+}
+
 type Answer = dyn Fn(&str, usize, &mut TcpStream) + Send + Sync;
 
 /// A provider. It is told the path and how many have asked before.
@@ -196,14 +235,24 @@ pub fn recording_a_channel(dir: &Path) {
     let ticks: Vec<(usize, i64)> = stream::moments(&all).collect();
     assert!(ticks.len() > 80 && r.bytes(&done.key) == done.size);
     for (byte, ms) in &ticks {
-        assert_eq!(r.byte_at(&done.key, ms + 50), Some(*byte as u64));
+        assert_eq!(r.picture_at(&done.key, ms + 50), Some((*byte as u64, *ms)));
         for piece in [12, 40] {
             let read = |at: u64| Some(all[at as usize..(at as usize + piece * PACKET).min(all.len())].to_vec());
             assert_eq!(stream::find_moment(ms + 50, all.len() as u64, (piece * PACKET) as u64, read), Some(*byte as u64), "{ms}");
         }
     }
-    assert_eq!((r.byte_at(&done.key, -5), r.byte_at("rec/none", 0)), (Some(0), None));
-    assert_eq!(r.byte_at(&done.key, i64::MAX), ticks.last().map(|t| t.0 as u64));
+    assert_eq!((r.byte_at(&done.key, -5), r.byte_at("rec/none", 0)), (Some((0, 0)), None));
+    let last = ticks.last().unwrap().0 as u64;
+    assert_eq!(r.picture_at(&done.key, i64::MAX).unwrap().0, last);
+    // A player that would miss it there gets it a little earlier, at a whole packet.
+    let early = r.byte_at(&done.key, i64::MAX).unwrap().0;
+    assert!(early < last && early % PACKET as u64 == 0);
+    // A player that goes by parts of the whole keeps the size that it was told.
+    let (now, size) = r.address_now(&done.key).unwrap();
+    assert!(size == done.size && ask(&now, "").1 == all);
+    let less = now.replace(&format!("-{size}."), &format!("-{}.", 150 * PACKET));
+    let (head, part) = ask(&less, &format!("Range: bytes={}-\r\n", 90 * PACKET));
+    assert!(head.contains(&format!("/{}\r", 150 * PACKET)) && part == all[90 * PACKET..150 * PACKET], "{head}");
     // Any place in it, also across two files, and nowhere else.
     for (from, to) in [(0, 9), (100 * PACKET - 50, 100 * PACKET + 50), (250 * PACKET, 420 * PACKET)] {
         let (head, part) = ask(&address, &format!("Range: bytes={from}-{to}\r\n"));

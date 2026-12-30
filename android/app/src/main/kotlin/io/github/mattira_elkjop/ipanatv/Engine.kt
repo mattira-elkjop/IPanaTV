@@ -194,7 +194,8 @@ class Vlc(context: Context, view: SurfaceView, link: String, from: Long, ahead: 
     private fun arrived(p: MediaPlayer, time: Long): Boolean {
         if (aim < 0) return true
         if (aimed == 0L) go(p, aim)
-        else if (kotlin.math.abs(aim - time) < 5000 || SystemClock.elapsedRealtime() - aimed > 20_000) aim = -1
+        // It begins with the whole picture before it, or with the first of all.
+        else if (time - aim in -15_000..(if (aim < 15_000) 15_000 else 5000) || SystemClock.elapsedRealtime() - aimed > 20_000) aim = -1
         return aim < 0
     }
 
@@ -243,10 +244,11 @@ class Vlc(context: Context, view: SurfaceView, link: String, from: Long, ahead: 
                     }
                 }
             }
-            val media = Media(vlc, Uri.parse(link))
+            bytes = byteAt?.invoke(-1) ?: 0
+            // The size is agreed on, because a part of the whole is another place once it has grown.
+            val media = Media(vlc, Uri.parse(if (bytes > 0) link.replace(".ts", "-$bytes.ts") else link))
             media.setHWDecoderEnabled(true, false)
             media.addOption(":network-caching=$ahead")
-            bytes = byteAt?.invoke(-1) ?: 0
             if (from > 0 && byteAt == null) media.addOption(":start-time=${from / 1000}")
             p.media = media
             media.release()

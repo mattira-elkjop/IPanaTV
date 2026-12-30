@@ -72,7 +72,10 @@ fn shift(p: &mut [u8], by: u64) {
 
 /// Whether a player can begin with this packet: it has a whole picture.
 fn whole_picture(p: &[u8]) -> bool {
-    p[3] & 0x20 != 0 && p[4] > 0 && p[5] & 0x40 != 0 && head(p).is_some_and(|at| p[at + 3] & 0xf0 == 0xe0)
+    let Some(at) = head(p).filter(|at| p[at + 3] & 0xf0 == 0xe0) else { return false };
+    let marked = p[3] & 0x20 != 0 && p[4] > 0 && p[5] & 0x40 != 0;
+    // Not every provider marks them, but what describes the picture comes just before: in H.264, HEVC and MPEG-2.
+    marked || p[at + 9..].windows(4).any(|w| w[..3] == [0, 0, 1] && [0x67, 0x27, 0x47, 0x40, 0x42, 0xb3].contains(&w[3]))
 }
 
 #[derive(Default)]
@@ -190,6 +193,36 @@ pub fn find_moment(ms: i64, size: u64, piece: u64, read: impl Fn(u64) -> Option<
     }
     let last = moments(&read(from)?).take_while(|(_, t)| *t <= ms).last();
     Some(from + last.map_or(0, |(byte, _)| byte as u64))
+}
+
+/// The last whole picture before this byte, or else the first of all, if it is not too far: a player that begins
+/// anywhere else shows nothing until the next one comes, which can take ten seconds.
+pub fn picture_before(byte: u64, piece: u64, read: impl Fn(u64) -> Option<Vec<u8>>) -> Option<u64> {
+    // A recording mostly begins between two, so there is none before its first moments.
+    let first = |b: Vec<u8>| b.chunks_exact(PACKET).position(|p| p[0] == 0x47 && whole_picture(p));
+    let mut to = byte;
+    // In 4K so much is about ten seconds.
+    while to > 0 && byte - to < 40_000_000 {
+        let from = to.saturating_sub(piece);
+        let b = read(from)?;
+        let b = &b[..b.len().min((to - from) as usize)];
+        if let Some(n) = b.chunks_exact(PACKET).rposition(|p| p[0] == 0x47 && whole_picture(p)) {
+            return Some(from + (n * PACKET) as u64);
+        }
+        to = from;
+    }
+    let mut from = 0;
+    while to == 0 && from < 40_000_000 {
+        let b = read(from)?;
+        if b.is_empty() {
+            break;
+        }
+        if let Some(n) = first(b) {
+            return Some(from + (n * PACKET) as u64);
+        }
+        from += piece;
+    }
+    None
 }
 
 /// How long a recording is, in milliseconds, by the last tick near its end.

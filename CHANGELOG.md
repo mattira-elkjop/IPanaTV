@@ -8,6 +8,9 @@
   - Two at the same time are noticed when you plan the second one
   - It begins some minutes before the programme and ends some after it, as you choose in Settings. If the TV guide moves the programme, the recording moves along
   - **Recordings** lists what is planned, and tells what was missed, and why. If the chosen drive is not there, the usual folder is used
+- **Skipping in a recording works on Windows.** The picture could stay black or stand still after a skip although the time went on, with channels that send a whole picture only every few seconds. Now a recording goes on from the whole picture just before that moment
+  - A recording is resumed where you left it. It began from its start again
+  - "Buffering…" stays until it really goes on, and if a recording still stands still after a skip, it is opened again there by itself
 - **A category of your own stays where you made it.** One made under Series no longer shows up under Live and Movies too
   - The ones you have are placed by what is in them. One with both films and series is shown in both. An empty one is shown everywhere until you put the first title into it
   - The same name can be used under each, for different categories

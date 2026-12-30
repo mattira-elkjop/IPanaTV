@@ -27,11 +27,19 @@ impl Playing {
         matches!(self.origin, Origin::Link(_)) && !self.relayed && !ipanatv_core::recorder::is_key(&self.key)
     }
 
-    /// The place of a moment as a part of the whole, for a recording in several files.
-    fn place(&self, ms: i64, recorder: &Recorder) -> Option<f32> {
-        let several = self.size > 0 && !self.live && matches!(self.origin, Origin::Link(_));
-        let byte = several.then(|| recorder.byte_at(&self.key, ms)).flatten()?;
-        Some((byte as f64 / self.size as f64).min(0.999) as f32)
+    /// The place of a moment in a recording as a part of the whole. The engine does not begin one at a
+    /// time, and what it finds by the time can be in the middle of a picture. Also the moment that is there.
+    fn place(&self, ms: i64, recorder: &Recorder) -> Option<(f32, i64)> {
+        if self.size == 0 || self.live {
+            return None;
+        }
+        let (byte, its) = recorder.byte_at(&self.key, ms)?;
+        Some(((byte as f64 / self.size as f64).min(0.999) as f32, its))
+    }
+
+    /// It is to go on from there, which takes a moment.
+    fn jump(&mut self, ms: i64) {
+        (self.target, self.landed) = (Some((ms, Instant::now())), None);
     }
 }
 
@@ -104,12 +112,14 @@ pub struct Playing {
     relayed: bool,
     /// How long the recording was when it was opened, in milliseconds. The engine knows no more of it.
     opened: i64,
-    /// Its size then, in bytes.
+    /// Its size then, in bytes. 0 if it is no recording.
     size: u64,
     pub(crate) position: i64,
     pub(crate) length: i64,
     /// Shown position while the slider is dragged, or until a jump has taken effect.
     pub(crate) target: Option<(i64, Instant)>,
+    /// Where the engine says it is since that jump. It plays once it goes on from there.
+    landed: Option<i64>,
     saved: Instant,
     retries: u32,
     retry_at: Option<Instant>,
@@ -174,7 +184,7 @@ impl App {
             replay: ipanatv_core::past::read_key(&key).map(|_| 0),
             relayed: false, opened: 0, size: 0, id: 0, key, title, live, origin, length, fullscreen,
             position: resume.unwrap_or(0),
-            target: None, saved: time, retries: 0, retry_at: None, good_since: None, message: None,
+            target: None, landed: None, saved: time, retries: 0, retry_at: None, good_since: None, message: None,
             flow: media::Flow::new(time), ahead: None, lighter: None,
             paused_live: false, tracks: false, list: false, subtitle_set: false, audio_set: false, subtitle_delay: 0, sound_delay: 0,
             shaped: Default::default(), mouse: time, placed: [0; 4],
@@ -225,14 +235,15 @@ impl App {
     fn open_at(&mut self, past: Option<crate::library::Replay>) {
         self.next_id += 1;
         // It can have got another part meanwhile.
-        let recording = self.playing.as_ref().and_then(|p| self.recording_source(&p.key));
+        let recording = self.playing.as_ref().and_then(|p| self.recording_now(&p.key));
         let Some(p) = &mut self.playing else { return };
         if let Some(r) = past {
             (p.origin, p.replay) = (Origin::Link(r.url), Some(r.from));
         }
+        p.size = recording.as_ref().map_or(0, |r| r.1);
         match recording {
-            Some(Source::File(f)) => p.origin = Origin::File(f),
-            Some(Source::Link(l)) => p.origin = Origin::Link(l),
+            Some((Source::File(f), _)) => p.origin = Origin::File(f),
+            Some((Source::Link(l), _)) => p.origin = Origin::Link(l),
             None => {}
         }
         (p.id, p.retry_at, p.good_since, p.paused_live) = (self.next_id, None, None, false);
@@ -244,13 +255,14 @@ impl App {
             Origin::File(f) => Source::File(f),
         };
         p.relayed = p.live && self.lib.recorder.records(&p.key);
-        (p.opened, p.size) = (self.lib.recorder.length(&p.key), self.lib.recorder.bytes(&p.key));
-        let start = if p.live || p.replay.is_some() { 0 } else { p.position };
+        p.opened = self.lib.recorder.length(&p.key);
+        // In a recording it is brought to its place as soon as it plays.
+        let start = if p.live || p.replay.is_some() || p.size > 0 { 0 } else { p.position };
         let rate = if p.live { 1.0 } else { self.rate };
         let delays = Command::Delays(p.subtitle_delay, p.sound_delay);
         p.flow.interrupted(Instant::now());
         let id = p.id;
-        let buffer = if p.live { p.ahead.map_or(self.lib.settings.live_buffer, |a| a.0) } else { self.lib.settings.film_buffer };
+        let buffer = if p.live { p.ahead.map_or(self.lib.settings.live_buffer, |a| a.0) } else if p.size > 0 { 1.0 } else { self.lib.settings.film_buffer };
         let listen = !p.live && p.replay.is_none() && self.lib.settings.skip_intro;
         self.send(delays);
         self.send(Command::Rate(rate));
@@ -326,7 +338,7 @@ impl App {
         let ms = ms.clamp(0, (p.length - 2_000).max(0));
         let ms = if there < 1.0 { ms.min((p.length as f64 * there) as i64 - 30_000).max(0) } else { ms };
         let before = std::mem::replace(&mut p.position, ms);
-        p.target = Some((ms, Instant::now()));
+        p.jump(ms);
         p.flow.interrupted(Instant::now());
         if p.replay.is_some() {
             let key = p.key.clone();
@@ -337,8 +349,11 @@ impl App {
         if p.opened > 0 && p.length > p.opened && ms > p.opened - 5_000 {
             return self.open_at(None);
         }
-        let to = p.place(ms, &self.lib.recorder).map_or(Command::Seek(ms), Command::Place);
-        self.send(to);
+        let to = p.place(ms, &self.lib.recorder);
+        if let Some((_, its)) = to {
+            p.jump(its);
+        }
+        self.send(to.map_or(Command::Seek(ms), |(part, _)| Command::Place(part)));
     }
 
     fn change_volume(&mut self, by: i32) {
@@ -445,9 +460,12 @@ impl App {
             State::Playing | State::Paused => {
                 if p.good_since.is_none() && (s.time > 0 || s.state == State::Paused) {
                     (p.good_since, p.message) = (Some(Instant::now()), None);
-                    // The engine can't begin such a one where it should.
-                    if p.position > 5_000 && let (Some(place), Some(player)) = (p.place(p.position, &self.lib.recorder), &self.player) {
-                        p.target = Some((p.position, Instant::now()));
+                    // The engine can't begin such a one where it should. At the beginning there can be
+                    // some seconds without a picture.
+                    if recorded && let (Some((place, its)), Some(player)) = (p.place(p.position, &self.lib.recorder), &self.player)
+                        && (p.position > 5_000 || its > 1_500)
+                    {
+                        p.jump(its);
                         player.send(Command::Place(place));
                     }
                 }
@@ -496,9 +514,21 @@ impl App {
                 } else if s.length > 0 && p.replay.is_none() {
                     p.length = s.length;
                 }
-                // Until a jump has taken effect the engine still reports the old position.
-                if p.target.is_some_and(|(ms, at)| (s.time + p.replay.unwrap_or(0) - ms).abs() < 5_000 || p.replay.is_some() && s.time > 0 || at.elapsed() > Duration::from_secs(20)) {
-                    p.target = None;
+                // Until a jump has taken effect the engine still reports the old position. It also tells
+                // the new one before anything plays there, so it has to go on from it.
+                if let Some((ms, at)) = p.target {
+                    let off = s.time + p.replay.unwrap_or(0) - ms;
+                    let near = off.abs() < 5_000 || p.replay.is_some() && s.time > 0;
+                    let moves = near && *p.landed.get_or_insert(s.time) != s.time;
+                    if recorded && !moves && s.state == State::Playing && at.elapsed() > Duration::from_secs(8) && p.retries < 3 {
+                        // It stands still there. Opened anew it goes on.
+                        p.retries += 1;
+                        p.position = ms;
+                        return self.open();
+                    }
+                    if moves || near && s.state == State::Paused || at.elapsed() > Duration::from_secs(20) {
+                        p.target = None;
+                    }
                 }
                 if p.target.is_none() && s.time > 0 && !p.live {
                     p.position = s.time + p.replay.unwrap_or(0);
@@ -1053,7 +1083,7 @@ impl App {
                 ui.spacing_mut().slider_width = (ui.available_width() - 66.0).max(60.0);
                 let slider = ui.add_enabled(length > 0, Slider::new(&mut value, 0.0..=(length as f64 / 1000.0).max(1.0)).show_value(false).trailing_fill(true));
                 if slider.dragged() || slider.changed() {
-                    p.target = Some(((value * 1000.0) as i64, Instant::now()));
+                    p.jump((value * 1000.0) as i64);
                 }
                 if slider.drag_stopped() || (slider.changed() && !slider.dragged()) {
                     jump = p.target.map(|t| t.0);

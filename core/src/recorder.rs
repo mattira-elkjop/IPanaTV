@@ -457,6 +457,13 @@ impl Recorder {
         self.door(&format!("file/{}.ts", key.rsplit('/').next()?))
     }
 
+    /// The same for a player that goes to a part of the whole: what is recorded later does not change
+    /// this one, or it would come to another place. Also how many bytes it has.
+    pub fn address_now(&self, key: &str) -> Option<(String, u64)> {
+        let size = self.bytes(key);
+        Some((self.address(key)?.replace(".ts", &format!("-{size}.ts")), size))
+    }
+
     /// Where it gets the channel from that is being recorded, at the live moment.
     pub fn live_address(&self, channel: &str) -> Option<String> {
         self.job().filter(|j| j.channel == channel && !j.stop.load(Ordering::Relaxed))?;
@@ -468,9 +475,16 @@ impl Recorder {
         self.get(key).map_or(0, |r| r.files().map(|f| std::fs::metadata(f).map_or(0, |m| m.len() / PACKET as u64 * PACKET as u64)).sum())
     }
 
-    /// The byte at which a moment of a recording begins, for players that can't find it themselves. The
-    /// picture is not equally heavy all the time, so the clock inside is looked at.
-    pub fn byte_at(&self, key: &str, ms: i64) -> Option<u64> {
+    /// The byte from which a player shows a moment of a recording, for those that can't find it
+    /// themselves. The picture is not equally heavy all the time, so the clock inside is looked at.
+    /// Also tells which moment that is.
+    pub fn byte_at(&self, key: &str, ms: i64) -> Option<(u64, i64)> {
+        // VLC misses a whole picture that is right where it lands, and shows none until the next.
+        self.picture_at(key, ms).map(|(b, ms)| (b.saturating_sub(65_536 / PACKET as u64 * PACKET as u64), ms))
+    }
+
+    /// The byte at which the whole picture for a moment begins, and its own moment.
+    pub(crate) fn picture_at(&self, key: &str, ms: i64) -> Option<(u64, i64)> {
         const PIECE: u64 = 2048 * PACKET as u64;
         let r = self.get(key)?;
         let sizes: Vec<(PathBuf, u64)> = r.files().map(|f| { let n = std::fs::metadata(&f).map_or(0, |m| m.len()); (f, n - n % PACKET as u64) }).collect();
@@ -492,7 +506,11 @@ impl Recorder {
             }
             Some(piece)
         };
-        stream::find_moment(ms, sizes.iter().map(|s| s.1).sum(), PIECE, read)
+        let byte = stream::find_moment(ms, sizes.iter().map(|s| s.1).sum(), PIECE, &read)?;
+        // The packet at the moment itself can be the one.
+        let byte = stream::picture_before(byte + PACKET as u64, PIECE, &read).unwrap_or(byte);
+        let its = stream::moments(&read(byte)?).next().map_or(ms, |m| m.1);
+        Some((byte, its))
     }
 
     /// How long a recording is by now, in milliseconds.
@@ -544,10 +562,12 @@ impl Recorder {
             return if method == "HEAD" { Ok(()) } else { self.serve_live(guest, &job) };
         }
         let number = what.strip_prefix("file/").and_then(|w| w.strip_suffix(".ts")).unwrap_or("");
+        // It can say how much of it is wanted.
+        let (number, most) = number.split_once('-').map_or((number, None), |(n, m)| (n, m.parse::<u64>().ok()));
         let found = lock(&self.0.list).iter().find(|r| !number.is_empty() && r.key.rsplit('/').next() == Some(number)).cloned();
         let Some(r) = found else { return guest.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n") };
         let sizes: Vec<(PathBuf, u64)> = r.files().map(|f| { let n = std::fs::metadata(&f).map_or(0, |m| m.len()); (f, n - n % PACKET as u64) }).collect();
-        let all: u64 = sizes.iter().map(|s| s.1).sum();
+        let all = sizes.iter().map(|s| s.1).sum::<u64>().min(most.unwrap_or(u64::MAX));
         let (from, to) = match range.as_deref().and_then(|r| read_range(r, all)) {
             Some((from, to)) if from >= all || to < from => return guest.write_all(format!("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{all}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()),
             Some(r) => r,

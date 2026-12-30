@@ -796,7 +796,7 @@ export! {
         let key = text(&mut env, &key);
         // Reading can take a moment, and nobody else shall wait for it.
         let recorder = with(|tv| tv.lib.recorder.clone());
-        if position < 0 { recorder.bytes(&key) as jlong } else { recorder.byte_at(&key, position).map_or(-1, |b| b as jlong) }
+        if position < 0 { recorder.bytes(&key) as jlong } else { recorder.byte_at(&key, position).map_or(-1, |b| b.0 as jlong) }
     }
 }
 
