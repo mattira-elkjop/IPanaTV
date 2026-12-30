@@ -103,7 +103,7 @@ pub(crate) enum Do {
 
 /// When this one has to end. One that comes right after it takes the minutes after the programme, but
 /// never a part of the programme itself.
-fn end_of(plans: &[Plan], p: &Plan) -> i64 {
+pub(crate) fn end_of(plans: &[Plan], p: &Plan) -> i64 {
     let next = plans.iter().filter(|o| o.id != p.id && o.is_waiting() && !o.trial && (o.start, o.id) > (p.start, p.id)).map(Plan::from).min();
     next.map_or(p.until(), |n| p.until().min(p.stop.max(n)))
 }
@@ -146,12 +146,12 @@ pub(crate) fn step(plans: &mut Vec<Plan>, time: i64, running: Option<(String, St
     if let Some(p) = plans.iter().find(|p| p.trial && p.is_waiting() && p.from() <= time) {
         return Some(Do::Trial(p.id));
     }
-    let due = plans.iter_mut().filter(|p| !p.trial && p.is_waiting() && p.from() <= time && p.again <= time).min_by_key(|p| (p.start, p.id))?;
+    let due = plans.iter_mut().filter(|p| !p.trial && p.is_waiting() && p.from() <= time && p.again <= time);
     if let Some((_, name)) = running {
-        due.why = format!("{name} was being recorded at that time");
+        due.for_each(|p| p.why = format!("{name} was being recorded at that time"));
         return None;
     }
-    Some(Do::Start(due.id))
+    due.min_by_key(|p| (p.start, p.id)).map(|p| Do::Start(p.id))
 }
 
 /// What a player has to know, each time that it asks.
@@ -199,6 +199,7 @@ struct Inner {
     /// The app is closing.
     paused: AtomicBool,
     alive: Mutex<bool>,
+    turn: Mutex<()>,
     poke: Condvar,
     /// Calls the screen, which may be hidden.
     wake: Mutex<Option<Box<dyn Fn() + Send>>>,
@@ -270,6 +271,10 @@ impl Schedule {
         Self(Arc::new(Inner { recorder, plans: Mutex::new(plans), ..Default::default() }))
     }
 
+    pub fn recorder(&self) -> &Recorder {
+        &self.0.recorder
+    }
+
     /// Makes sure that somebody looks after them, as long as there are any.
     fn ensure(&self) {
         let mut alive = lock(&self.0.alive);
@@ -315,6 +320,8 @@ impl Schedule {
     }
 
     pub(crate) fn tick(&self, time: i64) {
+        // Two at once would begin the same recording twice.
+        let _turn = lock(&self.0.turn);
         if self.0.paused.load(Ordering::Relaxed) {
             return;
         }
@@ -414,6 +421,10 @@ impl Schedule {
     }
     pub fn get(&self, id: i64) -> Option<Plan> {
         lock(&self.0.plans).iter().find(|p| p.id == id).cloned()
+    }
+    /// Whether this recording comes from a plan.
+    pub fn is_planned(&self, key: &str) -> bool {
+        lock(&self.0.plans).iter().any(|p| matches!(&p.state, State::Running(k) if k == key))
     }
     /// The plan for a programme of a channel, if there is one.
     pub fn of(&self, channel: &str, start: i64) -> Option<i64> {
@@ -597,7 +608,7 @@ impl Schedule {
         self.save(true);
     }
 
-    fn change(&self, id: i64, change: impl FnOnce(&mut Plan)) {
+    pub(crate) fn change(&self, id: i64, change: impl FnOnce(&mut Plan)) {
         if let Some(p) = lock(&self.0.plans).iter_mut().find(|p| p.id == id) {
             change(p);
         }

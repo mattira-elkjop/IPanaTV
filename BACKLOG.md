@@ -17,6 +17,15 @@ These would send something to an outside service, or fit a TV better than a comp
 - Matching the screen's refresh rate to the video
 - Stalker portals, an external player, and changing the User-Agent
 
+## When the app is more or less finished
+- **Easy to install on every device, from here alone**. No app stores to begin with: their tests and reviews are a lot of work. The README is rewritten for people who have never installed an app by hand:
+  - At its top, one link for each device that always gets the newest file: Windows, Android TV, Android phones and tablets, and Samsung and LG TVs if there are versions for them
+  - Below, step by step for each device, with pictures: how to get the file onto it, what to allow, what the warnings mean, and how it is updated. Without a keyboard or a computer wherever that is possible
+  - GitHub's `releases/latest/download/<name>` always leads to the newest release, but only if the file has the same name in each. Now the version is in the names. Names such as `IPanaTV-Windows.zip` would do, and the installed Windows versions still find their updates by them
+  - An address short enough to type with a remote control, or a QR code, for the TV versions
+  - Samsung: packages are `.wgt` for web apps and `.tpk` for others. A TV takes one only with a certificate that names that TV, in developer mode and from a computer, see [the findings](#findings-on-tizen). So everybody has to sign it for their own TV: to find out is whether a small guided tool can do that. Tizen Studio is large and has a licence of its own, so it is linked to, not kept here
+  - LG: to find out. Its developer mode is known to switch itself off after a while, which would have to be said plainly
+
 ## Plan for recording
 Asked for by the owner: a recording that has been started or scheduled must happen, whatever the device's own settings for sleep, automatic switching off and saving power are.
 

@@ -11,8 +11,9 @@ use crate::names::{Names, Wanted};
 use crate::order::{self, Loved, Only, Order, Sort};
 use crate::ratings::{self, Ratings};
 use crate::recorder::{self, How, Order as Recorded};
+use crate::schedule::{self, State, Word};
 use crate::skip::{Chapter, Part, Skip};
-use crate::store::{self, Follow, LIVE_BUFFERS, RECORD_MORE, REFRESH_HOURS, Reminder, SHIFT_MOST, SHIFT_STEP, Watched, refresh_name, shift_name};
+use crate::store::{self, Follow, LIVE_BUFFERS, RECORD_BEFORE, RECORD_MORE, REFRESH_HOURS, Reminder, SHIFT_MOST, SHIFT_STEP, Watched, refresh_name, shift_name};
 use crate::sync::{self, Change, Sync};
 use crate::themes::{Colours, THEMES};
 use crate::{now, shows, subscription, when};
@@ -173,18 +174,21 @@ enum What {
     LockApp,
     Sync,
     RecordTo,
+    RecordBefore,
     RecordMore,
+    RecordAwake,
+    RecordTrial,
 }
 
 /// The settings in their order, by page.
-const SETTINGS: [What; 41] = [
+const SETTINGS: [What; 44] = [
     What::Heading("Appearance"), What::Colours, What::Size, What::Covers, What::Details,
     What::Heading("Playback"), What::StartLast, What::Next, What::Intro, What::Buffer,
     What::Heading("Channels and guide"), What::Tidy, What::Recent, What::HideNew, What::Shift,
     What::Heading("Covers and texts"), What::Images, What::Descriptions, What::Find, What::Ages, What::Region,
     What::Note("These need no account and no key. TVmaze, Wikipedia and Wikidata"), What::Note("are sent the names of titles that you look at, and nothing else."),
     What::Tmdb, What::Scores, What::Omdb,
-    What::Heading("Recordings"), What::RecordTo, What::RecordMore,
+    What::Heading("Recordings"), What::RecordTo, What::RecordBefore, What::RecordMore, What::RecordAwake, What::RecordTrial,
     What::Note("Hold OK on a channel and choose Record. A drive on the USB port has more"), What::Note("room than this device. Removing the app deletes recordings, there too."),
     What::Heading("Playlists"), What::Refresh,
     What::Heading("Backup and sync"), What::Sync,
@@ -267,6 +271,14 @@ pub enum Deed {
     /// Records a channel: its number, the programme, and until when, or 0. `sure` if it may end what plays.
     Record { item: usize, title: String, until: i64, sure: bool },
     RecordUntil(i64),
+    /// Records it when it comes: the channel, its programme or nothing, and from when until when.
+    Plan { item: usize, title: String, start: i64, stop: i64, sure: bool },
+    /// The same instead of what is planned for that time.
+    PlanInstead(Vec<i64>, Box<Deed>),
+    /// The menus for a time of the user's own: the day, the hour, the minute, and how long.
+    When(usize, u8, i64),
+    Unplan(i64),
+    PlanBoth(i64),
     StopRecording,
     /// Deletes a recording with its files.
     Erase(String),
@@ -406,6 +418,16 @@ fn question(asked: &Asked) -> Question {
 }
 
 /// How a recording is doing, in a line.
+/// What the screen has to do about what is planned.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Soon {
+    Nothing,
+    /// Show the menu under this heading.
+    Asks(String),
+    /// Let go of the connection, and tell the schedule. If true, what plays goes on from the recording.
+    MakeWay(i64, bool),
+}
+
 pub fn status_of(r: &recorder::Recording, s: &recorder::Status) -> String {
     let mut all = vec![data::clock(s.length), recorder::size(s.size)];
     if !s.problem.is_empty() {
@@ -488,6 +510,7 @@ impl Tv {
         if !matches!(self.lib.view, View::Show(_)) {
             self.back = None;
         }
+        self.lib.update_plans(&self.guide);
         self.update();
         self.row_of(key).unwrap_or(0)
     }
@@ -529,6 +552,7 @@ impl Tv {
         self.guide = guide;
         self.guide_tried = Some(Instant::now());
         self.news += 1;
+        self.lib.update_plans(&self.guide);
         if let Some(t) = &mut self.texts {
             t.clear();
         }
@@ -695,7 +719,7 @@ impl Tv {
         if !live && (self.lib.next_in(self.lib.section()) > 0 || self.lib.view == View::Next) {
             all.push(Spot::Next);
         }
-        if live && (self.lib.recorder.count() > 0 || self.lib.view == View::Recordings) {
+        if live && (self.lib.count_recordings() > 0 || self.lib.view == View::Recordings) {
             all.push(Spot::Recordings);
         }
         all.push(Spot::All);
@@ -753,7 +777,7 @@ impl Tv {
                 self.spots().into_iter().map(|s| match s {
                     Spot::Begun => Side { news: section != Section::Live && !lib.news().is_empty(), ..entry(if section == Section::Live { "Recent channels" } else { "Continue" }, 0) },
                     Spot::Next => entry("Watch next", lib.next_in(section)),
-                    Spot::Recordings => entry("Recordings", lib.recorder.count()),
+                    Spot::Recordings => entry("Recordings", lib.count_recordings()),
                     Spot::All => entry(all, lib.titles(section)),
                     Spot::Loved => Side { news: section != Section::Live && lib.favourite_news(), ..entry("Favourites", self.loved()) },
                     Spot::Own(name) => Side { name, note: "Yours".into(), news: false },
@@ -1014,6 +1038,21 @@ impl Tv {
             let (item, start) = (self.lib.aired[n].item, self.lib.aired[n].start);
             return self.about_channel(item, Some(start), whole);
         }
+        if let Row::Plan(n) = row {
+            let p = &self.lib.plans[n];
+            let mut facts = vec![format!("{}, {} to {}", when(p.start, "%A %d %B"), when(p.start, "%H:%M"), when(p.stop, "%H:%M"))];
+            if !p.trial {
+                facts.insert(0, p.name.clone());
+            }
+            let place = self.places.iter().find(|o| o.1 == p.folder).map_or_else(|| p.folder.display().to_string(), |o| o.0.clone());
+            let text = match &p.state {
+                State::Missed(why) => format!("It was not recorded: {why}."),
+                State::Told(what) => format!("{what}."),
+                _ if p.trial => "Turn the device off as you usually do, before that time. If it wakes up by itself, planned recordings work also while it is off. Nothing is recorded, and nothing plays.".into(),
+                _ => format!("It is recorded from {} to {}, also if the app is closed or the device sleeps.\nIt goes to: {place}", when(p.from(), "%H:%M"), when(p.until(), "%H:%M")),
+            };
+            return About { title: p.title().into(), facts: facts.join("  ·  "), text, ..Default::default() };
+        }
         if let Some(r) = self.recording_at(r) {
             let mut facts = vec![r.name.clone(), when(r.start, "%A %d %B, %H:%M")];
             // Of one that is running, the line at the bottom tells it as it grows.
@@ -1154,6 +1193,10 @@ impl Tv {
                 Some(Then::Menu)
             }
             Row::Show(n) => Some(Then::Opened(self.open_show(n, row))),
+            Row::Plan(_) => {
+                self.offers = self.offers_of_row(row);
+                Some(Then::Menu)
+            }
             _ => Some(Then::Play(row, false)),
         }
     }
@@ -1217,7 +1260,59 @@ impl Tv {
     }
 
     fn record_folder(&self) -> PathBuf {
-        self.lib.record_folder(&self.places.first().map_or_else(|| store::folder().join("recordings"), |p| p.1.clone()))
+        self.lib.record_folder(&self.usual_folder())
+    }
+    fn usual_folder(&self) -> PathBuf {
+        self.places.first().map_or_else(|| store::folder().join("recordings"), |p| p.1.clone())
+    }
+
+    /// Ask this often, with what plays: whether something that is planned begins soon. If there is a
+    /// question, the menu has what can be done, and without an answer it is recorded.
+    pub fn planned(&mut self, playing: &str) -> Soon {
+        if let Some(told) = self.lib.schedule.take_news() {
+            self.note = told;
+        }
+        if self.lib.schedule.take_changed() {
+            self.news += 1;
+            if self.lib.view == View::Recordings {
+                self.update();
+            }
+        }
+        match self.lib.schedule.ask(playing, self.lib.account.connections < 2) {
+            Word::Nothing => Soon::Nothing,
+            Word::MakeWay(id, same) => Soon::MakeWay(id, same),
+            Word::Soon(plan, ends) => {
+                let at = when(plan.from(), "%H:%M");
+                let offer = |name: String, what: Deed| Offer { name, what };
+                let not = offer("Do not record it".into(), Deed::Unplan(plan.id));
+                let (text, offers) = match self.lib.recorder.running() {
+                    Some((r, _)) if !self.lib.schedule.is_planned(&r.key) => {
+                        let text = format!("{} is to be recorded at {at}, but {} is being recorded", plan.title(), r.title);
+                        (text, vec![offer(format!("Go on with {}. The other begins when it ends", r.title), Deed::Stay), offer(format!("End it at {at}, and record {}", plan.title()), Deed::RecordUntil(plan.from())), not])
+                    }
+                    _ if ends => {
+                        let mut all = vec![offer(format!("Record it. What plays ends at {at}"), Deed::Stay)];
+                        if let Some(n) = self.lib.find(&plan.channel) {
+                            all.push(offer(format!("Watch {} now, while it is recorded", plan.name), Deed::Channel(n)));
+                        }
+                        all.extend([not, offer("Try both. Most providers allow one stream at a time".into(), Deed::PlanBoth(plan.id))]);
+                        (format!("{} on {} is recorded at {at}", plan.title(), plan.name), all)
+                    }
+                    _ => {
+                        self.note = format!("{} is recorded at {at}", plan.title());
+                        return Soon::Nothing;
+                    }
+                };
+                self.offers = offers;
+                Soon::Asks(text)
+            }
+        }
+    }
+
+    /// What was chosen for recordings also counts for what is planned already.
+    pub fn settle_plans(&self) {
+        let usual = self.usual_folder();
+        self.lib.schedule.configure(&self.lib.record_folder(&usual), &usual, self.lib.settings.record_awake);
     }
 
     /// What has to happen to what plays before `begin_recording`: 0 nothing, 1 it ends for a moment,
@@ -1254,7 +1349,8 @@ impl Tv {
             let more = ends.into_iter().map(|(name, until, _)| Offer { name, what: Deed::RecordUntil(until) }).collect();
             return vec![Offer { name: "Stop recording".into(), what: Deed::StopRecording }, Offer { name: "Record until…".into(), what: Deed::More(more) }];
         }
-        let all = ends.into_iter().map(|(name, until, title)| Offer { name, what: Deed::Record { item, title, until, sure: false } }).collect();
+        let mut all: Vec<Offer> = ends.into_iter().map(|(name, until, title)| Offer { name, what: Deed::Record { item, title, until, sure: false } }).collect();
+        all.push(Offer { name: "At another time…".into(), what: Deed::When(item, 0, 0) });
         vec![Offer { name: RECORD.into(), what: Deed::More(all) }]
     }
 
@@ -1653,6 +1749,10 @@ impl Tv {
         if start > time {
             let on = self.lib.reminds(&self.lib.key_of(Row::Item(item)), start);
             offer(if on { "Do not remind me" } else { "Remind me when it begins" }, Deed::Remind(item, title.into(), start));
+            match self.lib.schedule.of(&self.lib.key_of(Row::Item(item)), start) {
+                Some(id) => offer("Do not record it", Deed::Unplan(id)),
+                None => offer("Record it", Deed::Plan { item, title: title.into(), start, stop, sure: false }),
+            }
         } else if self.lib.can_replay(item, start, time) {
             offer(if stop > time { "Watch it from its beginning" } else { "Watch this programme" }, Deed::Replay(item, title.into(), start, stop));
         }
@@ -1807,6 +1907,14 @@ impl Tv {
         if let Some(pick) = lib.pick_at(r) {
             let whole = matches!(pick, Row::Show(_)) && !matches!(row, Row::Show(_));
             offer(&format!("{}  {}", if lib.is_favourite(pick) { STAR_FULL } else { STAR }, if whole { "Favourite series" } else { "Favourite" }), Deed::Favourite(pick));
+        }
+        if let Row::Plan(n) = row {
+            let p = &lib.plans[n];
+            offer(if !p.is_open() { "Remove from the list" } else if p.trial { "Stop the trial" } else { "Do not record it" }, Deed::Unplan(p.id));
+            if let Some(item) = lib.find(&p.channel) {
+                offer("Watch the channel", Deed::Channel(item));
+            }
+            return all;
         }
         if let Some(rec) = self.recording_at(r) {
             let running = lib.recorder.is_running(&rec.key);
@@ -2220,12 +2328,52 @@ impl Tv {
                 self.order = Some(self.lib.record_order(item, &title, until, self.record_folder()));
                 return Then::Record;
             }
+            Deed::When(item, step, time) => {
+                let next = |all: Vec<(String, i64)>| all.into_iter().map(|(name, t)| Offer { name, what: Deed::When(item, step + 1, t) }).collect();
+                self.offers = match step {
+                    0 => next(library::coming_days(now())),
+                    1 => next(library::hours_from(time)),
+                    2 => next(library::minutes_from(time, now())),
+                    _ => library::LENGTHS.iter().map(|m| Offer { name: format!("{}, until {}", library::length(*m as u32 * 60), when(time + m * 60, "%H:%M")), what: Deed::Plan { item, title: String::new(), start: time, stop: time + m * 60, sure: false } }).collect(),
+                };
+                return if self.offers.is_empty() { Then::Lists(row) } else { Then::Menu };
+            }
+            Deed::Plan { item, title, start, stop, sure } => {
+                let others = self.lib.schedule.clashes(start, stop);
+                if !sure && let Some(first) = others.first() {
+                    let what = format!("{}, {} to {}", first.title(), when(first.start, "%H:%M"), when(first.stop, "%H:%M"));
+                    let what = if others.len() > 1 { format!("{what}, and {} more", others.len() - 1) } else { what };
+                    let again = Deed::Plan { item, title, start, stop, sure: true };
+                    let offer = |name: String, what: Deed| Offer { name, what };
+                    self.offers = vec![
+                        offer(format!("Keep only {what}"), Deed::Stay),
+                        offer("Record this one instead".into(), Deed::PlanInstead(others.iter().filter(|p| p.is_waiting()).map(|p| p.id).collect(), Box::new(again.clone()))),
+                        offer("Plan both. One at a time: the later one begins when the first has ended".into(), again),
+                    ];
+                    return Then::Menu;
+                }
+                let plan = self.lib.plan(item, &title, start, stop, &self.usual_folder());
+                self.note = format!("{} is recorded {}", plan.title(), schedule::moment(start, now()));
+                if let Some(warning) = self.lib.schedule.room_for(&plan) {
+                    self.note += &format!(". {warning}");
+                }
+                self.lib.schedule.add(plan);
+            }
+            Deed::PlanInstead(others, then) => {
+                others.into_iter().for_each(|id| self.lib.schedule.remove(id));
+                return self.does(*then, row);
+            }
+            Deed::Unplan(id) => {
+                self.lib.schedule.remove(id);
+                self.note = "It is not planned any more".into();
+            }
+            Deed::PlanBoth(id) => self.lib.schedule.allow_both(id),
             Deed::RecordUntil(until) => {
-                self.lib.recorder.set_end(until);
+                self.lib.schedule.set_end(until);
                 self.note = if until > 0 { format!("It is recorded until {}", when(until, "%H:%M")) } else { "It is recorded until you stop it".into() };
             }
             Deed::StopRecording => {
-                self.lib.recorder.stop();
+                self.lib.stop_recording();
                 self.lib.recorder.await_end(Duration::from_secs(3));
                 self.news();
             }
@@ -2237,7 +2385,7 @@ impl Tv {
                 Err(e) => self.note = e,
             },
             Deed::Instead(then) => {
-                self.lib.recorder.stop();
+                self.lib.stop_recording();
                 self.lib.recorder.await_end(Duration::from_secs(3));
                 self.news();
                 return self.does(*then, row);
@@ -2292,6 +2440,9 @@ impl Tv {
                 What::Sync => "Sync with Google Drive",
                 What::RecordTo => "Keep recordings on",
                 What::RecordMore => "Go on after the end of a programme",
+                What::RecordBefore => "Begin before a planned programme",
+                What::RecordAwake => "Stay awake for planned recordings",
+                What::RecordTrial => "Try whether this device wakes up",
             };
             if w == What::Sync {
                 return Setting { name, value: Some(if drive::possible() || self.sync.on() { self.sync.status() } else { "Not in this version".into() }) };
@@ -2354,6 +2505,9 @@ impl Tv {
             What::LockApp => on(s.lock_app && self.lib.has_pin()),
             What::Sync => (vec![], None),
             What::RecordTo => (self.places.iter().map(|p| format!("{}: {}", p.0, recorder::room(&p.1))).collect(), self.places.iter().position(|p| p.1 == self.record_folder())),
+            What::RecordBefore => (RECORD_BEFORE.iter().map(|m| if *m == 0 { "No".into() } else { library::counted(*m as usize, "minute") }).collect(), RECORD_BEFORE.iter().position(|m| *m == s.record_before)),
+            What::RecordAwake => (vec!["No, it wakes up by itself".into(), "From a day before".into()], Some(s.record_awake as usize)),
+            What::RecordTrial => (vec!["In ten minutes".into()], Some(0)),
             What::RecordMore => (RECORD_MORE.iter().map(|m| if *m == 0 { "No".into() } else { format!("{m} minutes") }).collect(), RECORD_MORE.iter().position(|m| *m == s.record_more)),
         }
     }
@@ -2383,12 +2537,15 @@ impl Tv {
             Some(What::Region) if n <= ratings::COUNTRIES.len() => s.region = n.checked_sub(1).map_or(String::new(), |n| ratings::COUNTRIES[n].0.into()),
             Some(What::Shift) if n < shifts().len() => (s.guide_shift, self.news) = (shifts()[n], self.news + 1),
             Some(What::RecordTo) if n < self.places.len() => s.record_folder = if n == 0 { String::new() } else { self.places[n].1.to_string_lossy().into() },
+            Some(What::RecordBefore) if n < RECORD_BEFORE.len() => s.record_before = RECORD_BEFORE[n],
+            Some(What::RecordAwake) => s.record_awake = on,
             Some(What::RecordMore) if n < RECORD_MORE.len() => s.record_more = RECORD_MORE[n],
             Some(What::LockApp) => s.lock_app = on,
             Some(What::Private) => return self.lib.private = on,
             _ => return,
         }
         s.save();
+        self.settle_plans();
         self.sync.soon();
     }
 
@@ -2453,6 +2610,12 @@ impl Tv {
             What::Sync if drive::possible() => {
                 self.asked = Some(Asked::Sync);
                 return Then::Ask;
+            }
+            What::RecordTrial => {
+                let Some(url) = (self.lib.playlist.len() > 0).then(|| self.lib.playlist.item(0).url.to_string()) else { return Then::Settings };
+                self.lib.schedule.try_waking(&url);
+                self.note = "Turn the device off now, as you usually do. After ten minutes it should wake up by itself. The answer is under Live TV, Recordings".into();
+                return Then::Settings;
             }
             // Always a menu, so that the room of each is seen.
             What::RecordTo => {

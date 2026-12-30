@@ -7,6 +7,7 @@ use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
 mod newer;
 mod phone;
 mod recording;
+mod schedule;
 
 const LIST: &str = "\u{feff}#EXTM3U x-tvg-url=\"http://h.test/guide.xml.gz,http://h.test/b.xml\"\r\n\
 #EXTINF:-1 tvg-id=\"One.FI\" tvg-name=\"Sample, One\" tvg-logo=\"http://h.test/one.png\" group-title=\"News, 24h\",Sample, One: Päivä\r\nhttp://h.test:80/user/pass/77\r\n\
@@ -285,6 +286,8 @@ fn storage_is_encrypted() {
     recording::recording_a_channel(&dir);
     recording::recording_in_pieces(&dir);
     recording::recording_on_a_tv(&dir);
+    schedule::planned_for_real(&dir);
+    schedule::planned_on_a_tv(&dir);
     a_tv_with_a_pin_and_the_past();
     categories_have_their_place();
     devices_share_what_was_done(&dir);
@@ -1678,7 +1681,7 @@ fn a_tv_searches_guides_and_goes_on() {
     assert_eq!((a.title.as_str(), a.facts.contains("Channel 11")), ("Two", true));
     // It does not play yet: OK asks what is meant.
     assert_eq!((tv.press(0), tv.press(1)), (None, Some(Then::Menu)));
-    assert_eq!(tv.menu().iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), ["Remind me when it begins", "Watch the channel"]);
+    assert_eq!(tv.menu().iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), ["Remind me when it begins", "Record it", "Watch the channel"]);
     assert_eq!(tv.menu_of_row(1)[0].name, "Remind me when it begins");
     for (n, found) in [(1, 0), (2, 2), (3, 0), (4, 0)] {
         tv.choose_side(n);
@@ -1809,7 +1812,7 @@ fn a_tv_searches_guides_and_goes_on() {
 
 /// Nothing that other tests have saved.
 fn afresh() {
-    for f in ["history", "picks", "settings", "gone", "sync", "recordings"] {
+    for f in ["history", "picks", "settings", "gone", "sync", "recordings", "plans"] {
         for copy in ["dat", "last", "opened", "new", "damaged"] {
             let _ = std::fs::remove_file(store::file(&format!("{f}.{copy}")));
         }
