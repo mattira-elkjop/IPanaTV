@@ -200,6 +200,10 @@ pub struct Settings {
     pub recent: bool,
     /// The app begins with the channel that was watched last.
     pub start_last: bool,
+    /// The screen takes the video's rate, on this device.
+    pub match_rate: bool,
+    /// Another program that can play titles, on this device.
+    pub other_player: String,
     /// Minutes that the TV guide is moved by, where a channel or category has no own.
     pub guide_shift: i32,
     /// Where recordings go. Empty for the usual place.
@@ -223,7 +227,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { accounts: vec![], active: String::new(), volume: 100, background: THEMES[0].1, accent: THEMES[0].2, size: 80, zoom: 100, compact: false, film_list: false, guide_view: false, subtitle: None, images: true, section: Section::Live, side: 0.42, live_buffer: 2.0, film_buffer: 10.0, refresh_hours: 12, next_episode: false, skip_intro: true, audio: None, sort: Sort::Playlist, descending: false, loved: Default::default(), find_covers: false, descriptions: true, tmdb_key: String::new(), ages: false, scores: false, omdb_key: String::new(), region: String::new(), update_check: true, update_auto: false, tidy_names: false, hide_new: false, recent: false, start_last: false, guide_shift: 0, record_folder: String::new(), share_folder: String::new(), shares: vec![], record_more: 5, record_before: 2, record_awake: false, pin: String::new(), lock_app: false, shared: false }
+        Self { accounts: vec![], active: String::new(), volume: 100, background: THEMES[0].1, accent: THEMES[0].2, size: 80, zoom: 100, compact: false, film_list: false, guide_view: false, subtitle: None, images: true, section: Section::Live, side: 0.42, live_buffer: 2.0, film_buffer: 10.0, refresh_hours: 12, next_episode: false, skip_intro: true, audio: None, sort: Sort::Playlist, descending: false, loved: Default::default(), find_covers: false, descriptions: true, tmdb_key: String::new(), ages: false, scores: false, omdb_key: String::new(), region: String::new(), update_check: true, update_auto: false, tidy_names: false, hide_new: false, recent: false, start_last: false, match_rate: false, other_player: String::new(), guide_shift: 0, record_folder: String::new(), share_folder: String::new(), shares: vec![], record_more: 5, record_before: 2, record_awake: false, pin: String::new(), lock_app: false, shared: false }
     }
 }
 
@@ -300,14 +304,17 @@ impl Settings {
         let s: Self = load("settings");
         take_over("settings", &s);
         crate::share::know(&s.shares);
+        crate::net::call_itself(&s.accounts);
         s
     }
     pub fn save(&self) {
         crate::share::know(&self.shares);
+        crate::net::call_itself(&self.accounts);
         save("settings", self);
     }
     pub fn save_after_delete(&self) {
         crate::share::know(&self.shares);
+        crate::net::call_itself(&self.accounts);
         if save("settings", self) {
             drop_copies("settings");
         }

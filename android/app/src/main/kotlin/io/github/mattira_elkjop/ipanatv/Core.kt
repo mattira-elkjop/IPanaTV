@@ -96,6 +96,9 @@ object Core {
     external fun lighter(key: String): String
     /** The byte of a recording at which a moment is, or with -1 how many there are. */
     external fun byteAt(key: String, position: Long): Long
+    external fun rate(video: Float, now: Float, rates: FloatArray): Int
+    external fun agent(url: String, vlc: Boolean): String
+    external fun pictures(times: LongArray): Float
     external fun grown(key: String, position: Long): Long
 
     // Typing on a phone. None of these wait for the lists.

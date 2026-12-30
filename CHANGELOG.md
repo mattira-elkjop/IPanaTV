@@ -1,5 +1,20 @@
 # Changes
 
+## 1.19.0
+
+- **Record to a shared folder in your network**, such as one on a NAS, a router with a drive or another computer. Recordings, **Where they go…**, then **A folder in your network…**
+  - The app connects by itself: nothing has to be set up in Windows. The login is kept encrypted on this device and is never synced
+  - If the folder is away for a while, the recording goes on here and the rest is sent when it is back. The app says so meanwhile
+- **Events that you follow are sorted by the time in their names**, the next one first. Those without a time come after them, as your provider lists them
+- **Match the screen's refresh rate to the video** in full screen: Settings, **Playback**. Films and European channels move more evenly on a screen that has a rate for them. Off until you turn it on
+- **What the app calls itself at your provider** (the User-Agent) can be chosen for each playlist, for providers that let in only certain apps. Only that provider hears it
+- **Play in another program**: choose one in Settings, **Playback**, and it is in the right-click menu of every title
+
+On Android TV also:
+- All of this is here too. The way to a shared folder is chosen from lists, so there is little to type, and that can be typed on a phone. **Play it in another app** is in the menu while something plays. If that app tells where it stopped, your place is kept
+- **Recordings have their own place in the main menu**, below Series, as long as there are any or some are planned
+- **Name and join series by hand**: hold OK on a series
+
 ## 1.18.1
 
 - **Recordings are only under Recordings.** One that you had begun to watch also stood under Continue in Movies. Recordings itself shows how far you are, and goes on from there

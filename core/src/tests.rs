@@ -4,6 +4,7 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
 
+mod called;
 mod newer;
 mod phone;
 mod recording;
@@ -267,6 +268,7 @@ fn storage_is_encrypted() {
     descriptions_from_the_provider();
     names_from_the_provider();
     a_library_goes_on_after_a_refresh();
+    called::a_provider_hears_another_name();
     a_library_names_and_joins_series();
     a_tv_names_and_joins_series();
     a_tv_walks_through_the_lists();

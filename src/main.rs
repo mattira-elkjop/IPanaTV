@@ -20,6 +20,7 @@ mod tests;
 mod timeline;
 mod update;
 mod record;
+mod screen;
 mod vlc;
 mod wake;
 
@@ -60,6 +61,8 @@ enum What {
 }
 
 enum Act {
+    /// Plays this row in another program.
+    Outside(usize),
     /// Opens a series.
     Open(usize),
     Back,
@@ -227,6 +230,7 @@ struct App {
     dialog: Option<series::Dialog>,
     asking: Option<mine::Dialog>,
     recordings: record::Recordings,
+    screen: screen::Screen,
     /// The dialog for a folder in the network.
     network: Option<network::Network>,
     plans: plan::Plans,
@@ -386,6 +390,7 @@ impl App {
             asking: None,
             recordings: Default::default(),
             network: None,
+            screen: Default::default(),
             plans: Default::default(),
             room: None,
             sync: ipanatv_core::sync::Sync::load(),
@@ -947,6 +952,7 @@ impl App {
                 self.selected = Some(row);
                 self.play_recording(self.key_of(self.rows[row]), start);
             }
+            Act::Outside(row) => self.play_outside(row),
             Act::PlayRecording(key, start) => self.play_recording(key, start),
             Act::Record(n, title, until) => self.record(n, &title, until),
             Act::RecordUntil(until) => {
@@ -1229,6 +1235,7 @@ impl eframe::App for App {
             self.note_place();
         }
         let status = self.playing.is_some().then(|| self.player_status());
+        self.match_screen(status.as_ref().map_or(0.0, |s| s.details.frames));
         match &status {
             _ if self.must_unlock() => self.locked_page(ui),
             Some(s) if self.fullscreen() => self.player_full(ui, s),

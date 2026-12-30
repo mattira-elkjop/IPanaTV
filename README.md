@@ -19,11 +19,13 @@ A light IPTV player for Windows 10 and 11 (64-bit). The VLC engine is included, 
 - The times of the TV guide moved for all channels, a category or one channel, and its channel chosen by hand
 - Playback speed, picture shape, and sound and subtitles moved in time
 - Sleep timer
+- The refresh rate of the screen matched to the video in full screen, if you turn it on
+- For providers that need it: what the app calls itself there (the User-Agent). And another player for what you would rather watch in one
 - Sorting by name, what was added last, year and what you watched last
 - The video plays beside the lists, or in full screen with the list over it
-- Follow events, such as the matches of your team, by the words in their names: they are among the favourites for as long as your provider lists them
+- Follow events, such as the matches of your team, by the words in their names: they are among the favourites for as long as your provider lists them, the next one first
 - Watch next: a mark for single films and episodes, which goes by itself when you have watched them to the end
-- Record a channel to a folder or a USB drive, and watch it meanwhile with the same connection
+- Record a channel to a folder, a USB drive or a shared folder in your network, and watch it meanwhile with the same connection
 - Plan recordings from the TV guide or by time. The device may sleep: it is woken for them
 - Missing covers and descriptions, and age ratings, found without any account, if you turn them on
 - On a TV: type long links, logins and passwords on your phone, through a QR code
@@ -46,7 +48,7 @@ Links and logins are encrypted on your computer and are sent only to your own pr
 
 If you turn on **Backup and sync**, the watch history, favourites, what you want to watch next, the words you follow, categories and settings are encrypted with your own password and written to the folder that you choose, or to your Google Drive: one file, `IPanaTV.sync`, and restore points beside it, `IPanaTV before <day>.backup`. The app can reach nothing else in the Drive. Links and logins go along only if you tick that. When you untick it, they are taken out of the file and the restore points too. Nobody can open it without the password, and nobody can bring that back.
 
-**Recordings** are ordinary video files in the folder that you choose. They are not encrypted, so that any player opens them.
+**Recordings** are ordinary video files in the folder that you choose. They are not encrypted, so that any player opens them. The login of a shared folder in your network is kept encrypted on the device where you typed it, and goes only to the device that has the folder.
 
 The [privacy policy](PRIVACY.md) has all of this in detail, also for Google Drive.
 

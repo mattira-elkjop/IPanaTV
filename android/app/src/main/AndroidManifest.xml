@@ -14,8 +14,9 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- VLC and Media3 would add more. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
-    <!-- To see whether the device can choose a file for a backup. -->
+    <!-- To see whether the device can choose a file for a backup, or has another player. -->
     <queries>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:mimeType="video/*" android:scheme="http" /></intent>
         <intent><action android:name="android.intent.action.CREATE_DOCUMENT" /><data android:mimeType="*/*" /></intent>
         <intent><action android:name="android.intent.action.OPEN_DOCUMENT" /><data android:mimeType="*/*" /></intent>
     </queries>

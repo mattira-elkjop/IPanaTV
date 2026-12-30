@@ -606,6 +606,13 @@ fn a_real_share() {
     crate::share::know(std::slice::from_ref(&login));
     println!("{:?}", crate::share::shares(&login).unwrap());
     assert!(crate::share::free(&folder).unwrap() > 0);
+    // One that lets everybody in.
+    if let Ok(open) = std::env::var("IPANATV_SHARE_OPEN") {
+        let v = crate::share::Visit::begin(&open, "", "", true).unwrap();
+        until("the open folder", 20, || v.found().is_some());
+        assert_eq!(v.found(), Some(Ok(vec![])));
+        crate::share::know(std::slice::from_ref(&login));
+    }
     chosen_on_a_tv(&folder, &login, &dir);
     over_the_network(&folder, &dir, &switch);
     std::fs::remove_dir_all(dir).unwrap();
@@ -613,6 +620,8 @@ fn a_real_share() {
 
 /// The way to a folder in the network with the remote: a wrong password first, then down to the folder.
 fn chosen_on_a_tv(folder: &Path, login: &crate::share::Login, dir: &Path) {
+    // The last one may have left something.
+    let folder = &folder.join(std::process::id().to_string());
     use crate::tv::{Then, Tv};
     let mut tv = Tv::default();
     tv.places = vec![("This device".into(), dir.join("here"))];

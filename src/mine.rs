@@ -73,11 +73,12 @@ impl Dialog {
     }
 }
 
+pub const PROGRAMS: &str = "Programs\0*.exe\0\0";
 const KINDS: &str = "Backups of IPanaTV\0*.backup\0All files\0*.*\0\0";
 
 /// Windows' own dialog for a file to open, or to save as `name`.
-fn pick(window: isize, name: Option<&str>) -> Option<std::path::PathBuf> {
-    let filter: Vec<u16> = KINDS.encode_utf16().collect();
+pub fn pick(window: isize, name: Option<&str>, kinds: &str) -> Option<std::path::PathBuf> {
+    let filter: Vec<u16> = kinds.encode_utf16().collect();
     let kind: Vec<u16> = "backup\0".encode_utf16().collect();
     let mut file = [0u16; 2048];
     name.unwrap_or("").encode_utf16().zip(&mut file[..2000]).for_each(|(c, f)| *f = c);
@@ -372,12 +373,12 @@ impl App {
             }
             Ask::Backup => {
                 let bytes = sync::backup(&self.lib, &d.text, d.logins)?;
-                let Some(file) = pick(self.window, Some(&format!("IPanaTV {}.backup", when(now(), "%Y-%m-%d")))) else { return Ok(false) };
+                let Some(file) = pick(self.window, Some(&format!("IPanaTV {}.backup", when(now(), "%Y-%m-%d"))), KINDS) else { return Ok(false) };
                 crate::store::write(&file, &bytes).map_err(|e| format!("It could not be saved: {e}"))?;
                 self.status = "The backup is saved.".into();
             }
             Ask::Restore => {
-                let Some(file) = pick(self.window, None) else { return Ok(false) };
+                let Some(file) = pick(self.window, None, KINDS) else { return Ok(false) };
                 let bytes = crate::store::read(&file).map_err(|e| format!("The file could not be read: {e}"))?;
                 let (change, missing) = sync::restore(&mut self.lib, &d.text, &bytes)?;
                 self.status = match missing.first() {

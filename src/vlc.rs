@@ -554,6 +554,11 @@ fn work(window: isize, inbox: mpsc::Receiver<Command>, shared: &Mutex<Status>, l
                             (api.media_add_option)(media, text(&format!(":start-time={}", start / 1000)).as_ptr());
                         }
                         (api.media_add_option)(media, text(&format!(":network-caching={}", (buffer.clamp(0.3, 60.0) * 1000.0) as u32)).as_ptr());
+                        if let Source::Link(l) = &source
+                            && let Some(name) = ipanatv_core::net::called_at(l)
+                        {
+                            (api.media_add_option)(media, text(&format!(":http-user-agent={}", ipanatv_core::net::for_vlc(&name))).as_ptr());
+                        }
                         (api.media_player_stop)(player);
                         if let Some(c) = ear {
                             c.meter(player, listen);

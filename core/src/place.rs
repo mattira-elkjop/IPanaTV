@@ -17,6 +17,11 @@ const BLOCK: usize = 512 * 1024;
 /// No file gets longer where drives are formatted in the usual way (FAT32).
 const LONGEST: u64 = u32::MAX as u64 - 8_000_000;
 
+/// Tests don't have the time that a network gets.
+fn secs(n: u64) -> Duration {
+    Duration::from_millis(n * if cfg!(test) { 100 } else { 1000 })
+}
+
 /// Whether a folder is reached over the network.
 pub fn far(path: &Path) -> bool {
     #[cfg(test)]
@@ -80,7 +85,7 @@ fn known(path: &Path, room: bool) -> Option<Option<u64>> {
     let mut all = lock(&KNOWN);
     let k = all.entry(key.clone()).or_insert(Known { asked: None, asking: false, answer: None });
     // One that is away is asked more often, because it is waited for.
-    let good = Duration::from_secs(if k.answer == Some(None) { 8 } else { 30 });
+    let good = secs(if k.answer == Some(None) { 8 } else { 30 });
     if !k.asking && k.asked.is_none_or(|t| t.elapsed() > good) {
         k.asking = true;
         std::thread::spawn(move || {
@@ -312,7 +317,7 @@ impl Far {
         s.recent.extend(bytes);
         s.written += bytes.len() as u64;
         let waits = s.written - s.sent;
-        let long = s.problem.as_ref().is_some_and(|p| p.1.elapsed() > Duration::from_secs(10));
+        let long = s.problem.as_ref().is_some_and(|p| p.1.elapsed() > secs(10));
         let mut told = false;
         if let Some(spill) = &mut s.spill {
             spill.file.write_all(bytes)?;
@@ -384,8 +389,8 @@ impl Far {
         loop {
             let (last, over) = {
                 let mut s = lock(&self.state);
-                while s.written == at && !s.ending && !s.over && (s.sent == at || settled.elapsed() < Duration::from_secs(3)) {
-                    s = self.news.wait_timeout(s, Duration::from_secs(1)).unwrap_or_else(|e| e.into_inner()).0;
+                while s.written == at && !s.ending && !s.over && (s.sent == at || settled.elapsed() < secs(3)) {
+                    s = self.news.wait_timeout(s, secs(1)).unwrap_or_else(|e| e.into_inner()).0;
                 }
                 (s.ending && s.written == at, s.over || s.ending && s.written == 0)
             };
@@ -417,7 +422,7 @@ impl Far {
                         s.parts.push((String::new(), begin));
                     }
                     at = s.sent;
-                    let until = Instant::now() + Duration::from_secs((1 << failures.min(4)).min(10));
+                    let until = Instant::now() + secs((1 << failures.min(4)).min(10));
                     while !s.over && Instant::now() < until {
                         s = self.news.wait_timeout(s, until.saturating_duration_since(Instant::now())).unwrap_or_else(|e| e.into_inner()).0;
                     }
@@ -445,7 +450,7 @@ impl Far {
         let waits = *at - lock(&self.state).sent;
         if last {
             pen.take().unwrap().close()?;
-        } else if waits > 2_500_000 || waits > 0 && settled.elapsed() > Duration::from_secs(3) {
+        } else if waits > 2_500_000 || waits > 0 && settled.elapsed() > secs(3) {
             p.settle()?;
         } else {
             return Ok(false);

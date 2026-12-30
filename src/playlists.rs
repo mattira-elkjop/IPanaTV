@@ -3,12 +3,17 @@ use crate::App;
 use crate::accounts::{Account, Kind};
 use crate::look::{self, bold};
 use eframe::egui::{self, Label, Margin, RichText, TextEdit, Ui};
+use ipanatv_core::net;
+
+const OTHER: &str = "Another name";
 
 #[derive(Default)]
 pub struct Window {
     edit: Option<Account>,
     show: bool,
     problem: String,
+    /// The user types what the app calls itself.
+    other: bool,
     /// Asked to remove this one; a second click does it.
     remove: Option<String>,
 }
@@ -107,6 +112,21 @@ impl App {
         }
         field(ui, "Extra TV guide (EPG) links, separated by spaces", &mut a.guide, !w.show, "Optional: the provider's own guide is found automatically");
         ui.add_space(4.0);
+        ui.label("At the provider, the app calls itself");
+        let named = net::CALLED.iter().find(|c| c.1 == a.agent).map_or(OTHER, |c| if w.other { OTHER } else { c.0 });
+        egui::ComboBox::from_id_salt("called").width(220.0).selected_text(named).show_ui(ui, |ui| {
+            for (name, agent) in net::CALLED {
+                if ui.selectable_label(named == name, name).clicked() {
+                    (a.agent, w.other) = (agent.into(), false);
+                }
+            }
+            w.other |= ui.selectable_label(named == OTHER, OTHER).clicked();
+        });
+        if named == OTHER {
+            field(ui, "The User-Agent", &mut a.agent, false, "A line of text from your provider");
+        }
+        ui.add(Label::new(RichText::new("Only for providers that let in certain apps, and refuse the list or the streams otherwise.").weak()).wrap());
+        ui.add_space(4.0);
         ui.checkbox(&mut w.show, "Show links and login");
         if !w.problem.is_empty() {
             ui.colored_label(ui.visuals().error_fg_color, &w.problem);
@@ -133,7 +153,7 @@ impl App {
             done |= look::button(ui, &look, None, "Cancel", false).clicked();
         });
         if done {
-            (w.problem, w.show) = (String::new(), false);
+            (w.problem, w.show, w.other) = (String::new(), false, false);
         } else {
             w.edit = Some(a);
         }

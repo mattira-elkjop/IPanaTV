@@ -174,7 +174,10 @@ def test_silent_provider():
 
 def slow():
     """The older emulator plays a picture at four fifths of its speed, or slower, so its buffer hardly ever runs empty."""
-    return int(sh('getprop ro.build.version.sdk')) < 28
+    # A busy emulator sometimes answers nothing at first.
+    answers = []
+    wait_for(lambda: answers.append(sh('getprop ro.build.version.sdk').strip()) or answers[-1].isdigit(), 20, 'the emulator does not tell its version')
+    return int(answers[-1]) < 28
 
 
 def test_larger_buffer_picture():
@@ -376,12 +379,25 @@ def test_recording_of_what_plays():
     stop()
 
 
+def test_recordings():
+    """They have their own place in the main menu, once there are any."""
+    sh(f'am force-stop {APP}')
+    begin()
+    see('Steady One|Counting Film')
+    keys(BACK, wait=1)
+    keys(*[LEFT] * 4, *[UP] * 6, *[DOWN] * 4, OK)
+    see('All recordings')
+    fill('All recordings')
+    plays()
+    keys(BACK, wait=1)
+
+
 TESTS = [
     test_playlist, test_channel, test_other_channel, test_broken_connection, test_silent_provider,
     test_larger_buffer_picture, test_larger_buffer_sound, test_lighter_version, test_film_resumes, test_update_keeps_the_place,
 ]
 # These wait for a time to come, so they run beside the others on GitHub.
-PLANS = [test_planned_recording, test_recording_ends_what_plays, test_recording_of_what_plays]
+PLANS = [test_planned_recording, test_recording_ends_what_plays, test_recording_of_what_plays, test_recordings]
 TESTS += PLANS
 
 if __name__ == '__main__':

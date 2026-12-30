@@ -1202,6 +1202,11 @@ impl App {
         } else if (self.item_at(r).is_some() || matches!(row, Row::File(_))) && ui.button("Play").clicked() {
             acts.push(Act::Play { row: r, start: Start::Resume });
         }
+        if let Some(name) = self.other_player().filter(|_| self.item_at(r).is_some() || matches!(row, Row::File(_) | Row::Rec(_)))
+            && ui.button(format!("Play in {name}")).on_hover_text("What you watch there is not known here").clicked()
+        {
+            acts.push(Act::Outside(r));
+        }
         if let Some(pick) = self.pick_at(r) {
             let of = if matches!(pick, Row::Show(_)) && !matches!(row, Row::Show(_)) { "the series " } else { "" };
             let name = if self.is_favourite(pick) { format!("Remove {of}from favourites") } else { format!("Add {of}to favourites") };

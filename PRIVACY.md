@@ -1,6 +1,6 @@
 # Privacy policy of IPanaTV
 
-Last changed: 29 December 2026
+Last changed: 30 December 2026
 
 IPanaTV is a media player for Windows and Android TV. It is free and open source, so everything said here can be checked in its [code](https://github.com/mattira-elkjop/IPanaTV). **The people who make it receive no data about you.** There are no accounts, no advertisements, no statistics and no servers of our own.
 
@@ -9,8 +9,12 @@ Your playlists with their links and logins, watch history, favourites, what you 
 
 Recordings and downloads are different: they are ordinary video files in the folder that you choose, and are not encrypted. They stay there until you delete them. What you plan to record is kept encrypted, on that device only. So that Windows can wake the computer, its Task Scheduler is told the times, but not what is recorded.
 
+If you record to a shared folder in your own network, its address, user name and password are kept encrypted on that device. They are never synced or in a backup file, and go only to the device that has the folder.
+
 ## Whom the app contacts
 - **Your own provider**, and the servers named in your playlist: to fetch the playlist, the TV guide, pictures, descriptions and what you play. Your login goes only to your provider. Like every server on the internet, they see your IP address.
+- **A device in your own network**, only if you choose a shared folder there for recordings.
+- **Another player**, only if you choose to play a title in one: it gets the title's link, which usually has your login in it.
 - **GitHub**: to look for a new version and to download it. Nothing about you or your use is sent along. You can turn the check off in the settings.
 - **TVmaze and Wikipedia, or TMDB if you add a key of your own**, only if you let the app look for missing covers and descriptions in public film databases: they get the names of titles that lack a cover or description. This is off until you turn it on.
 - **Wikipedia and Wikidata, or TMDB if you add a key of your own**, only if you turn on age ratings: they get the names of films and series that you stay on, their year or their number there, and TMDB your key. The app compares the answer with the country that is set on your device, or that you choose. The country is not sent, and your location is never looked up. This is off until you turn it on.

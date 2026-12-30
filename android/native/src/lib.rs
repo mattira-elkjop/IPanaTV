@@ -1,8 +1,8 @@
 //! The core for the Android app: what `Core.kt` calls, and Android's safe for the key.
 #![cfg(target_os = "android")]
-use ipanatv_core::{accounts::{Account, Kind}, data::{self, Playlist}, drive::Step, finder, media::{Details, Flow, Help}, names::{self, Names}, net, phone::{Kind as Field, Phone}, recorder::Recorder, schedule::Schedule, secret::{self, Closed, Keeper}, store, tv::{self, About, Deed, Offer, Place, Play, Soon, Then, Tv}, now};
+use ipanatv_core::{accounts::{Account, Kind}, data::{self, Playlist}, drive::Step, finder, media::{Details, Flow, Help}, names::{self, Names}, net, phone::{Kind as Field, Phone}, rates, recorder::Recorder, schedule::Schedule, secret::{self, Closed, Keeper}, store, tv::{self, About, Deed, Offer, Place, Play, Soon, Then, Tv}, now};
 use jni::objects::{GlobalRef, JByteArray, JClass, JFloatArray, JLongArray, JObject, JObjectArray, JString, JValue};
-use jni::sys::{jboolean, jbyteArray, jint, jintArray, jlong, jobjectArray, jstring};
+use jni::sys::{jboolean, jbyteArray, jfloat, jint, jintArray, jlong, jobjectArray, jstring};
 use jni::{JNIEnv, JavaVM};
 use std::sync::{Mutex, MutexGuard, TryLockError, atomic::{AtomicBool, Ordering}};
 use std::time::{Duration, Instant};
@@ -788,6 +788,36 @@ export! {
         let key = text(&mut env, &key);
         let all = with(|tv| tv.lighter(&key));
         give(&env, &all.into_iter().flat_map(|(key, name)| [key, name]).collect::<Vec<_>>().join("\u{1f}"))
+    }
+}
+
+export! {
+    /// Which of these rates the screen should take for video with so many pictures a second, or -1 to stay.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_rate(env, video: jfloat, now: jfloat, rates: JFloatArray) -> jint, or -1, {
+        if !with(|tv| tv.lib.settings.match_rate) {
+            return -1;
+        }
+        let mut all = vec![0f32; env.get_array_length(&rates).unwrap_or(0) as usize];
+        let _ = env.get_float_array_region(&rates, 0, &mut all);
+        rates::best(video, now, &all).map_or(-1, |n| n as jint)
+    }
+}
+
+export! {
+    /// What a player has to call itself at this address, or nothing for its own name.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_agent(env, url: JString, vlc: jboolean) -> jstring, or NOTHING, {
+        let url = text(&mut env, &url);
+        let name = net::called_at(&url).unwrap_or_default();
+        give(&env, &if vlc != 0 { net::for_vlc(&name) } else { name })
+    }
+}
+
+export! {
+    /// How many pictures a second there are, from their moments in microseconds, or 0.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_pictures(env, times: JLongArray) -> jfloat, or 0.0, {
+        let mut all = vec![0i64; env.get_array_length(&times).unwrap_or(0) as usize];
+        let _ = env.get_long_array_region(&times, 0, &mut all);
+        rates::measured(&all)
     }
 }
 

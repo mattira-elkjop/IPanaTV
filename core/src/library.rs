@@ -198,7 +198,10 @@ impl Library {
         self.remember_episodes();
         let named = if regrouped { vec![] } else { self.named() };
         match list {
-            Some(list) => (self.playlist, self.kept) = (list, Kept::load(&self.account)),
+            Some(list) => {
+                crate::net::call_itself_in(&self.account, &list);
+                (self.playlist, self.kept) = (list, Kept::load(&self.account));
+            }
             None => self.playlist.collect(),
         }
         self.sort_into_series();
@@ -291,6 +294,16 @@ impl Library {
             self.gone.save();
         }
         self.save_history_after_delete();
+    }
+
+    /// Changes what the app calls itself at the provider of the playlist in use.
+    pub fn call_itself(&mut self, agent: &str) {
+        let agent: String = agent.trim().chars().filter(|c| *c == ' ' || c.is_ascii_graphic()).collect();
+        self.account.agent = agent.clone();
+        let id = self.account.id.clone();
+        self.settings.accounts.iter_mut().filter(|a| a.id == id).for_each(|a| a.agent = agent.clone());
+        self.settings.save();
+        crate::net::call_itself_in(&self.account, &self.playlist);
     }
 
     // --- channels ---

@@ -235,6 +235,25 @@ impl App {
             });
         }
         note(ui, "Less starts sooner and changes channels faster: 1 s suits a fast and steady connection, and 0.5 s may stop now and then. More rides out short slow moments, but not a provider that is always too slow. It applies from the next title you play.");
+        title(ui, &look, "Full screen");
+        ui.checkbox(&mut self.settings.match_rate, "Match the screen's refresh rate to the video");
+        note(ui, "Films and European channels then move more evenly, if your screen has a rate that fits. The screen is black for a moment when it changes, and gets its own rate back after full screen.");
+        title(ui, &look, "Another player");
+        ui.horizontal(|ui| {
+            ui.set_min_height(28.0);
+            if let Some(name) = self.other_player() {
+                ui.label(name);
+            }
+            if look::small_button(ui, &look, if self.settings.other_player.is_empty() { "Choose a program…" } else { "Choose another…" }).clicked()
+                && let Some(f) = crate::mine::pick(self.window, None, crate::mine::PROGRAMS)
+            {
+                self.settings.other_player = f.display().to_string();
+            }
+            if !self.settings.other_player.is_empty() && look::small_button(ui, &look, "Use none").clicked() {
+                self.settings.other_player.clear();
+            }
+        });
+        note(ui, "A right click on a title can then play it there. That program gets the title's link, which usually has your login in it, and what you watch there is not in your history here.");
         title(ui, &look, "When the app opens");
         ui.checkbox(&mut self.settings.start_last, "Begin with the channel that was watched last");
         note(ui, "It plays as soon as the playlist is there, after the PIN if the app asks for one.");

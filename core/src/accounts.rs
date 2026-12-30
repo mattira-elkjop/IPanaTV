@@ -28,6 +28,9 @@ pub struct Account {
     pub expires: Option<i64>,
     /// How many streams the provider allows at once. 0 if it does not tell.
     pub connections: u32,
+    /// What the app calls itself at this provider (the User-Agent), or nothing for its own name.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub agent: String,
 }
 
 /// Undoes `escape`. What is no code stays as it is.
@@ -84,9 +87,11 @@ impl Account {
 
     /// Tidies what was typed. Returns what is wrong, if anything.
     pub fn check(&mut self) -> Result<(), &'static str> {
-        for s in [&mut self.name, &mut self.link, &mut self.user, &mut self.password, &mut self.guide] {
+        for s in [&mut self.name, &mut self.link, &mut self.user, &mut self.password, &mut self.guide, &mut self.agent] {
             *s = s.trim().trim_matches('"').to_string();
         }
+        // It goes into a header, which has one line of plain letters.
+        self.agent.retain(|c| c == ' ' || c.is_ascii_graphic());
         if self.kind == Kind::Xtream {
             if !self.link.is_empty() && !self.link.contains("://") {
                 self.link.insert_str(0, "http://");

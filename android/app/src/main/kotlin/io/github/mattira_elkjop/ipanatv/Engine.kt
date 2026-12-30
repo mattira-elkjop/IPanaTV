@@ -249,6 +249,7 @@ class Vlc(context: Context, view: SurfaceView, link: String, from: Long, ahead: 
             val media = Media(vlc, Uri.parse(if (bytes > 0) link.replace(".ts", "-$bytes.ts") else link))
             media.setHWDecoderEnabled(true, false)
             media.addOption(":network-caching=$ahead")
+            Core.agent(link, true).let { if (it.isNotEmpty()) media.addOption(":http-user-agent=$it") }
             if (from > 0 && byteAt == null) media.addOption(":start-time=${from / 1000}")
             p.media = media
             media.release()
@@ -456,10 +457,14 @@ class Media3(context: Context, view: SurfaceView, words: Words, link: String, li
     private val patience = Patience(ahead)
     private var base = from
     private var louder: LoudnessEnhancer? = null
+    private val times = LongArray(48)
+    private var counted = 0
+    @Volatile
+    private var frames = 0f
 
     init {
         // Some providers send on to a secure address, or back.
-        val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).setTransferListener(object : TransferListener {
+        val http = DefaultHttpDataSource.Factory().setUserAgent(Core.agent(link, false).ifEmpty { null }).setAllowCrossProtocolRedirects(true).setTransferListener(object : TransferListener {
             override fun onTransferInitializing(source: DataSource, spec: DataSpec, network: Boolean) {}
             override fun onTransferStart(source: DataSource, spec: DataSpec, network: Boolean) { connections.incrementAndGet() }
             override fun onBytesTransferred(source: DataSource, spec: DataSpec, network: Boolean, count: Int) { bytes.addAndGet(count.toLong()) }
@@ -481,6 +486,13 @@ class Media3(context: Context, view: SurfaceView, words: Words, link: String, li
             .setLoadControl(patience)
             .build()
         player.setVideoSurfaceView(view)
+        player.setVideoFrameMetadataListener { time, _, _, _ ->
+            // Channels often don't tell how many pictures a second they have.
+            if (counted < times.size) {
+                times[counted++] = time
+                if (counted == times.size) frames = Core.pictures(times)
+            }
+        }
         player.addListener(object : Player.Listener {
             override fun onRenderedFirstFrame() = picture()
 
@@ -632,7 +644,7 @@ class Media3(context: Context, view: SurfaceView, words: Words, link: String, li
             if (v == null && a == null) return null
             // How much a second of it takes, as far as it was fetched.
             val fetched = player.bufferedPosition - base
-            return Parts(v?.sampleMimeType ?: "", v?.width ?: 0, v?.height ?: 0, v?.frameRate?.takeIf { it > 0 } ?: 0f, a?.sampleMimeType ?: "", a?.channelCount ?: 0,
+            return Parts(v?.sampleMimeType ?: "", v?.width ?: 0, v?.height ?: 0, v?.frameRate?.takeIf { it > 0 } ?: frames, a?.sampleMimeType ?: "", a?.channelCount ?: 0,
                 if (fetched > 3000) bytes.get() * 1000 / fetched else 0, player.videoDecoderCounters?.droppedBufferCount ?: 0)
         }
 

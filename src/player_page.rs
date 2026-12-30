@@ -308,6 +308,41 @@ impl App {
         Some(d.progress()).filter(|g| same && g.state == net::State::Running)
     }
 
+    /// The name of the other program that can play titles, if the user has chosen one.
+    pub(crate) fn other_player(&self) -> Option<String> {
+        std::path::Path::new(&self.settings.other_player).file_stem().map(|n| n.to_string_lossy().into())
+    }
+
+    pub(crate) fn play_outside(&mut self, row: usize) {
+        let to: std::ffi::OsString = if let Some(Row::File(n)) = self.rows.get(row) {
+            self.downloads.files[*n].path.clone().into()
+        } else if let Some(r) = self.rows.get(row).and_then(|r| self.recording_of(*r)) {
+            match self.recording_source(&r.key) {
+                Some(Source::File(f)) => f.into(),
+                Some(Source::Link(l)) => l.into(),
+                None => return self.status = "That recording can't be reached now.".into(),
+            }
+        } else if let Some(n) = self.item_at(row) {
+            let key = self.key_of(Row::Item(n));
+            if self.lib.disturbs(&key) {
+                return self.status = "Something is being recorded, and another program would take its connection.".into();
+            }
+            // The one that is recorded comes from there.
+            self.lib.recorder.live_address(&key).unwrap_or_else(|| self.playlist.item(n).url.to_string()).into()
+        } else {
+            return;
+        };
+        // Most providers allow one stream at a time.
+        if self.playing.is_some() {
+            self.close_player();
+        }
+        let program = self.settings.other_player.clone();
+        self.status = match std::process::Command::new(&program).arg(to).spawn() {
+            Ok(_) => String::new(),
+            Err(_) => "That program can't be opened. Choose it again in Settings, Playback.".into(),
+        };
+    }
+
     pub(crate) fn fullscreen(&self) -> bool {
         self.playing.as_ref().is_some_and(|p| p.fullscreen)
     }

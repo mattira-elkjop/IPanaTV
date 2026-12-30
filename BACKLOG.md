@@ -5,17 +5,18 @@ Everything must keep to the rules in `CLAUDE.md`: private, light, and with nothi
 
 ## Everyday use
 - **Reminders while the app is closed**: now they come only while it is open
-- **More for the events that are followed** (following itself is built): a notice when a new one appears, which can only come when the playlist is refreshed, and sorting them by the time in their names, if providers write it in a way that can be read
+- **A notice when a followed event appears** (following and sorting by time are built): it can only come when the playlist is refreshed. The owner is not sure that it would not annoy, so it would be off at first
+- **Stalker portals** (an address and a MAC in place of a login): next. Each title's address has to be asked for when it plays, so players, recordings and downloads all need that. It can only be tried with a made-up portal
 - **Mini player**: a small video window that stays on top
-- **Recording to network shares and to cloud drives, and every episode of a series**: see [the plan](#plan-for-recording). Recording at once and planned, to a folder or USB drive, is built
-- **Pause and rewind live TV** from a buffer on disk, as a choice. Normally a channel goes on at the live moment after a pause
-- **Several channels at once**: needs as many connections as channels, which many providers do not allow
+- **Recording to cloud drives, and every episode of a series**: see [the plan](#plan-for-recording). Recording at once and planned, to a folder, USB drive or network share, is built
+- **Pause and rewind live TV** from a buffer on disk, as a choice. Normally a channel goes on at the live moment after a pause. Not decided, because of devices with little room:
+  - On pausing, the app says how long that can last ("You can pause for about 15 minutes") and counts down
+  - What has been watched is deleted first. Before the room runs out, it plays on by itself with a warning, and nothing unseen is thrown away
+  - A USB drive or a network share gives the room: HD takes about 2.3 GB an hour
 
 ## Only if asked for
 These would send something to an outside service, or fit a TV better than a computer:
 - Watch history in Trakt (sends everything that is watched)
-- Matching the screen's refresh rate to the video
-- Stalker portals, an external player, and changing the User-Agent
 
 ## When the app is more or less finished
 - **Easy to install on every device, from here alone**. No app stores to begin with: their tests and reviews are a lot of work. The README is rewritten for people who have never installed an app by hand:
@@ -55,7 +56,7 @@ Room, which a stick or a Chromecast has very little of:
 - Some room is always left free on the device. If the place fills up or is lost anyway, what was recorded stays whole and can be watched, and the app goes on in another place if the user has named one
 - Written in parts, so that a power cut costs seconds at most, and so that drives with a limit of 4 GB for a file (FAT32) work
 
-In this order: 1. recording at once to a folder or USB drive (**built**, in `core/src/recorder.rs`), 2. the schedule with waking and warnings (**built**, in `core/src/schedule.rs`. Still to do: trying it on a real Chromecast, stick and PC, and the questions about a battery), 3. network shares, 4. cloud drives. The schedule and the sums of room belong in the core, with tests that interrupt a recording in every way.
+In this order: 1. recording at once to a folder or USB drive (**built**, in `core/src/recorder.rs`), 2. the schedule with waking and warnings (**built**, in `core/src/schedule.rs`. Still to do: trying it on a real Chromecast, stick and PC, and the questions about a battery), 3. network shares (**built**, in `core/src/share.rs` and `core/src/place.rs`), 4. cloud drives. The schedule and the sums of room belong in the core, with tests that interrupt a recording in every way.
 
 ## Other devices
 Possible ports, not decided. Android has a plan. Tizen has been looked into, and comes after Android if at all:
@@ -76,7 +77,7 @@ In this order:
 2. **Trial on real devices**, above all the slowest, such as a Chromecast with Google TV: a small APK that opens a playlist and plays a channel, to settle speed, memory and the engine before any screens are made
 3. **TV screens** for a remote control, then the phone layout. In steps, with a version to try after each:
    - Built: lists and covers, series with all seasons, the menu when OK is held, favourites, watch history, resuming, search, TV guide, descriptions, sorting and filters, names for series without one, settings with the size of everything, categories sorted by the app or by hand, and updates inside the app. The player has the choice of sound and subtitles, skip intro, next episode, sleep timer and the list of channels over the picture
-   - Next: decide after longer use whether VLC is worth its size, name and join series by hand, and the phone layout
+   - Next: decide after longer use whether VLC is worth its size, and the phone layout
 4. **Moving history and favourites** between devices with the backup file (built)
 
 Keeping the two apps in step:

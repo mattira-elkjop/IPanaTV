@@ -914,6 +914,7 @@ class MainActivity : Activity(), Around {
     @Deprecated("The newer way needs another library")
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         choosing = false
+        if (code == OUTSIDE) return back(data)
         val bytes = held
         val file = data?.data
         if (code == SAVE) held = null
@@ -1799,12 +1800,60 @@ class MainActivity : Activity(), Around {
 
     override fun close(over: Boolean) = closePlayer(over)
 
+    /** What another app plays now. */
+    private var away: Play? = null
+
+    override fun outside(play: Play, link: String, position: Long) {
+        val to = Intent(Intent.ACTION_VIEW).setDataAndType(android.net.Uri.parse(link), "video/*")
+            // Two names for the same, as the apps that take the place know them.
+            .putExtra("title", play.title).putExtra("position", position.toInt()).putExtra("from_start", position == 0L).putExtra("return_result", true)
+        if (to.resolveActivity(packageManager) == null) return hint("There is no other app here that can play it.", 5000)
+        // The provider may allow one connection only.
+        closePlayer(false)
+        main.postDelayed({
+            away = play.takeIf { !it.live && !it.past }
+            choosing = true
+            runCatching { startActivityForResult(Intent.createChooser(to, null), OUTSIDE) }.onFailure { choosing = false; hint("That app could not be opened.", 5000) }
+        }, 1500)
+    }
+
+    /** Some apps tell where they have stopped, and then it counts here too. */
+    private fun back(data: Intent?) {
+        val p = away ?: return
+        away = null
+        fun told(vararg names: String) = names.firstNotNullOfOrNull { n -> (data?.extras?.get(n) as? Number)?.toLong()?.takeIf { it > 0 } } ?: 0
+        val at = told("extra_position", "position")
+        val length = told("extra_duration", "duration")
+        if (at > 0 && length > 0) {
+            record(p, at, length)
+            update { here }
+        }
+    }
+
+    /** Another mode of the screen, or 0 for the one that Android wants. */
+    private fun mode(id: Int) {
+        if (window.attributes.preferredDisplayModeId != id) window.attributes = window.attributes.apply { preferredDisplayModeId = id }
+    }
+
+    override fun frames(rate: Float, then: () -> Unit) {
+        @Suppress("DEPRECATION")
+        val screen = windowManager.defaultDisplay
+        val now = screen.mode
+        val all = screen.supportedModes.filter { it.physicalWidth == now.physicalWidth && it.physicalHeight == now.physicalHeight }
+        later({ Core.rate(rate, now.refreshRate, FloatArray(all.size) { all[it].refreshRate }) }) {
+            if (it < 0 || player == null) return@later
+            mode(all[it].modeId)
+            then()
+        }
+    }
+
     /** `over` tells that it was watched to its end: then the next episode is chosen in the list. */
     private fun closePlayer(over: Boolean, focus: Boolean = true) {
         val view = player ?: return
         val p = view.play
         images.rest(false)
         player = null
+        mode(0)
         leaving = view
         closeMenu()
         if (focus && !view.small) into()
@@ -2119,6 +2168,7 @@ class MainActivity : Activity(), Around {
         const val FIELD = 1
         const val SAVE = 1
         const val OPEN = 2
+        const val OUTSIDE = 3
         /** At the end of a title: "(2024)" */
         val YEAR = Regex("\\s*[(\\[]((?:19|20)\\d\\d)[)\\]]\\s*$")
     }

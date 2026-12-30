@@ -349,7 +349,7 @@ impl Bundle {
             }
             // Joined playlists have an address on each device, and only one can go along.
             let another = read::<Account>(&list.login.v).is_some_and(|a| a.who() != account.who());
-            let login = if logins && !another { json(&Account { id: String::new(), expires: None, connections: 0, ..account.clone() }) } else { list.login.v.clone() };
+            let login = if logins && !another { json(&Account { id: String::new(), expires: None, connections: 0, agent: String::new(), ..account.clone() }) } else { list.login.v.clone() };
             if list.login.v != login {
                 (list.login, changed) = (Cell { v: login, t: time.max(self.no_logins + 1) }, true);
             }
@@ -445,7 +445,7 @@ impl Bundle {
                 Some(n) => {
                     if let Some(new) = login().filter(|new| new.who() == lib.settings.accounts[n].who()) {
                         let old = &mut lib.settings.accounts[n];
-                        let new = Account { id: old.id.clone(), expires: old.expires, ..new };
+                        let new = Account { id: old.id.clone(), expires: old.expires, agent: old.agent.clone(), ..new };
                         if *old != new {
                             (*old, change.accounts) = (new, true);
                         }

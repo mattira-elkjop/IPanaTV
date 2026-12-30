@@ -55,6 +55,10 @@ interface Around {
     /** Copies of a channel that need less: key and quality. */
     fun lighter(play: Play, then: (List<Pair<String, String>>) -> Unit)
     fun channel(key: String)
+    /** Hands it to another app on this device. */
+    fun outside(play: Play, link: String, position: Long)
+    /** The picture has so many frames a second. `then` is for when the screen changes for that. */
+    fun frames(rate: Float, then: () -> Unit)
     /** The player is to be closed. `over` tells that it came to its end. */
     fun close(over: Boolean)
 }
@@ -86,6 +90,8 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
     var play: Play? = null
         private set
     private var engine: Engine? = null
+    /** The screen was asked to follow its frames. */
+    private var fitted = false
     private var surface: SurfaceView? = null
     private var vlc = false
     private var link = ""
@@ -201,6 +207,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         again = 0
         stuck = 0
         Core.flow(2, 0, 0, 0)
+        fitted = false
         then = start@{
             val p = play ?: return@start
             // Each has its own, because the earlier one can still hold on to its view.
@@ -380,6 +387,16 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             }
         }
         val e = engine ?: return
+        if (!fitted && !small && e.first > 0) e.parts?.frames?.takeIf { it > 0 }?.let {
+            fitted = true
+            around.frames(it) {
+                // The screen is black for a moment, and nothing of a film shall be missed.
+                if (engine === e && !p.live && !paused) {
+                    e.pause(true)
+                    main.postDelayed({ if (engine === e) e.pause(paused) }, 2000)
+                }
+            }
+        }
         if (time - measured > 5000) {
             measured = time
             thread(isDaemon = true) {
@@ -655,6 +672,8 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             Entry("Sleep timer: " + if (sleepAtEnd) "when this ends" else if (sleep > 0) "in ${(sleep - now()) / 60_000 + 1} min" else "off", more = true) { chooseSleep() },
             // Each plays some things that the other can't, or misses a sound or subtitles.
             if (e != null) Entry("Play it with ${if (vlc) "Media3" else "VLC"} instead") { tries = 0; vlc = !vlc; if (!vlc) delays = 0L to 0L; reopen() } else null,
+            // One that has a base is a part of a programme, and its place would mean nothing.
+            Entry("Play it in another app") { remember(); around.outside(p, link, if (p.live || p.past) 0 else position) },
             if (p.live) Entry("Back to the last channel") { around.lastChannel() } else null,
         )
     }

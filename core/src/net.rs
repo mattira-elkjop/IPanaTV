@@ -27,8 +27,83 @@ static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
         .into()
 });
 
+/// What an app can call itself, and what it then sends with each request. Some providers let in only the
+/// kinds that they know.
+pub const CALLED: [(&str, &str); 4] = [
+    ("IPanaTV", ""),
+    ("VLC media player", "VLC/3.0.21 LibVLC/3.0.21"),
+    ("A TV box", "Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG200 stbapp ver: 2 rev: 250 Safari/533.3"),
+    ("A web browser", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
+];
+
+/// By the name of a server: of each playlist itself, and of the streams in the one that is in use.
+static CALLED_AT: LazyLock<Mutex<[HashMap<String, String>; 2]>> = LazyLock::new(Default::default);
+
+/// What the user has chosen for each playlist counts for its own server, and nowhere else.
+pub fn call_itself(accounts: &[Account]) {
+    let all = accounts.iter().filter(|a| !a.agent.is_empty()).map(|a| (data::host(&a.link).to_lowercase(), a.agent.clone())).collect();
+    CALLED_AT.lock().unwrap_or_else(|e| e.into_inner())[0] = all;
+}
+
+/// The streams can come from other servers than the playlist.
+pub fn call_itself_in(account: &Account, list: &data::Playlist) {
+    let mut all = HashMap::new();
+    if !account.agent.is_empty() {
+        for i in list.items() {
+            let host = data::host(i.url);
+            if !all.contains_key(host) {
+                all.insert(host.to_string(), account.agent.clone());
+            }
+        }
+        all = all.into_iter().map(|(host, agent)| (host.to_lowercase(), agent)).collect();
+    }
+    CALLED_AT.lock().unwrap_or_else(|e| e.into_inner())[1] = all;
+}
+
+/// The same in the only form that VLC sends. It leaves the header out if there is anything else in it:
+/// words with at most one slash and no colons and such, and remarks in brackets.
+pub fn for_vlc(agent: &str) -> String {
+    let word = |w: &str| {
+        let parts: Vec<String> = w.split('/').map(|p| p.chars().filter(|c| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(*c)).collect::<String>()).filter(|p| !p.is_empty()).collect();
+        parts.split_first().map(|(first, rest)| if rest.is_empty() { first.clone() } else { format!("{first}/{}", rest.join("-")) })
+    };
+    let (mut told, mut rest) = (Vec::<String>::new(), agent);
+    while let Some((before, after)) = rest.split_once('(') {
+        told.extend(before.split(' ').filter_map(word));
+        let Some((remark, next)) = after.split_once(')') else {
+            rest = after;
+            break;
+        };
+        // It can't begin with a remark.
+        if !told.is_empty() {
+            told.push(format!("({})", remark.replace(['(', '\\'], "")));
+        }
+        rest = next;
+    }
+    told.extend(rest.split(' ').filter_map(word));
+    told.join(" ")
+}
+
+/// What to say at this address if it is not the usual, for the players too.
+pub fn called_at(url: &str) -> Option<String> {
+    let all = CALLED_AT.lock().unwrap_or_else(|e| e.into_inner());
+    if all.iter().all(HashMap::is_empty) {
+        return None;
+    }
+    let host = data::host(url).to_lowercase();
+    all.iter().find_map(|a| a.get(&host).cloned())
+}
+
+fn ask(url: &str) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
+    let request = AGENT.get(encode(url));
+    match called_at(url) {
+        Some(name) => request.header("User-Agent", name),
+        None => request,
+    }
+}
+
 fn get(url: &str, from: u64) -> Result<Response<ureq::Body>, String> {
-    let mut request = AGENT.get(encode(url));
+    let mut request = ask(url);
     if from > 0 {
         request = request.header("Range", format!("bytes={from}-"));
     }
@@ -37,7 +112,7 @@ fn get(url: &str, from: u64) -> Result<Response<ureq::Body>, String> {
 
 /// A cover or logo, if it can be had quickly and is not unreasonably large.
 pub fn image(url: &str) -> Option<Vec<u8>> {
-    let response = AGENT.get(encode(url)).config().timeout_global(Some(Duration::from_secs(12))).build().call().ok()?;
+    let response = ask(url).config().timeout_global(Some(Duration::from_secs(12))).build().call().ok()?;
     if !response.status().is_success() {
         return None;
     }
@@ -95,7 +170,7 @@ pub fn reaches(link: &str) -> bool {
 
 /// A stream that may go on for hours, and the address that it really came from.
 pub fn stream(link: &str, silence: Duration) -> Result<(String, Box<dyn Read + Send>), String> {
-    let response = AGENT.get(encode(link)).config().timeout_per_read(Some(silence)).timeout_recv_response(Some(silence)).build().call().map_err(|e| reason(&e))?;
+    let response = ask(link).config().timeout_per_read(Some(silence)).timeout_recv_response(Some(silence)).build().call().map_err(|e| reason(&e))?;
     if !response.status().is_success() {
         return Err(format!("the provider refused the stream ({})", response.status().as_u16()));
     }
@@ -133,7 +208,7 @@ pub fn filled(account: &Account, mut list: data::Playlist) -> data::Playlist {
 
 /// An answer about one title, if it comes soon.
 pub fn fetch_small(link: &str) -> Option<Vec<u8>> {
-    let response = AGENT.get(encode(link)).config().timeout_global(Some(Duration::from_secs(20))).build().call().ok()?;
+    let response = ask(link).config().timeout_global(Some(Duration::from_secs(20))).build().call().ok()?;
     if !response.status().is_success() {
         return None;
     }
@@ -389,7 +464,7 @@ pub struct Speed {
 pub fn check_speed(url: &str, cancel: &AtomicBool) -> Result<Speed, String> {
     const LONGEST: Duration = Duration::from_secs(8);
     let limit = Some(LONGEST + Duration::from_secs(12));
-    let response = AGENT.get(encode(url)).config().timeout_global(limit).build().call().map_err(|e| reason(&e))?;
+    let response = ask(url).config().timeout_global(limit).build().call().map_err(|e| reason(&e))?;
     if !response.status().is_success() {
         return Err(format!("the server refused it ({})", response.status().as_u16()));
     }

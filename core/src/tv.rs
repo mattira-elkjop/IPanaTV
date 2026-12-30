@@ -7,6 +7,7 @@ use crate::guide::{self, Guide};
 use crate::info::{self, Info, Infos};
 use crate::drive::{self, Step};
 use crate::library::{self, Library, Line, Replay, Row, Undo, View, count};
+use crate::net;
 use crate::names::{Names, Wanted};
 use crate::order::{self, Loved, Only, Order, Sort};
 use crate::ratings::{self, Ratings};
@@ -103,6 +104,8 @@ enum Asked {
     /// The name of the series with this key, or a part of the name of one to join it with.
     Series(String),
     Partner(String),
+    /// What the app calls itself.
+    Call,
     /// Words to follow, in the category of this name or in all.
     Follow(String),
     Sync,
@@ -175,6 +178,9 @@ enum What {
     HideNew,
     Recent,
     StartLast,
+    /// What the app calls itself at the provider.
+    Agent,
+    Rate,
     Shift,
     Find,
     Ages,
@@ -194,16 +200,16 @@ enum What {
 }
 
 /// The settings in their order, by page.
-const SETTINGS: [What; 44] = [
+const SETTINGS: [What; 46] = [
     What::Heading("Appearance"), What::Colours, What::Size, What::Covers, What::Details,
-    What::Heading("Playback"), What::StartLast, What::Next, What::Intro, What::Buffer,
+    What::Heading("Playback"), What::StartLast, What::Next, What::Intro, What::Buffer, What::Rate,
     What::Heading("Channels and guide"), What::Tidy, What::Recent, What::HideNew, What::Shift,
     What::Heading("Covers and texts"), What::Images, What::Descriptions, What::Find, What::Ages, What::Region,
     What::Note("These need no account and no key. TVmaze, Wikipedia and Wikidata"), What::Note("are sent the names of titles that you look at, and nothing else."),
     What::Tmdb, What::Scores, What::Omdb,
     What::Heading("Recordings"), What::RecordTo, What::RecordBefore, What::RecordMore, What::RecordAwake, What::RecordTrial,
     What::Note("Hold OK on a channel and choose Record. A drive on the USB port has more"), What::Note("room than this device. Removing the app deletes recordings, there too."),
-    What::Heading("Playlists"), What::Refresh,
+    What::Heading("Playlists"), What::Refresh, What::Agent,
     What::Heading("Backup and sync"), What::Sync,
     What::Heading("Privacy"), What::Private, What::Pin, What::LockApp,
     What::Heading("About"), What::Updates,
@@ -303,6 +309,8 @@ pub enum Deed {
     Partners(String),
     JoinSeries(String, String),
     UndoSeries(String, Undo),
+    /// What the app calls itself at the provider from now on.
+    Call(String),
     /// Keeps recordings in this folder, or in the usual place.
     RecordTo(String),
     /// Looks into this folder in the network, or tries to use it.
@@ -429,6 +437,7 @@ fn question(asked: &Asked) -> Question {
         Asked::NewPin(_) => ("Choose a PIN", "4 to 8 digits. It keeps others on this device out of what you lock. If you forget it, only deleting the app's data helps, so write it down.", true, false),
         Asked::Folder(_) => ("Name of the category", "", false, false),
         Asked::Series(_) => ("Name this series", "The name is only for you, and everything you have watched stays.", false, false),
+        Asked::Call => ("What the app calls itself", "The User-Agent, a line of text that your provider may have given you. It is sent only to the provider of this playlist.", false, false),
         Asked::Partner(_) => ("Join with another series", "A part of its name. It has to be in the same category.", false, false),
         Asked::Rename(_) => ("New name of the category", "", false, false),
         Asked::Channel(_) => ("Find the channel in the TV guide", "", false, false),
@@ -495,6 +504,7 @@ impl Tv {
     pub fn known_as(&self, mut new: Account) -> Account {
         if let Some(old) = self.lib.settings.accounts.iter().find(|a| a.same_as(&new)) {
             (new.id, new.name) = (old.id.clone(), old.name.clone());
+            new.agent = old.agent.clone();
             if new.guide.is_empty() {
                 new.guide = old.guide.clone();
             }
@@ -1656,6 +1666,7 @@ impl Tv {
             q.typed = [v.at.to_string_lossy().trim_start_matches("smb://"), &v.login.user, &v.login.password].join("\n");
         }
         match &self.asked {
+            Some(Asked::Call) => q.typed = self.lib.account.agent.clone(),
             Some(Asked::Rename(name)) => q.typed = name.clone(),
             Some(Asked::Series(key)) => q.typed = self.lib.find_show(key).map(|n| self.lib.playlist.shows[n].name.clone()).filter(|n| !n.starts_with(shows::NAMELESS)).unwrap_or_default(),
             _ => {}
@@ -1727,6 +1738,10 @@ impl Tv {
                     return Err("It needs a name".into());
                 }
                 if self.lib.name_series(&key, text) { self.sort_anew(&key, row) } else { Then::Lists(row) }
+            }
+            Asked::Call => {
+                self.lib.call_itself(text);
+                Then::Settings
             }
             Asked::Partner(key) => {
                 self.offers = self.partner_offers(&key, text);
@@ -2489,6 +2504,10 @@ impl Tv {
                 self.lib.recorder.allow_both();
                 return self.does(*then, row);
             }
+            Deed::Call(agent) => {
+                self.lib.call_itself(&agent);
+                return Then::Settings;
+            }
             Deed::Partners(key) => {
                 self.offers = [vec![ask("Search by name…", Asked::Partner(key.clone()))], self.partner_offers(&key, "")].concat();
                 return Then::Menu;
@@ -2551,6 +2570,8 @@ impl Tv {
                 What::HideNew => "Hide new categories",
                 What::Recent => "Recent channels above the categories",
                 What::StartLast => "Begin with the last channel",
+                What::Agent => "At the provider, the app calls itself",
+                What::Rate => "Match the screen to the picture",
                 What::Find => "Look for missing covers and texts",
                 What::Ages => "Show age ratings",
                 What::Region => "Country of the age ratings",
@@ -2617,6 +2638,14 @@ impl Tv {
             What::HideNew => on(s.hide_new),
             What::Recent => on(s.recent),
             What::StartLast => on(s.start_last),
+            What::Agent => {
+                let own = &self.lib.account.agent;
+                let mut all: Vec<String> = net::CALLED.iter().map(|c| c.0.to_string()).collect();
+                let at = net::CALLED.iter().position(|c| c.1 == own);
+                all.push(if at.is_some() { "Another name…".into() } else { own.clone() });
+                (all, at.or(Some(net::CALLED.len())))
+            }
+            What::Rate => either(["Off", "On, black for a moment"], s.match_rate),
             What::Find => on(s.find_covers),
             What::Ages => on(s.ages),
             What::Scores => on(s.scores),
@@ -2658,6 +2687,7 @@ impl Tv {
             Some(What::HideNew) => s.hide_new = on,
             Some(What::Recent) => s.recent = on,
             Some(What::StartLast) => s.start_last = on,
+            Some(What::Rate) => s.match_rate = on,
             Some(What::Find) => s.find_covers = on,
             Some(What::Ages) => s.ages = on,
             Some(What::Scores) => s.scores = on,
@@ -2697,6 +2727,12 @@ impl Tv {
             What::LockApp if !self.lib.has_pin() => {
                 self.asked = Some(Asked::NewPin(again));
                 return Then::Ask;
+            }
+            What::Agent => {
+                let same = |n: usize| now == Some(n);
+                self.offers = net::CALLED.iter().enumerate().map(|(n, c)| Offer { name: format!("{}{}", if same(n) { ON } else { "" }, c.0), what: Deed::Call(c.1.into()) }).collect();
+                self.offers.push(ask(&if same(net::CALLED.len()) { format!("{ON}Another name…") } else { "Another name…".into() }, Asked::Call));
+                return Then::Menu;
             }
             What::Tmdb | What::Omdb => {
                 self.asked = Some(Asked::Key(*w));
