@@ -87,6 +87,14 @@ fn plans_go_by_the_clock() {
     e.go(12_000, 16_000, |_| true);
     assert_eq!(e.done, [(1, 9_880, 13_600), (2, 13_600, 14_300)]);
 
+    // One that is wanted in place of another that runs already: that one ends in time for it.
+    let mut e = Evening { plans: vec![plan(1, 10_000, 13_600), plan(3, 12_100, 12_900)], ..Default::default() };
+    e.go(9_000, 11_000, |_| true);
+    crate::schedule::give_way(&mut e.plans, &[1, 3], 11_880);
+    e.plans.push(plan(2, 12_000, 13_000));
+    e.go(11_000, 16_000, |_| true);
+    assert_eq!((e.done, e.plans.len()), (vec![(1, 9_880, 11_880), (2, 11_880, 13_300)], 0));
+
     // Two at the same time: the rest of the second is recorded, or it is told why there is none.
     let mut e = Evening { plans: vec![plan(1, 10_000, 13_600), plan(2, 11_000, 15_000), plan(3, 11_000, 12_000)], ..Default::default() };
     e.go(9_000, 20_000, |_| true);

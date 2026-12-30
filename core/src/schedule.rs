@@ -110,6 +110,15 @@ pub(crate) fn end_of(plans: &[Plan], p: &Plan) -> i64 {
     next.map_or(p.until(), |n| p.until().min(p.stop.max(n)))
 }
 
+/// These are not wanted from this time on. One that is being recorded already ends then.
+pub(crate) fn give_way(plans: &mut Vec<Plan>, others: &[i64], from: i64) {
+    plans.retain(|p| !(others.contains(&p.id) && p.is_waiting()));
+    for p in plans.iter_mut().filter(|p| others.contains(&p.id) && p.is_open() && p.until() > from) {
+        // The TV guide does not make it longer again.
+        (p.stop, p.after, p.guided) = (from, 0, false);
+    }
+}
+
 /// Goes on to this moment: what has ended, what was missed and what is due. `running` is the key and the
 /// name of what is being recorded.
 pub(crate) fn step(plans: &mut Vec<Plan>, time: i64, running: Option<(String, String)>, fate: impl Fn(&str) -> Fate) -> Option<Do> {
@@ -459,6 +468,13 @@ impl Schedule {
     /// Takes it off the list. One that is being recorded goes on.
     pub fn remove(&self, id: i64) {
         lock(&self.0.plans).retain(|p| p.id != id);
+        self.save(true);
+        self.0.poke.notify_all();
+    }
+
+    /// Something else is wanted in place of these from this time on.
+    pub fn give_way(&self, others: &[i64], from: i64) {
+        give_way(&mut lock(&self.0.plans), others, from);
         self.save(true);
         self.0.poke.notify_all();
     }

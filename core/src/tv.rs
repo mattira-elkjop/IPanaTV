@@ -2347,7 +2347,7 @@ impl Tv {
                     let offer = |name: String, what: Deed| Offer { name, what };
                     self.offers = vec![
                         offer(format!("Keep only {what}"), Deed::Stay),
-                        offer("Record this one instead".into(), Deed::PlanInstead(others.iter().filter(|p| p.is_waiting()).map(|p| p.id).collect(), Box::new(again.clone()))),
+                        offer("Record this one instead".into(), Deed::PlanInstead(others.iter().map(|p| p.id).collect(), Box::new(again.clone()))),
                         offer("Plan both. One at a time: the later one begins when the first has ended".into(), again),
                     ];
                     return Then::Menu;
@@ -2360,7 +2360,9 @@ impl Tv {
                 self.lib.schedule.add(plan);
             }
             Deed::PlanInstead(others, then) => {
-                others.into_iter().for_each(|id| self.lib.schedule.remove(id));
+                if let Deed::Plan { start, .. } = *then {
+                    self.lib.schedule.give_way(&others, start - self.lib.settings.record_before as i64 * 60);
+                }
                 return self.does(*then, row);
             }
             Deed::Unplan(id) => {

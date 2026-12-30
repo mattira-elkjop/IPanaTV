@@ -175,7 +175,7 @@ impl App {
                 note: format!("{} to {}. One thing is recorded at a time: with both, the later one begins when the first has ended.", when(first.start, "%A %H:%M"), when(first.stop, "%H:%M")),
                 answers: vec![
                     ("Keep only that".into(), None),
-                    ("Record this one instead".into(), Some(Act::PlanInstead(others.iter().filter(|p| p.is_waiting()).map(|p| p.id).collect(), Box::new(again())))),
+                    ("Record this one instead".into(), Some(Act::PlanInstead(others.iter().map(|p| p.id).collect(), Box::new(again())))),
                     ("Plan both".into(), Some(again())),
                 ],
             });

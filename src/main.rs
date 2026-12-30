@@ -952,7 +952,9 @@ impl App {
             Act::StopRecording => self.stop_recording(),
             Act::Plan(n, title, start, stop, sure) => self.plan(n, &title, start, stop, sure),
             Act::PlanInstead(others, then) => {
-                others.into_iter().for_each(|id| self.lib.schedule.remove(id));
+                if let Act::Plan(_, _, start, ..) = *then {
+                    self.lib.schedule.give_way(&others, start - self.lib.settings.record_before as i64 * 60);
+                }
                 self.act(*then);
             }
             Act::PlanTime(n) => self.choose_time(n),

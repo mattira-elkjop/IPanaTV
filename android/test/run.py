@@ -257,9 +257,66 @@ def test_update_keeps_the_place():
     assert back >= left - 15, f'left after second {left}, but back at {back}'
 
 
+def device_time():
+    return int(sh('date +%s'))
+
+
+def test_planned_recording():
+    """Plans a recording, and then turns the TV off and lets Android end the app, as it does when it needs the memory."""
+    # Wherever the test before has left it: the list of channels, from its top.
+    sh(f'am force-stop {APP}')
+    begin()
+    see('Steady One|Counting Film')
+    keys(BACK, wait=1)
+    keys(*[LEFT] * 4, *[UP] * 5, DOWN, OK)
+    see('Steady Two')
+    keys(*[UP] * 9, DOWN, wait=0.2)
+    hold(OK)
+    see('Record')
+    # After the star and Play.
+    keys(DOWN, DOWN, OK, wait=1)
+    see('At another time')
+    keys(*[DOWN] * 12, OK, wait=0.3)
+    see('Tomorrow')
+    now = device_time()
+    # Far enough away for the alarm to be needed.
+    start = (now + 170) // 300 * 300 + 300
+    keys(OK, wait=1.5)
+    keys(*[DOWN] * (start // 3600 - now // 3600), OK, wait=1.5)
+    first = max(start // 3600 * 3600, now // 300 * 300 + 300)
+    keys(*[DOWN] * ((start - first) // 300), OK, wait=1.5)
+    see('15 min')
+    keys(OK)
+    at = see(r'will be recorded \w+ (\d\d:\d\d)')[1]
+    assert at == time.strftime('%H:%M', time.gmtime(start)), f'it was planned for {at}'
+    asked = len(requests('/live/u/p/1.ts'))
+    keys(3, 223, wait=3)
+    sh(f'am kill {APP}')
+    time.sleep(3)
+    if sh(f'pidof {APP}').strip():
+        say('Android keeps the app, although it was asked to end it')
+    sh('dumpsys deviceidle force-idle')
+    assert APP in re.search(r'Next alarm clock.*?(?=\n\S|\Z)|$', sh('dumpsys alarm'), re.S)[0] or f'*walarm*:{APP}' in sh('dumpsys alarm'), 'there is no alarm'
+    say(f'it is planned for {start - device_time()} s from now')
+    wait_for(lambda: len(requests('/live/u/p/1.ts')) > asked, start - device_time() + 60, 'it was not recorded')
+    late = device_time() - start
+    say(f'it began {late} s after its time')
+    assert late < 30, 'that is too late'
+    time.sleep(30)
+    assert len(requests('/live/u/p/1.ts')) == asked + 1, 'it connected again'
+    # The one who watches it later has to find it.
+    sh('dumpsys deviceidle unforce')
+    keys(224, 82, wait=2)
+    begin()
+    keys(BACK, wait=1)
+    keys(*[LEFT] * 4, *[UP] * 5)
+    see(r'Recording Steady One|until \d\d:\d\d')
+
+
 TESTS = [
     test_playlist, test_channel, test_other_channel, test_broken_connection, test_silent_provider,
     test_larger_buffer_picture, test_larger_buffer_sound, test_lighter_version, test_film_resumes, test_update_keeps_the_place,
+    test_planned_recording,
 ]
 
 if __name__ == '__main__':

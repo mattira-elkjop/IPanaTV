@@ -7,7 +7,7 @@ Everything must keep to the rules in `CLAUDE.md`: private, light, and with nothi
 - **Reminders while the app is closed**: now they come only while it is open
 - **More for the events that are followed** (following itself is built): a notice when a new one appears, which can only come when the playlist is refreshed, and sorting them by the time in their names, if providers write it in a way that can be read
 - **Mini player**: a small video window that stays on top
-- **Recording on a schedule, to network shares and to cloud drives**: see [the plan](#plan-for-recording). Recording at once to a folder or USB drive is built
+- **Recording to network shares and to cloud drives, and every episode of a series**: see [the plan](#plan-for-recording). Recording at once and planned, to a folder or USB drive, is built
 - **Pause and rewind live TV** from a buffer on disk, as a choice. Normally a channel goes on at the live moment after a pause
 - **Several channels at once**: needs as many connections as channels, which many providers do not allow
 
@@ -55,7 +55,7 @@ Room, which a stick or a Chromecast has very little of:
 - Some room is always left free on the device. If the place fills up or is lost anyway, what was recorded stays whole and can be watched, and the app goes on in another place if the user has named one
 - Written in parts, so that a power cut costs seconds at most, and so that drives with a limit of 4 GB for a file (FAT32) work
 
-In this order: 1. recording at once to a folder or USB drive (**built**, in `core/src/recorder.rs`), 2. the schedule with waking and warnings, tried for real on a Chromecast, a stick, a PC and a phone, 3. network shares, 4. cloud drives. The schedule and the sums of room belong in the core, with tests that interrupt a recording in every way.
+In this order: 1. recording at once to a folder or USB drive (**built**, in `core/src/recorder.rs`), 2. the schedule with waking and warnings (**built**, in `core/src/schedule.rs`. Still to do: trying it on a real Chromecast, stick and PC, and the questions about a battery), 3. network shares, 4. cloud drives. The schedule and the sums of room belong in the core, with tests that interrupt a recording in every way.
 
 ## Other devices
 Possible ports, not decided. Android has a plan. Tizen has been looked into, and comes after Android if at all:
