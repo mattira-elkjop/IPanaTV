@@ -9,6 +9,8 @@ pub enum Kind {
     #[default]
     M3u,
     Xtream,
+    /// A portal for TV boxes: the MAC of a box is in `user`.
+    Portal,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default, PartialEq)]
@@ -33,8 +35,11 @@ pub struct Account {
     pub agent: String,
 }
 
+/// How the address of a portal's own guide ends. It is asked for in another way.
+pub const GUIDE: &str = "#guide";
+
 /// Undoes `escape`. What is no code stays as it is.
-fn unescape(text: &str) -> String {
+pub fn unescape(text: &str) -> String {
     let (b, mut out, mut n) = (text.as_bytes(), vec![], 0);
     while n < b.len() {
         let code = if b[n] == b'%' { b.get(n + 1..n + 3).and_then(|h| std::str::from_utf8(h).ok()).filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit())).and_then(|h| u8::from_str_radix(h, 16).ok()) } else { None };
@@ -92,7 +97,18 @@ impl Account {
         }
         // It goes into a header, which has one line of plain letters.
         self.agent.retain(|c| c == ' ' || c.is_ascii_graphic());
-        if self.kind == Kind::Xtream {
+        if self.kind == Kind::Portal {
+            if !self.link.is_empty() && !self.link.contains("://") {
+                self.link.insert_str(0, "http://");
+            }
+            self.link = crate::portal::tidy(&self.link);
+            if !is_web_link(&self.link) {
+                return Err("The portal must be an address such as http://example.com:8080/c");
+            }
+            self.user = crate::portal::mac(&self.user).ok_or("The MAC address must have twelve digits, such as 00:1A:79:12:34:56.")?;
+            // It takes the place of the password in the addresses of titles.
+            self.password = "portal".into();
+        } else if self.kind == Kind::Xtream {
             if !self.link.is_empty() && !self.link.contains("://") {
                 self.link.insert_str(0, "http://");
             }
@@ -125,6 +141,7 @@ impl Account {
     pub fn playlist_link(&self) -> String {
         match self.kind {
             Kind::M3u => self.link.clone(),
+            Kind::Portal => format!("{}/c/", self.link),
             Kind::Xtream => format!("{}/get.php?{}&type=m3u_plus&output=ts", self.link, self.login()),
         }
     }
@@ -140,7 +157,7 @@ impl Account {
         if self.kind == Kind::Xtream {
             return Some(format!("{}/player_api.php?{}", self.link, self.login()));
         }
-        if !is_web_link(&self.link) {
+        if self.kind == Kind::Portal || !is_web_link(&self.link) {
             return None;
         }
         if let Some((server, query)) = self.link.split_once("/get.php?") {
@@ -164,6 +181,9 @@ impl Account {
 
     /// The server and the username.
     fn subscriber(&self) -> Option<(String, String)> {
+        if self.kind == Kind::Portal {
+            return Some((data::host(&self.link).to_lowercase(), self.user.clone()));
+        }
         let link = self.status_link()?;
         let name = link.split_once("username=")?.1.split('&').next()?;
         // A name with an @ or a space in it is written in several ways.
@@ -189,7 +209,7 @@ impl Account {
     /// The user's own guides come first; the provider's fills in the channels they lack.
     pub fn guide_links(&self, in_playlist: &str) -> Vec<String> {
         let mut links = self.own_guides();
-        let provider = data::guide_link(in_playlist, &self.playlist_link());
+        let provider = if self.kind == Kind::Portal { format!("{}{GUIDE}", self.playlist_link()) } else { data::guide_link(in_playlist, &self.playlist_link()) };
         if !provider.is_empty() && !links.contains(&provider) {
             links.push(provider);
         }

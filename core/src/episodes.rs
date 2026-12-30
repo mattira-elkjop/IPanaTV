@@ -2,7 +2,7 @@
 //! lists have just the names of all series, so the episodes come when a series is opened, and are kept.
 use crate::accounts::Account;
 use crate::data::{self, Playlist};
-use crate::{info, net, shows};
+use crate::{info, net, portal, shows};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -20,6 +20,9 @@ pub struct Episode {
     pub name: String,
     /// The kind of file.
     pub kind: String,
+    /// What a portal calls it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub cmd: String,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]
@@ -50,13 +53,16 @@ pub fn read(json: &[u8]) -> Option<Vec<Episode>> {
         let (season, number) = info::place(season, e);
         let title = data::without_codes(e["title"].as_str().unwrap_or("")).split_whitespace().collect::<Vec<_>>().join(" ");
         let name = if shows::place(&title).is_some() { shows::episode_name(&title).to_string() } else { title };
-        Some(Episode { id: info::episode_number(e)?, season, number, name, kind: if kind.is_empty() { "mp4".into() } else { kind } })
+        Some(Episode { id: info::episode_number(e)?, season, number, name, kind: if kind.is_empty() { "mp4".into() } else { kind }, cmd: String::new() })
     }).collect();
     all.sort_by_key(|e| (e.season, e.number, e.id));
     Some(all)
 }
 
 fn ask(account: &Account, id: u64, changed: i64) -> Option<Series> {
+    if portal::has(account) {
+        return Some(Series { changed, episodes: portal::episodes(account, id)? });
+    }
     let link = format!("{}&action=get_series_info&series_id={id}", account.status_link()?);
     Some(Series { changed, episodes: read(&net::fetch_small(&link)?)? })
 }
@@ -127,7 +133,7 @@ fn text(account: &Account, list: &Playlist, known: &Known) -> String {
         for e in &series.episodes {
             let own = e.name.replace('"', "'");
             let own = if own.is_empty() || own.eq_ignore_ascii_case(name) { String::new() } else { format!(" - {own}") };
-            let link = account.stream_link("series", &e.id.to_string(), &e.kind);
+            let link = if portal::has(account) { portal::episode_link(account, e) } else { account.stream_link("series", &e.id.to_string(), &e.kind) };
             out += &format!("#EXTINF:-1 tvg-logo=\"{}\" group-title=\"{}\",{name} S{:02}E{:02}{own}\n{link}\n", i.logo, list.groups[i.group].name, e.season, e.number);
         }
     }

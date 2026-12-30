@@ -328,7 +328,7 @@ impl App {
                 return self.status = "Something is being recorded, and another program would take its connection.".into();
             }
             // The one that is recorded comes from there.
-            self.lib.recorder.live_address(&key).unwrap_or_else(|| self.playlist.item(n).url.to_string()).into()
+            self.lib.recorder.live_address(&key).unwrap_or_else(|| self.lib.recorder.for_player(self.playlist.item(n).url)).into()
         } else {
             return;
         };

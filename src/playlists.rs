@@ -43,7 +43,7 @@ impl App {
         let look = self.look;
         ui.add_space(10.0);
         if self.settings.accounts.is_empty() {
-            ui.add(Label::new("Add your first playlist: an M3U link or file, or an Xtream login from your provider.").wrap());
+            ui.add(Label::new("Add your first playlist: an M3U link or file, an Xtream login or a portal from your provider.").wrap());
         }
         let (mut switch, mut remove) = (None, None);
         for a in &self.settings.accounts {
@@ -52,7 +52,7 @@ impl App {
             egui::Frame::NONE.fill(look.panel).stroke(line).corner_radius(10).inner_margin(12).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.add(Label::new(RichText::new(a.title()).font(bold(15.5)).color(look.text)).truncate());
-                let mut facts = vec![if a.kind == Kind::Xtream { "Xtream login".to_string() } else { "M3U".to_string() }];
+                let mut facts = vec![match a.kind { Kind::Xtream => "Xtream login", Kind::Portal => "Portal", Kind::M3u => "M3U" }.to_string()];
                 facts.extend(a.expires.map(|end| crate::subscription(end, crate::now()).0));
                 facts.extend(on.then(|| "In use".to_string()));
                 ui.weak(facts.join("  ·  "));
@@ -91,6 +91,9 @@ impl App {
             if look::button(ui, &look, None, "Add Xtream login", first).clicked() {
                 w.edit = Some(Account::new(Kind::Xtream));
             }
+            if look::button(ui, &look, None, "Add portal", first).clicked() {
+                w.edit = Some(Account::new(Kind::Portal));
+            }
         });
         ui.add_space(6.0);
         for text in ["Links and logins are encrypted and stay on this computer. They are only sent to your own provider.", "IPanaTV is only a player. It includes no channels or other content and is not connected to any provider."] {
@@ -101,32 +104,38 @@ impl App {
     fn edit_account(&mut self, ui: &mut Ui, w: &mut Window, mut a: Account) {
         let look = self.look;
         ui.add_space(10.0);
-        ui.label(RichText::new(if a.kind == Kind::Xtream { "Xtream login" } else { "M3U playlist" }).font(bold(15.5)).color(look.text));
+        ui.label(RichText::new(match a.kind { Kind::Xtream => "Xtream login", Kind::Portal => "Portal for TV boxes (Stalker, Ministra)", Kind::M3u => "M3U playlist" }).font(bold(15.5)).color(look.text));
         field(ui, "Name", &mut a.name, false, "For example the provider's name");
         if a.kind == Kind::Xtream {
             field(ui, "Server", &mut a.link, !w.show, "http://example.com:8080");
             field(ui, "Username", &mut a.user, !w.show, "");
             field(ui, "Password", &mut a.password, !w.show, "");
+        } else if a.kind == Kind::Portal {
+            field(ui, "Portal", &mut a.link, !w.show, "http://example.com:8080/c");
+            field(ui, "MAC address that your provider knows", &mut a.user, !w.show, "00:1A:79:12:34:56");
         } else {
             field(ui, "Link, or the path to a file", &mut a.link, !w.show, "http://…");
         }
         field(ui, "Extra TV guide (EPG) links, separated by spaces", &mut a.guide, !w.show, "Optional: the provider's own guide is found automatically");
         ui.add_space(4.0);
-        ui.label("At the provider, the app calls itself");
-        let named = net::CALLED.iter().find(|c| c.1 == a.agent).map_or(OTHER, |c| if w.other { OTHER } else { c.0 });
-        egui::ComboBox::from_id_salt("called").width(220.0).selected_text(named).show_ui(ui, |ui| {
-            for (name, agent) in net::CALLED {
-                if ui.selectable_label(named == name, name).clicked() {
-                    (a.agent, w.other) = (agent.into(), false);
+        // Portals let in only TV boxes, so the app is one there by itself.
+        if a.kind != Kind::Portal {
+            ui.label("At the provider, the app calls itself");
+            let named = net::CALLED.iter().find(|c| c.1 == a.agent).map_or(OTHER, |c| if w.other { OTHER } else { c.0 });
+            egui::ComboBox::from_id_salt("called").width(220.0).selected_text(named).show_ui(ui, |ui| {
+                for (name, agent) in net::CALLED {
+                    if ui.selectable_label(named == name, name).clicked() {
+                        (a.agent, w.other) = (agent.into(), false);
+                    }
                 }
+                w.other |= ui.selectable_label(named == OTHER, OTHER).clicked();
+            });
+            if named == OTHER {
+                field(ui, "The User-Agent", &mut a.agent, false, "A line of text from your provider");
             }
-            w.other |= ui.selectable_label(named == OTHER, OTHER).clicked();
-        });
-        if named == OTHER {
-            field(ui, "The User-Agent", &mut a.agent, false, "A line of text from your provider");
+            ui.add(Label::new(RichText::new("Only for providers that let in certain apps, and refuse the list or the streams otherwise.").weak()).wrap());
+            ui.add_space(4.0);
         }
-        ui.add(Label::new(RichText::new("Only for providers that let in certain apps, and refuse the list or the streams otherwise.").weak()).wrap());
-        ui.add_space(4.0);
         ui.checkbox(&mut w.show, "Show links and login");
         if !w.problem.is_empty() {
             ui.colored_label(ui.visuals().error_fg_color, &w.problem);

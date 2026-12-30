@@ -5,6 +5,10 @@
 - **Record to a shared folder in your network**, such as one on a NAS, a router with a drive or another computer. Recordings, **Where they go…**, then **A folder in your network…**
   - The app connects by itself: nothing has to be set up in Windows. The login is kept encrypted on this device and is never synced
   - If the folder is away for a while, the recording goes on here and the rest is sent when it is back. The app says so meanwhile
+- **Portals for TV boxes** (Stalker, Ministra) as a playlist: the portal's address and the MAC address that your provider knows, in Settings, **Playlists**, **Add portal**. Channels, the TV guide, films and series are there, and can be recorded and downloaded like others
+  - A portal gives its films in small pieces, so the first time can take minutes if there are tens of thousands
+  - Not there yet: descriptions of films and programmes that have been on already
+  - Portals differ, and this has been tried only with a made-up one. If yours does not work, please tell what the app says
 - **Events that you follow are sorted by the time in their names**, the next one first. Those without a time come after them, as your provider lists them
 - **Match the screen's refresh rate to the video** in full screen: Settings, **Playback**. Films and European channels move more evenly on a screen that has a rate for them. Off until you turn it on
 - **What the app calls itself at your provider** (the User-Agent) can be chosen for each playlist, for providers that let in only certain apps. Only that provider hears it

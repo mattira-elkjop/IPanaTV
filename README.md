@@ -4,7 +4,7 @@ A light IPTV player for Windows 10 and 11 (64-bit). The VLC engine is included, 
 
 > **IPanaTV is only a player.** It includes no channels, films, playlists or other content, and it is not connected to or working with any IPTV provider. You add your own playlist, from a provider whose content you have the right to watch.
 
-- M3U links and files, Xtream logins and TV guides (EPG); several playlists side by side
+- M3U links and files, Xtream logins, portals for TV boxes (Stalker, Ministra) and TV guides (EPG); several playlists side by side
 - Live TV, movies and series kept apart, with logos and covers, categories and fast search
 - Short descriptions of programmes, films, series and episodes before you choose
 - Channels as a list or as a TV guide along the time

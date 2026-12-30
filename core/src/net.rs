@@ -1,6 +1,6 @@
 //! Fetching the playlist and guide, and resumable downloads.
-use crate::accounts::{Account, Kind};
-use crate::{data, episodes, guide::{self, Guide}, media, past::Kept, secret, store};
+use crate::accounts::{Account, GUIDE, Kind};
+use crate::{data, episodes, guide::{self, Guide}, media, past::Kept, portal, secret, store};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
@@ -36,8 +36,9 @@ pub const CALLED: [(&str, &str); 4] = [
     ("A web browser", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
 ];
 
-/// By the name of a server: of each playlist itself, and of the streams in the one that is in use.
-static CALLED_AT: LazyLock<Mutex<[HashMap<String, String>; 2]>> = LazyLock::new(Default::default);
+/// By the name of a server: of each playlist itself, of the streams in the one that is in use, and of
+/// where portals have sent the app.
+static CALLED_AT: LazyLock<Mutex<[HashMap<String, String>; 3]>> = LazyLock::new(Default::default);
 
 /// What the user has chosen for each playlist counts for its own server, and nowhere else.
 pub fn call_itself(accounts: &[Account]) {
@@ -86,12 +87,34 @@ pub fn for_vlc(agent: &str) -> String {
 
 /// What to say at this address if it is not the usual, for the players too.
 pub fn called_at(url: &str) -> Option<String> {
+    let usual = portal::is(url).then(|| portal::AGENT.to_string());
     let all = CALLED_AT.lock().unwrap_or_else(|e| e.into_inner());
     if all.iter().all(HashMap::is_empty) {
-        return None;
+        return usual;
     }
     let host = data::host(url).to_lowercase();
-    all.iter().find_map(|a| a.get(&host).cloned())
+    all.iter().find_map(|a| a.get(&host).cloned()).or(usual)
+}
+
+/// The same at this address, because a portal has sent the app there.
+pub fn call_itself_too(url: &str, name: String) {
+    let mut all = CALLED_AT.lock().unwrap_or_else(|e| e.into_inner());
+    if all[2].len() > 100 {
+        all[2].clear();
+    }
+    all[2].insert(data::host(url).to_lowercase(), name);
+}
+
+/// An answer to a question with headers of its own.
+pub fn fetch_with(url: &str, name: &str, headers: &[(&str, &str)]) -> Result<Vec<u8>, String> {
+    let request = headers.iter().fold(AGENT.get(encode(url)).header("User-Agent", name), |r, (k, v)| r.header(*k, *v));
+    let response = request.config().timeout_global(Some(Duration::from_secs(60))).build().call().map_err(|e| reason(&e))?;
+    if !response.status().is_success() {
+        return Err(format!("the server refused the link ({})", response.status().as_u16()));
+    }
+    let mut bytes = vec![];
+    response.into_body().into_reader().take(300_000_000).read_to_end(&mut bytes).map_err(|_| LOST)?;
+    Ok(bytes)
 }
 
 fn ask(url: &str) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
@@ -103,7 +126,7 @@ fn ask(url: &str) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
 }
 
 fn get(url: &str, from: u64) -> Result<Response<ureq::Body>, String> {
-    let mut request = ask(url);
+    let mut request = ask(&portal::real(url)?);
     if from > 0 {
         request = request.header("Range", format!("bytes={from}-"));
     }
@@ -170,7 +193,7 @@ pub fn reaches(link: &str) -> bool {
 
 /// A stream that may go on for hours, and the address that it really came from.
 pub fn stream(link: &str, silence: Duration) -> Result<(String, Box<dyn Read + Send>), String> {
-    let response = ask(link).config().timeout_per_read(Some(silence)).timeout_recv_response(Some(silence)).build().call().map_err(|e| reason(&e))?;
+    let response = ask(&portal::real(link)?).config().timeout_per_read(Some(silence)).timeout_recv_response(Some(silence)).build().call().map_err(|e| reason(&e))?;
     if !response.status().is_success() {
         return Err(format!("the provider refused the stream ({})", response.status().as_u16()));
     }
@@ -182,7 +205,14 @@ const LOST: &str = "the connection was lost";
 
 /// The playlist holds the login in every address, so it only ever reaches the disk encrypted.
 pub fn fetch_playlist(account: &Account) -> Result<data::Playlist, String> {
-    let direct = fetch_bytes(&account.playlist_link()).and_then(playlist);
+    let direct = if portal::has(account) {
+        portal::playlist(account).and_then(|(text, whole)| {
+            // A list without its films would make the app forget them, so the earlier one stays.
+            if !whole && account.playlist_file().exists() { Err("the portal did not give its whole list".into()) } else { playlist(text.into_bytes()) }
+        })
+    } else {
+        fetch_bytes(&account.playlist_link()).and_then(playlist)
+    };
     let list = match direct {
         // Some Xtream servers offer no M3U file, only their own interface.
         Err(why) if account.kind == Kind::Xtream => xtream(account).map_err(|_| why)?,
@@ -249,6 +279,9 @@ pub fn read_connections(json: &[u8]) -> u32 {
 
 /// The end of the subscription, and how many streams it allows at once.
 pub fn fetch_expiry(account: &Account) -> Option<(i64, u32)> {
+    if portal::has(account) {
+        return Some((portal::expiry(account)?, 0));
+    }
     let mut answer = vec![];
     source(&account.status_link()?).ok()?.take(1 << 20).read_to_end(&mut answer).ok()?;
     Some((read_expiry(&answer)?, read_connections(&answer)))
@@ -371,7 +404,7 @@ pub fn fetch_guides(account: &Account, links: &[String]) -> Result<Guide, String
     let mut all: Option<Guide> = None;
     let mut problem = "the playlist names no guide".to_string();
     for (n, link) in links.iter().enumerate() {
-        let got = fetch_guide(link, &account.guide_file(n), kept.clone()).or_else(|e| { problem = e; read_guide(account, n).ok_or(()) });
+        let got = fetch_guide(account, link, &account.guide_file(n), kept.clone()).or_else(|e| { problem = e; read_guide(account, n).ok_or(()) });
         if let Ok(g) = got {
             let _ = std::fs::remove_file(account.old_guide_file(n));
             match &mut all {
@@ -393,9 +426,10 @@ pub fn read_guides(account: &Account) -> Result<Guide, String> {
 /// How far back the guide goes, in seconds.
 const PAST: i64 = 12 * 3600;
 
-fn fetch_guide(link: &str, target: &Path, kept: BTreeMap<String, u8>) -> Result<Guide, String> {
+fn fetch_guide(account: &Account, link: &str, target: &Path, kept: BTreeMap<String, u8>) -> Result<Guide, String> {
     let lost = Arc::new(AtomicBool::new(false));
-    let watch = Watch(source(link)?, lost.clone());
+    let from: Box<dyn Read> = if portal::has(account) && link.ends_with(GUIDE) { Box::new(std::io::Cursor::new(portal::guide(account)?)) } else { source(link)? };
+    let watch = Watch(from, lost.clone());
     let now = crate::now();
     // Further back where the provider keeps what was shown.
     let from = move |id: &str| now - kept.get(id).map_or(PAST, |days| PAST.max(*days as i64 * 86_400));
@@ -464,7 +498,7 @@ pub struct Speed {
 pub fn check_speed(url: &str, cancel: &AtomicBool) -> Result<Speed, String> {
     const LONGEST: Duration = Duration::from_secs(8);
     let limit = Some(LONGEST + Duration::from_secs(12));
-    let response = ask(url).config().timeout_global(limit).build().call().map_err(|e| reason(&e))?;
+    let response = ask(&portal::real(url)?).config().timeout_global(limit).build().call().map_err(|e| reason(&e))?;
     if !response.status().is_success() {
         return Err(format!("the server refused it ({})", response.status().as_u16()));
     }

@@ -17,6 +17,7 @@ pub mod order;
 pub mod past;
 pub mod phone;
 pub mod place;
+pub mod portal;
 pub mod rates;
 pub mod ratings;
 pub mod recorder;

@@ -3,7 +3,8 @@
 Usage: provider.py FOLDER. It makes the videos there first, with ffmpeg. A big number in the picture
 counts the seconds, from 1000, so that a picture tells where it is.
 """
-import http.server, os, re, select, subprocess, sys, threading, time
+import http.server, json, os, re, select, subprocess, sys, threading, time
+from urllib.parse import parse_qsl
 
 PORT = 8099
 # How the emulator calls the computer that it runs on. An address of the TV itself would mean a recording.
@@ -72,6 +73,8 @@ class Provider(http.server.BaseHTTPRequestHandler):
         try:
             if path == '/list.m3u':
                 self.answer(playlist())
+            elif path == '/portal.php':
+                self.answer(json.dumps({'js': portal(dict(parse_qsl(self.path.partition('?')[2])))}).encode())
             elif path == '/movie/u/p/50.mkv':
                 self.answer(open(f'{self.folder}/film.mkv', 'rb').read())
             elif live := re.fullmatch(r'/live/u/p/([1-8])\.ts', path):
@@ -114,6 +117,23 @@ class Provider(http.server.BaseHTTPRequestHandler):
                 raise ConnectionResetError
             place = (at + sent) % LENGTH * second
             self.wfile.write(video[place:place + second])
+
+
+def portal(ask):
+    """The same channels and film as a portal for TV boxes tells them. An address comes only when it is asked for."""
+    kind, action, cmd = (ask.get(k, '') for k in ('type', 'action', 'cmd'))
+    if action == 'handshake':
+        return {'token': 'made-up'}
+    if action == 'get_all_channels':
+        return {'data': [{'id': str(n), 'name': name, 'cmd': f'ffrt http://localhost/ch/{n}_', 'tv_genre_id': '1'} for n, name in CHANNELS.items()]}
+    if (kind, action) == ('itv', 'get_genres'):
+        return [{'id': '1', 'title': 'From a portal'}]
+    if (kind, action) == ('vod', 'get_ordered_list'):
+        return {'total_items': 1, 'max_page_items': 14, 'data': [{'id': '50', 'name': 'Counting Film', 'cmd': '/media/50.mpg'}]}
+    if action == 'create_link':
+        at = f"live/u/p/{cmd.split('/ch/')[1].strip('_')}.ts" if '/ch/' in cmd else 'movie/u/p/50.mkv'
+        return {'cmd': f'ffmpeg {HOST}/{at}?once={time.time()}'}
+    return []
 
 
 def serve(folder):

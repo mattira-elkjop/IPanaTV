@@ -6,7 +6,7 @@ Everything must keep to the rules in `CLAUDE.md`: private, light, and with nothi
 ## Everyday use
 - **Reminders while the app is closed**: now they come only while it is open
 - **A notice when a followed event appears** (following and sorting by time are built): it can only come when the playlist is refreshed. The owner is not sure that it would not annoy, so it would be off at first
-- **Stalker portals** (an address and a MAC in place of a login): next. Each title's address has to be asked for when it plays, so players, recordings and downloads all need that. It can only be tried with a made-up portal
+- **More from portals** (Stalker, Ministra; built in `core/src/portal.rs`, tried only with a made-up one): descriptions of films, programmes that have been on already, series of portals that list each episode by itself, and logins on top of the MAC address
 - **Mini player**: a small video window that stays on top
 - **Recording to cloud drives, and every episode of a series**: see [the plan](#plan-for-recording). Recording at once and planned, to a folder, USB drive or network share, is built
 - **Pause and rewind live TV** from a buffer on disk, as a choice. Normally a channel goes on at the live moment after a pause. Not decided, because of devices with little room:

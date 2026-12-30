@@ -1,6 +1,6 @@
 //! The core for the Android app: what `Core.kt` calls, and Android's safe for the key.
 #![cfg(target_os = "android")]
-use ipanatv_core::{accounts::{Account, Kind}, data::{self, Playlist}, drive::Step, finder, media::{Details, Flow, Help}, names::{self, Names}, net, phone::{Kind as Field, Phone}, rates, recorder::Recorder, schedule::Schedule, secret::{self, Closed, Keeper}, store, tv::{self, About, Deed, Offer, Place, Play, Soon, Then, Tv}, now};
+use ipanatv_core::{accounts::{Account, Kind}, data::{self, Playlist}, drive::Step, finder, media::{Details, Flow, Help}, names::{self, Names}, net, phone::{Kind as Field, Phone}, portal, rates, recorder::Recorder, schedule::Schedule, secret::{self, Closed, Keeper}, store, tv::{self, About, Deed, Offer, Place, Play, Soon, Then, Tv}, now};
 use jni::objects::{GlobalRef, JByteArray, JClass, JFloatArray, JLongArray, JObject, JObjectArray, JString, JValue};
 use jni::sys::{jboolean, jbyteArray, jfloat, jint, jintArray, jlong, jobjectArray, jstring};
 use jni::{JNIEnv, JavaVM};
@@ -209,7 +209,9 @@ export! {
     /// Adds a playlist and shows it, if it can be fetched. Returns what is wrong, or nothing.
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_add(env, link: JString, user: JString, password: JString, guide: JString) -> jstring, or NOTHING, {
         let [link, user, password, guide] = [link, user, password, guide].map(|s| text(&mut env, &s));
-        let mut new = Account::new(if user.trim().is_empty() { Kind::M3u } else { Kind::Xtream });
+        // A MAC address without a password is for a portal.
+        let portal = password.trim().is_empty() && portal::mac(&user).is_some();
+        let mut new = Account::new(if portal { Kind::Portal } else if user.trim().is_empty() { Kind::M3u } else { Kind::Xtream });
         (new.link, new.user, new.password, new.guide) = (link, user, password, guide);
         let done = new.check().map_err(str::to_string).and_then(|_| {
             let new = with(|tv| tv.known_as(new));
@@ -800,6 +802,14 @@ export! {
         let mut all = vec![0f32; env.get_array_length(&rates).unwrap_or(0) as usize];
         let _ = env.get_float_array_region(&rates, 0, &mut all);
         rates::best(video, now, &all).map_or(-1, |n| n as jint)
+    }
+}
+
+export! {
+    /// What a player is to open for this address.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_address(env, url: JString) -> jstring, or NOTHING, {
+        let url = text(&mut env, &url);
+        give(&env, &Recorder::the().for_player(&url))
     }
 }
 

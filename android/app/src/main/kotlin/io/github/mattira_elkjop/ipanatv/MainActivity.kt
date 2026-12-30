@@ -255,8 +255,8 @@ class MainActivity : Activity(), Around {
         add(label("IPanaTV is only a player and has no channels of its own. Your playlist is saved encrypted on this device, and sent only to its own server.", 15f, look.muted), 4)
         fun field(hint: String, type: Int, n: Int) = field(hint, InputType.TYPE_CLASS_TEXT or type, typed[n]).also { add(it, 8) }
         val link = field("Playlist link, or the server's address", InputType.TYPE_TEXT_VARIATION_URI, 0)
-        val user = field("Username (not needed with a playlist link)", InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD, 1)
-        val password = field("Password (not needed with a playlist link)", InputType.TYPE_TEXT_VARIATION_PASSWORD, 2)
+        val user = field("Username, or the MAC address for a portal", InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD, 1)
+        val password = field("Password (only with a username)", InputType.TYPE_TEXT_VARIATION_PASSWORD, 2)
         val guide = field("TV guide link (only if your playlist names none)", InputType.TYPE_TEXT_VARIATION_URI, 3)
         val open = button("Open", true) {
             val all = listOf(link, user, password, guide).map { it.text.toString() }
@@ -274,7 +274,7 @@ class MainActivity : Activity(), Around {
         }, 14, WRAP_CONTENT)
         if (problem.isNotEmpty()) add(label(problem, 16f, look.alert), 12)
         val fields = listOf(link, user, password, guide)
-        val phone = phoneCard("Your playlist", "Paste or type what your provider has given you. With a playlist link the user name and password can stay empty. What you leave empty stays as it is on the TV.", listOf("lPlaylist link, or the server's address", "tUsername", "sPassword", "lTV guide link (only if your playlist names none)")) { all ->
+        val phone = phoneCard("Your playlist", "Paste or type what your provider has given you. With a playlist link the user name and password can stay empty. For a portal, give its address and the MAC address in place of the user name. What you leave empty stays as it is on the TV.", listOf("lPlaylist link, or the server's address", "tUsername, or the MAC address for a portal", "sPassword", "lTV guide link (only if your playlist names none)")) { all ->
             all.forEachIndexed { n, t -> if (t.isNotBlank()) fields[n].setText(t.trim()) }
             if (link.text.isNotBlank()) open.performClick()
         }
@@ -1804,7 +1804,7 @@ class MainActivity : Activity(), Around {
     private var away: Play? = null
 
     override fun outside(play: Play, link: String, position: Long) {
-        val to = Intent(Intent.ACTION_VIEW).setDataAndType(android.net.Uri.parse(link), "video/*")
+        val to = Intent(Intent.ACTION_VIEW).setDataAndType(android.net.Uri.parse(Core.address(link)), "video/*")
             // Two names for the same, as the apps that take the place know them.
             .putExtra("title", play.title).putExtra("position", position.toInt()).putExtra("from_start", position == 0L).putExtra("return_result", true)
         if (to.resolveActivity(packageManager) == null) return hint("There is no other app here that can play it.", 5000)

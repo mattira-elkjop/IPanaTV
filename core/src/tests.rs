@@ -7,6 +7,7 @@ use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
 mod called;
 mod newer;
 mod phone;
+mod portal;
 mod recording;
 mod schedule;
 
@@ -232,6 +233,48 @@ fn keep_key() {}
 #[cfg(not(windows))]
 thread_local!(static SHUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
 
+/// Parts that need a data folder of their own, each in a process of its own so that they need not wait
+/// for each other. They wait a lot, because they record in real time.
+const APART: [&str; 3] = ["records", "records_far_away", "plans"];
+
+#[test]
+fn recordings_and_plans() {
+    let all = APART.map(|part| (part, std::process::Command::new(std::env::current_exe().unwrap()).args(["tests::apart", "--exact", "--ignored", "--nocapture"]).env("IPANATV_PART", part)
+        .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap()));
+    // Read beside each other, or one that says a lot would stop.
+    let all = all.map(|(part, child)| (part, std::thread::spawn(move || child.wait_with_output().unwrap())));
+    for (part, done) in all {
+        let done = done.join().unwrap();
+        let said = String::from_utf8_lossy(&done.stdout).into_owned();
+        assert!(done.status.success() && said.contains("1 passed"), "{part}: {said}\n{}", String::from_utf8_lossy(&done.stderr));
+    }
+}
+
+#[test]
+#[ignore = "recordings_and_plans starts it"]
+fn apart() {
+    let Ok(part) = std::env::var("IPANATV_PART") else { return };
+    keep_key();
+    let dir = std::env::temp_dir().join(format!("iptv-{part}-{}", std::process::id()));
+    unsafe { std::env::set_var("IPANATV_DATA", &dir) };
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    match part.as_str() {
+        "records" => {
+            recording::recording_a_channel(&dir);
+            recording::recording_in_pieces(&dir);
+            recording::recording_on_a_tv(&dir);
+        }
+        "records_far_away" => recording::recording_over_the_network(&dir),
+        "plans" => {
+            schedule::planned_for_real(&dir);
+            schedule::planned_on_a_tv(&dir);
+        }
+        other => panic!("{other}"),
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn storage_is_encrypted() {
     keep_key();
@@ -269,6 +312,7 @@ fn storage_is_encrypted() {
     names_from_the_provider();
     a_library_goes_on_after_a_refresh();
     called::a_provider_hears_another_name();
+    portal::portals(&dir);
     a_library_names_and_joins_series();
     a_tv_names_and_joins_series();
     a_tv_walks_through_the_lists();
@@ -286,12 +330,6 @@ fn storage_is_encrypted() {
     newer::covers_and_ages_without_a_key();
     newer::the_tv_looks_for_missing_covers();
     newer::begins_with_the_last_channel();
-    recording::recording_a_channel(&dir);
-    recording::recording_in_pieces(&dir);
-    recording::recording_on_a_tv(&dir);
-    recording::recording_over_the_network(&dir);
-    schedule::planned_for_real(&dir);
-    schedule::planned_on_a_tv(&dir);
     a_tv_with_a_pin_and_the_past();
     categories_have_their_place();
     devices_share_what_was_done(&dir);

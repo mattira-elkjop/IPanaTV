@@ -2,7 +2,8 @@
 //! is still being written. The stream goes to the disk as it comes, so it costs the device hardly any
 //! work. Many providers allow one connection only, so whoever watches the channel meanwhile gets it
 //! from the recording: through an address on this device that no other device can reach.
-use crate::{data, media::minutes, net, now, place::{self, Far, View}, secret, share, store, stream::{self, Stream, PACKET}};
+use crate::accounts::{escape, unescape};
+use crate::{data, media::minutes, net, now, place::{self, Far, View}, portal, secret, share, store, stream::{self, Stream, PACKET}};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
@@ -559,6 +560,11 @@ impl Recorder {
         self.door("live.ts")
     }
 
+    /// What a player is to open for this address. A portal's is found out when the player asks here.
+    pub fn for_player(&self, url: &str) -> String {
+        if portal::is(url) { self.door(&format!("portal/{}", escape(url))).unwrap_or_default() } else { url.into() }
+    }
+
     /// How big a recording is by now, in bytes.
     pub fn bytes(&self, key: &str) -> u64 {
         // One that has ended does not change, and asking the network takes a while.
@@ -652,6 +658,14 @@ impl Recorder {
         if what == "live.ts" && let Some(job) = self.job() {
             guest.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")?;
             return if method == "HEAD" { Ok(()) } else { self.serve_live(guest, &job) };
+        }
+        if let Some(url) = what.strip_prefix("portal/") {
+            // A new address each time, because it is good for a short while or for one use only.
+            let answer = match portal::real(&unescape(url)) {
+                Ok(at) => format!("302 Found\r\nLocation: {at}"),
+                Err(_) => "502 Bad Gateway".into(),
+            };
+            return guest.write_all(format!("HTTP/1.1 {answer}\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes());
         }
         let number = what.strip_prefix("file/").and_then(|w| w.strip_suffix(".ts")).unwrap_or("");
         // It can say how much of it is wanted.

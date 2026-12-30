@@ -537,7 +537,7 @@ fn work(window: isize, inbox: mpsc::Receiver<Command>, shared: &Mutex<Status>, l
                     Command::Play { id: new, source, start, buffer, listen } => {
                         id = new;
                         let media = match &source {
-                            Source::Link(l) => (api.media_new_location)(vlc, text(l).as_ptr()),
+                            Source::Link(l) => (api.media_new_location)(vlc, text(&ipanatv_core::recorder::Recorder::the().for_player(l)).as_ptr()),
                             Source::File(f) => (api.media_new_path)(vlc, text(&f.to_string_lossy().replace('/', "\\")).as_ptr()),
                         };
                         if media.is_null() {

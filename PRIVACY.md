@@ -12,7 +12,7 @@ Recordings and downloads are different: they are ordinary video files in the fol
 If you record to a shared folder in your own network, its address, user name and password are kept encrypted on that device. They are never synced or in a backup file, and go only to the device that has the folder.
 
 ## Whom the app contacts
-- **Your own provider**, and the servers named in your playlist: to fetch the playlist, the TV guide, pictures, descriptions and what you play. Your login goes only to your provider. Like every server on the internet, they see your IP address.
+- **Your own provider**, and the servers named in your playlist: to fetch the playlist, the TV guide, pictures, descriptions and what you play. Your login, or the MAC address for a portal, goes only to your provider. Like every server on the internet, they see your IP address.
 - **A device in your own network**, only if you choose a shared folder there for recordings.
 - **Another player**, only if you choose to play a title in one: it gets the title's link, which usually has your login in it.
 - **GitHub**: to look for a new version and to download it. Nothing about you or your use is sent along. You can turn the check off in the settings.

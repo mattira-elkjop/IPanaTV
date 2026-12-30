@@ -246,7 +246,7 @@ class Vlc(context: Context, view: SurfaceView, link: String, from: Long, ahead: 
             }
             bytes = byteAt?.invoke(-1) ?: 0
             // The size is agreed on, because a part of the whole is another place once it has grown.
-            val media = Media(vlc, Uri.parse(if (bytes > 0) link.replace(".ts", "-$bytes.ts") else link))
+            val media = Media(vlc, Uri.parse(if (bytes > 0) link.replace(".ts", "-$bytes.ts") else Core.address(link)))
             media.setHWDecoderEnabled(true, false)
             media.addOption(":network-caching=$ahead")
             Core.agent(link, true).let { if (it.isNotEmpty()) media.addOption(":http-user-agent=$it") }
@@ -533,7 +533,7 @@ class Media3(context: Context, view: SurfaceView, words: Words, link: String, li
                 reshaped()
             }
         })
-        player.setMediaItem(MediaItem.fromUri(link), from)
+        player.setMediaItem(MediaItem.fromUri(Core.address(link)), from)
         player.prepare()
         player.play()
         tune(tune)

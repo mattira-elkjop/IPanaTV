@@ -392,13 +392,39 @@ def test_recordings():
     keys(BACK, wait=1)
 
 
+def test_portal():
+    """As with a new app, a portal in place of the playlist: its address and a MAC address."""
+    sh(f'pm clear {APP}')
+    begin()
+    see('Your playlist')
+    sh(f"input text '{provider.HOST}/c/'")
+    keys(TAB, wait=1)
+    sh("input text '001a79123456'")
+    time.sleep(1)
+    keys(TAB, TAB, TAB, OK)
+    see('From a portal')
+    asked = len(requests('/portal.php'))
+    channel(1)
+    plays()
+    provider.failed.pop(6, None)
+    channel(6)
+    again('/live/u/p/6.ts')
+    plays()
+    assert len(requests('/portal.php')) >= asked + 2, 'it did not ask for new addresses'
+    first, _ = film()
+    keys(*[RIGHT] * 6, wait=0.3)
+    time.sleep(6)
+    assert plays() > first + 25, 'it does not skip'
+
+
 TESTS = [
     test_playlist, test_channel, test_other_channel, test_broken_connection, test_silent_provider,
     test_larger_buffer_picture, test_larger_buffer_sound, test_lighter_version, test_film_resumes, test_update_keeps_the_place,
 ]
 # These wait for a time to come, so they run beside the others on GitHub.
 PLANS = [test_planned_recording, test_recording_ends_what_plays, test_recording_of_what_plays, test_recordings]
-TESTS += PLANS
+# It begins with an empty app, so it comes last.
+TESTS += PLANS + [test_portal]
 
 if __name__ == '__main__':
     provider.serve(folder)
