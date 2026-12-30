@@ -20,7 +20,6 @@ struct Evening {
     ended: Vec<(String, Fate)>,
     /// When what was recorded, by plan.
     done: Vec<(i64, i64, i64)>,
-    told: Vec<String>,
 }
 
 impl Evening {
@@ -38,7 +37,7 @@ impl Evening {
             let running = self.on.as_ref().map(|o| (o.0.clone(), format!("Film {}", o.1)));
             let (on, ended) = (self.on.as_ref().map(|o| o.0.clone()), self.ended.clone());
             let fate = |k: &str| if on.as_deref() == Some(k) { Fate::Running } else { ended.iter().find(|e| e.0 == k).map_or(Fate::Gone, |e| e.1.clone()) };
-            match step(&mut self.plans, t, running, fate, &mut self.told) {
+            match step(&mut self.plans, t, running, fate) {
                 Some(Do::Start(id)) => {
                     let end = crate::schedule::end_of(&self.plans, self.plans.iter().find(|p| p.id == id).unwrap());
                     let p = self.plans.iter_mut().find(|p| p.id == id).unwrap();
@@ -56,6 +55,9 @@ impl Evening {
             }
         }
     }
+    fn told(&self) -> Vec<String> {
+        self.plans.iter().filter_map(|p| if let State::Missed(why) = &p.state { Some(format!("{}: {why}", p.title())) } else { None }).collect()
+    }
     fn end(&mut self, key: &str, id: i64, begun: i64, t: i64, fate: Fate) {
         self.done.push((id, begun, t));
         self.ended.push((key.into(), fate));
@@ -68,7 +70,7 @@ fn plans_go_by_the_clock() {
     // One, with its minutes before and after.
     let mut e = Evening { plans: vec![plan(1, 10_000, 13_600)], ..Default::default() };
     e.go(9_000, 15_000, |_| true);
-    assert_eq!((e.done, e.plans.len(), e.told.len()), (vec![(1, 9_880, 13_900)], 0, 0));
+    assert_eq!((e.done, e.plans.len()), (vec![(1, 9_880, 13_900)], 0));
 
     // Two in a row: the first gives up the minutes after its programme, but nothing of the programme.
     let mut e = Evening { plans: vec![plan(2, 13_600, 15_000), plan(1, 10_000, 13_600)], ..Default::default() };
@@ -89,7 +91,7 @@ fn plans_go_by_the_clock() {
     let mut e = Evening { plans: vec![plan(1, 10_000, 13_600), plan(2, 11_000, 15_000), plan(3, 11_000, 12_000)], ..Default::default() };
     e.go(9_000, 20_000, |_| true);
     assert_eq!(e.done, [(1, 9_880, 13_600), (2, 13_600, 15_300)]);
-    assert_eq!(e.told, ["Film 3 was not recorded: Film 1 was being recorded at that time"]);
+    assert_eq!(e.told(), ["Film 3: Film 1 was being recorded at that time"]);
     assert!(e.plans.len() == 1 && matches!(e.plans[0].state, State::Missed(_)));
     // That is on the list for two weeks.
     e.go(12_300 + 14 * 86_400 - 5, 12_300 + 14 * 86_400 + 5, |_| true);
@@ -111,11 +113,11 @@ fn plans_survive_trouble() {
     e.go(12_000, 15_000, |_| true);
     assert_eq!(e.done, [(1, 12_000, 13_900)]);
     e.go(30_000, 30_002, |_| true);
-    assert!(e.told.len() == 1 && e.told[0].contains("the device was off or asleep"), "{:?}", e.told);
+    assert!(e.told().len() == 1 && e.told()[0].contains("the device was off or asleep"), "{:?}", e.told());
     // Never a drive: each try is quiet, and then the reason is told once.
     let mut e = Evening { plans: vec![plan(1, 10_000, 10_600)], ..Default::default() };
     e.go(9_000, 11_000, |_| false);
-    assert_eq!((e.done.len(), e.told), (0, vec!["Film 1 was not recorded: no drive".to_string()]));
+    assert_eq!((e.done.len(), e.told()), (0, vec!["Film 1: no drive".to_string()]));
     // The clock is put right by a day, forwards and back: nothing starts twice, and nothing panics.
     let mut e = Evening { plans: vec![plan(1, 100_000, 103_600)], ..Default::default() };
     e.go(10, 20, |_| true);
@@ -153,7 +155,7 @@ pub fn planned_for_real(dir: &Path) {
     // It wakes the device before the start, and again and again until the end.
     let id = all.add(made(t + 5000, t + 6000));
     assert_eq!((all.wake_at(t), all.wake_at(t + 4900), all.wake_at(t + 5100), all.wake_at(t + 5900)), (Some(t + 5000 - LEAD), Some(t + 5000), Some(t + 5400), None));
-    assert!(all.duty(t).is_none() && all.duty(t + 4890).unwrap().ends_with(": News"));
+    assert!(all.duty(t).is_none() && all.duty(t + 4890).unwrap().starts_with("News, "));
     assert_eq!((all.of("a/live/5", t + 5000), all.clashes(t + 5999, t + 7000).len(), all.clashes(t + 6000, t + 7000).len()), (Some(id), 1, 0));
     // Staying awake is only for a day.
     all.configure(&first, &second, true);
@@ -206,7 +208,8 @@ pub fn planned_for_real(dir: &Path) {
     // The chosen place can't be reached: it is recorded in the usual one, and that is told.
     std::fs::write(dir.join("file"), b"x").unwrap();
     all.ask("", true);
-    let id = all.add(Plan { folder: dir.join("file").join("no"), ..made(t - 10, t + 4000) });
+    // Only at the second try: a drive can be slow to wake up.
+    let id = all.add(Plan { why: "no drive".into(), folder: dir.join("file").join("no"), ..made(t - 10, t + 4000) });
     until("the other place", 5, || { all.tick(now()); matches!(all.get(id).unwrap().state, State::Running(_)) });
     assert!(all.take_news().unwrap().ends_with("in the usual place instead") && all.recorder().running().unwrap().0.folder == second);
     // Until the user stops it, it is a recording like any other.
@@ -214,6 +217,16 @@ pub fn planned_for_real(dir: &Path) {
     assert_eq!((all.list(), all.recorder().running().map(|r| (r.0.key, r.0.until)).unwrap().1), (vec![], 0));
     all.recorder().stop();
     assert!(all.recorder().await_end(Duration::from_secs(5)));
+
+    // One that was missed while nobody looked is told when the app is open again, and only once.
+    let id = all.add(made(t + 5000, t + 6000));
+    all.change(id, |p| (p.start, p.stop) = (t - 900, t - 400));
+    all.tick(now());
+    let again = Schedule::with(Recorder::open());
+    assert!(again.take_news().unwrap().starts_with("News was not recorded: the device was off"));
+    assert!(again.take_news().is_none() && Schedule::with(Recorder::open()).take_news().is_none() && again.wakes(t).is_empty());
+    all.remove(id);
+    all.take_news();
 
     // The trial opens no stream.
     let before = asked.lock().unwrap().len();
@@ -261,7 +274,7 @@ pub fn planned_on_a_tv(dir: &Path) {
     pick(&mut tv, "Record it");
     let film = tv.lib.schedule.list()[0].clone();
     assert_eq!((film.from(), film.until(), film.folder.clone(), film.guided), (t + 3480, t + 7500, dir.join("planned"), true));
-    assert!(tv.status()[1].starts_with("A Film is recorded "), "{:?}", tv.status());
+    assert!(tv.status()[1].starts_with("A Film will be recorded "), "{:?}", tv.status());
     tv.press_programme(0, t + 3600);
     assert_eq!(tv.menu()[1].name, "Do not record it");
     tv.press_programme(1, t + 3600);
@@ -318,7 +331,7 @@ pub fn planned_on_a_tv(dir: &Path) {
     tv.lib.schedule.change(film, |p| p.start = now() + 180);
     tv.play(1, false);
     let Soon::Asks(text) = tv.planned("a/live/2") else { panic!("nothing asked") };
-    assert!(text.starts_with("A Film on One is recorded at ") && tv.menu().len() == 4, "{text}");
+    assert!(text.starts_with("A Film on One will be recorded at ") && tv.menu().len() == 4, "{text}");
     assert_eq!(tv.planned("a/live/2"), Soon::Nothing);
     assert!(matches!(tv.menu()[1].what, Deed::Channel(0)) && pick(&mut tv, "Record it") == Then::Lists(0));
     // No answer is a yes: the time comes, and the player has to let go.
@@ -358,5 +371,5 @@ pub fn planned_on_a_tv(dir: &Path) {
     // The trial, from the settings.
     let line = tv.settings().iter().position(|s| s.name.starts_with("Try whether")).unwrap();
     assert_eq!(tv.change(line), Then::Settings);
-    assert!(tv.status()[1].starts_with("Turn the device off now") && tv.lib.schedule.list()[0].trial);
+    assert!(tv.status()[1].starts_with("Turn the TV off now") && tv.lib.schedule.list()[0].trial);
 }

@@ -223,7 +223,14 @@ impl App {
     pub(crate) fn programme_buttons(&self, start: i64, stop: i64, n: usize, time: i64) -> Vec<(&'static str, Box<dyn FnOnce(String) -> Act>)> {
         if start > time {
             let on = self.reminds(&self.key_of(Row::Item(n)), start);
-            vec![(if on { "Do not remind me" } else { "Remind me" }, Box::new(move |title| Act::Remind(n, title, start)))]
+            let planned = self.lib.schedule.of(&self.key_of(Row::Item(n)), start);
+            vec![
+                (if on { "Do not remind me" } else { "Remind me" }, Box::new(move |title| Act::Remind(n, title, start))),
+                match planned {
+                    Some(id) => ("Do not record it", Box::new(move |_| Act::Unplan(id))),
+                    None => ("Record it", Box::new(move |title| Act::Plan(n, title, start, stop, false))),
+                },
+            ]
         } else if self.can_replay(n, start, time) {
             vec![(if stop > time { "Watch it from its beginning" } else { "Watch this programme" }, Box::new(move |title| Act::Replay(n, title, start, stop)))]
         } else {

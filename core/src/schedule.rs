@@ -71,6 +71,8 @@ pub struct Plan {
     pub ends: i64,
     /// Seconds that the device had been asleep when the trial was made.
     pub slept: i64,
+    /// The user knows that it was missed.
+    pub told: bool,
 }
 
 impl Plan {
@@ -109,8 +111,8 @@ pub(crate) fn end_of(plans: &[Plan], p: &Plan) -> i64 {
 }
 
 /// Goes on to this moment: what has ended, what was missed and what is due. `running` is the key and the
-/// name of what is being recorded. What the user should know is added to `told`.
-pub(crate) fn step(plans: &mut Vec<Plan>, time: i64, running: Option<(String, String)>, fate: impl Fn(&str) -> Fate, told: &mut Vec<String>) -> Option<Do> {
+/// name of what is being recorded.
+pub(crate) fn step(plans: &mut Vec<Plan>, time: i64, running: Option<(String, String)>, fate: impl Fn(&str) -> Fate) -> Option<Do> {
     let mut over = vec![];
     for p in plans.iter_mut() {
         let State::Running(key) = &p.state else { continue };
@@ -133,7 +135,6 @@ pub(crate) fn step(plans: &mut Vec<Plan>, time: i64, running: Option<(String, St
         if p.trial {
             p.state = State::Told("The device did not wake up. Turn on “Stay awake for planned recordings”, or leave the device on".into());
         } else {
-            told.push(format!("{} was not recorded: {why}", p.title()));
             p.state = State::Missed(why);
         }
     }
@@ -237,11 +238,11 @@ fn asleep() -> i64 {
     0
 }
 
-/// "Today 21:00", or with the day.
+/// "today 21:00", or with the day.
 pub fn moment(t: i64, time: i64) -> String {
     match when(t, "%F") {
-        d if d == when(time, "%F") => format!("Today {}", when(t, "%H:%M")),
-        d if d == when(time + 86_400, "%F") => format!("Tomorrow {}", when(t, "%H:%M")),
+        d if d == when(time, "%F") => format!("today {}", when(t, "%H:%M")),
+        d if d == when(time + 86_400, "%F") => format!("tomorrow {}", when(t, "%H:%M")),
         _ => when(t, "%a %d %b, %H:%M"),
     }
 }
@@ -326,17 +327,15 @@ impl Schedule {
             return;
         }
         let running = self.0.recorder.running().map(|r| (r.0.key, r.0.name));
-        let mut told = vec![];
         let (does, changed) = {
             let mut plans = lock(&self.0.plans);
             let before = plans.clone();
-            let does = step(&mut plans, time, running, |k| self.0.recorder.fate(k), &mut told);
+            let does = step(&mut plans, time, running, |k| self.0.recorder.fate(k));
             (does, *plans != before)
         };
         if changed {
             self.save(false);
         }
-        lock(&self.0.told).extend(told);
         match does {
             Some(Do::End(end)) => self.0.recorder.set_end(end),
             Some(Do::Trial(id)) => self.finish_trial(id, time),
@@ -370,7 +369,8 @@ impl Schedule {
         let mut done = self.0.recorder.start(order(&plan.folder), wake());
         let mut note = format!("Recording {}", plan.title());
         if let Err(why) = &done
-            && !plan.spare.as_os_str().is_empty() && plan.spare != plan.folder
+            // Drives are slow to wake up, too, so not at once.
+            && !plan.why.is_empty() && !plan.spare.as_os_str().is_empty() && plan.spare != plan.folder
             && let Ok(key) = self.0.recorder.start(order(&plan.spare), wake())
         {
             note = format!("{why}. {} is recorded in the usual place instead", plan.title());
@@ -510,7 +510,7 @@ impl Schedule {
                 && let Some((start, stop)) = times(&p.channel, &p.title, p.start).filter(|t| *t != (p.start, p.stop) && t.1 > time && t.1 > t.0)
             {
                 if start != p.start {
-                    lock(&self.0.told).push(format!("{} has moved in the TV guide: it is recorded {}", p.title(), moment(start, time)));
+                    lock(&self.0.told).push(format!("{} has moved in the TV guide: it will be recorded {}", p.title(), moment(start, time)));
                 }
                 (p.start, p.stop, changed) = (start, stop, true);
             }
@@ -572,19 +572,35 @@ impl Schedule {
         }).min()
     }
 
+    /// Every time that the device has to be woken, and until when that is of use.
+    pub fn wakes(&self, time: i64) -> Vec<(i64, i64)> {
+        self.list().iter().filter(|p| p.is_waiting() && p.from() > time).map(|p| (p.from() - LEAD, p.until())).collect()
+    }
+
     /// Why the app has to stay awake although nothing is being recorded, or None.
     pub fn duty(&self, time: i64) -> Option<String> {
         let near = |p: &&Plan| p.is_waiting() && p.from() - time <= LEAD + 60 && p.until() > time;
         let stays = self.0.stays.load(Ordering::Relaxed);
         let plans = lock(&self.0.plans);
         let next = plans.iter().filter(|p| near(p) || stays && p.is_waiting() && !p.trial && p.from() - time <= STAY).min_by_key(|p| p.from())?;
-        Some(if next.trial { "Trial: the device is awake".into() } else { format!("{}: {}", moment(next.start, time), next.title()) })
+        Some(if next.trial { "Trial: the device is awake".into() } else { format!("{}, {}", next.title(), moment(next.start, time)) })
     }
 
     /// What there is to tell since the last call.
     pub fn take_news(&self) -> Option<String> {
-        let mut told = lock(&self.0.told);
-        if told.is_empty() { None } else { Some(told.drain(..).collect::<Vec<_>>().join(". ")) }
+        let mut told = std::mem::take(&mut *lock(&self.0.told));
+        let before = told.len();
+        // It may have been missed while nobody saw the app.
+        for p in lock(&self.0.plans).iter_mut().filter(|p| !p.told) {
+            if let State::Missed(why) = &p.state {
+                told.push(format!("{} was not recorded: {why}", p.title()));
+                p.told = true;
+            }
+        }
+        if told.len() > before {
+            self.save(false);
+        }
+        if told.is_empty() { None } else { Some(told.join(". ")) }
     }
 
     /// Whether the list has changed since the last call.

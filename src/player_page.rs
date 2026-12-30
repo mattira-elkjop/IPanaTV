@@ -22,6 +22,11 @@ impl Playing {
         self.ahead.filter(|a| a.1.elapsed() < Duration::from_secs(20)).map(|a| a.0)
     }
 
+    /// It uses a connection of the provider's.
+    pub(crate) fn is_from_provider(&self) -> bool {
+        matches!(self.origin, Origin::Link(_)) && !self.relayed && !ipanatv_core::recorder::is_key(&self.key)
+    }
+
     /// The place of a moment as a part of the whole, for a recording in several files.
     fn place(&self, ms: i64, recorder: &Recorder) -> Option<f32> {
         let several = self.size > 0 && !self.live && matches!(self.origin, Origin::Link(_));

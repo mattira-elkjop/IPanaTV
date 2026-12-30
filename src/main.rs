@@ -8,6 +8,7 @@ mod images;
 mod look;
 mod mine;
 mod overlay;
+mod plan;
 mod player_page;
 mod playlists;
 mod series;
@@ -19,6 +20,7 @@ mod timeline;
 mod update;
 mod record;
 mod vlc;
+mod wake;
 
 pub(crate) use ipanatv_core::{accounts, data, finder, guide, info, library, media, names, net, now, order, secret, shows, store, subscription, when};
 use accounts::Account;
@@ -86,6 +88,13 @@ enum Act {
     Record(usize, String, i64),
     RecordUntil(i64),
     StopRecording,
+    /// A recording to come: the channel, the programme or nothing, from when until when, and whether the
+    /// user knows what else is planned then.
+    Plan(usize, String, i64, i64, bool),
+    PlanInstead(Vec<i64>, Box<Act>),
+    PlanTime(usize),
+    PlanBoth(i64),
+    Unplan(i64),
     /// Asks before it does it. The key and the title.
     DeleteRecording(String, String),
     /// A title or a series, not an entry of the history.
@@ -217,6 +226,7 @@ struct App {
     dialog: Option<series::Dialog>,
     asking: Option<mine::Dialog>,
     recordings: record::Recordings,
+    plans: plan::Plans,
     /// How much room there is where recordings go, and when that was looked up.
     room: Option<(PathBuf, Instant, String)>,
     /// Keeps other devices in step.
@@ -372,6 +382,7 @@ impl App {
             dialog: None,
             asking: None,
             recordings: Default::default(),
+            plans: Default::default(),
             room: None,
             sync: ipanatv_core::sync::Sync::load(),
             reminder: None,
@@ -562,6 +573,7 @@ impl App {
                 What::Guide(r) => r.map(|guide| {
                     self.guide = guide;
                     self.texts.clear();
+                    self.lib.update_plans(&self.guide);
                 }),
                 What::Expiry(..) | What::Names(_) | What::Episodes(..) => continue,
             };
@@ -681,6 +693,7 @@ impl App {
             self.naming.again();
         }
         self.lib.take(list);
+        self.lib.update_plans(&self.guide);
         self.arrange();
         if show && !matches!(self.view, View::Show(_)) {
             self.leave_show();
@@ -933,10 +946,18 @@ impl App {
             Act::PlayRecording(key, start) => self.play_recording(key, start),
             Act::Record(n, title, until) => self.record(n, &title, until),
             Act::RecordUntil(until) => {
-                self.lib.recorder.set_end(until);
+                self.lib.schedule.set_end(until);
                 self.status = if until > 0 { format!("It is recorded until {}.", when(until, "%H:%M")) } else { "It is recorded until you stop it.".into() };
             }
             Act::StopRecording => self.stop_recording(),
+            Act::Plan(n, title, start, stop, sure) => self.plan(n, &title, start, stop, sure),
+            Act::PlanInstead(others, then) => {
+                others.into_iter().for_each(|id| self.lib.schedule.remove(id));
+                self.act(*then);
+            }
+            Act::PlanTime(n) => self.choose_time(n),
+            Act::PlanBoth(id) => self.lib.schedule.allow_both(id),
+            Act::Unplan(id) => self.unplan(id),
             Act::DeleteRecording(key, title) => self.ask_to_delete(key, title),
             Act::Play { row, start } => match self.item_at(row) {
                 Some(n) => {
@@ -1153,6 +1174,10 @@ fn opened(r: &egui::Response) -> bool {
 }
 
 impl eframe::App for App {
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.follow_plans(ctx);
+    }
+
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         if self.window == 0 {
             use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -1214,6 +1239,8 @@ impl eframe::App for App {
         self.settings.save();
         // The window goes at once, and the rest is still done.
         unsafe { windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(self.window as _, 0) };
+        // One that was planned goes on if the app is opened again in time.
+        self.lib.schedule.pause();
         self.lib.recorder.stop();
         self.lib.recorder.await_end(Duration::from_secs(5));
         if self.sync.on() {
@@ -1255,7 +1282,7 @@ fn running_for() -> Option<f32> {
 }
 
 /// False if the app is already open with the same data. Its window is brought to the front.
-fn only_one() -> bool {
+fn only_one(quiet: bool) -> bool {
     use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
     use windows_sys::Win32::System::Threading::CreateMutexW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow};
@@ -1266,6 +1293,9 @@ fn only_one() -> bool {
         CreateMutexW(std::ptr::null(), 0, name.as_ptr());
         if GetLastError() != ERROR_ALREADY_EXISTS {
             return true;
+        }
+        if quiet {
+            return false;
         }
         let window = FindWindowW(std::ptr::null(), wide("IPanaTV").as_ptr());
         if !window.is_null() {
@@ -1283,12 +1313,22 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     // Two windows would overwrite each other's watch history. Show the one that is open instead.
-    if !only_one() {
+    let quiet = std::env::args().any(|a| a == wake::RECORDING);
+    if !only_one(quiet) {
         return Ok(());
     }
     std::thread::spawn(update::tidy);
     let icon = egui::IconData { rgba: include_bytes!("../icon.rgba").to_vec(), width: 64, height: 64 };
-    let viewport = egui::ViewportBuilder::default().with_title("IPanaTV").with_inner_size([1360.0, 800.0]).with_min_inner_size([900.0, 560.0]).with_icon(icon);
+    let viewport = egui::ViewportBuilder::default().with_title("IPanaTV").with_inner_size([1360.0, 800.0]).with_min_inner_size([900.0, 560.0]).with_icon(icon).with_active(!quiet);
     let options = eframe::NativeOptions { viewport, ..Default::default() };
-    eframe::run_native("IPanaTV", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+    eframe::run_native("IPanaTV", options, Box::new(move |cc| {
+        let mut app = App::new(cc);
+        if quiet {
+            (app.plans.quiet, app.starting) = (Some(Instant::now()), false);
+            cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
+        let ctx = cc.egui_ctx.clone();
+        app.lib.schedule.call(move || ctx.request_repaint());
+        Ok(Box::new(app))
+    }))
 }

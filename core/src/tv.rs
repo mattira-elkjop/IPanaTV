@@ -1296,10 +1296,10 @@ impl Tv {
                             all.push(offer(format!("Watch {} now, while it is recorded", plan.name), Deed::Channel(n)));
                         }
                         all.extend([not, offer("Try both. Most providers allow one stream at a time".into(), Deed::PlanBoth(plan.id))]);
-                        (format!("{} on {} is recorded at {at}", plan.title(), plan.name), all)
+                        (format!("{} on {} will be recorded at {at}", plan.title(), plan.name), all)
                     }
                     _ => {
-                        self.note = format!("{} is recorded at {at}", plan.title());
+                        self.note = format!("{} will be recorded at {at}", plan.title());
                         return Soon::Nothing;
                     }
                 };
@@ -2353,7 +2353,7 @@ impl Tv {
                     return Then::Menu;
                 }
                 let plan = self.lib.plan(item, &title, start, stop, &self.usual_folder());
-                self.note = format!("{} is recorded {}", plan.title(), schedule::moment(start, now()));
+                self.note = format!("{} will be recorded {}", plan.title(), schedule::moment(start, now()));
                 if let Some(warning) = self.lib.schedule.room_for(&plan) {
                     self.note += &format!(". {warning}");
                 }
@@ -2614,7 +2614,7 @@ impl Tv {
             What::RecordTrial => {
                 let Some(url) = (self.lib.playlist.len() > 0).then(|| self.lib.playlist.item(0).url.to_string()) else { return Then::Settings };
                 self.lib.schedule.try_waking(&url);
-                self.note = "Turn the device off now, as you usually do. After ten minutes it should wake up by itself. The answer is under Live TV, Recordings".into();
+                self.note = "Turn the TV off now, as you usually do. After ten minutes it should wake up by itself. The answer is under Live TV, Recordings".into();
                 return Then::Settings;
             }
             // Always a menu, so that the room of each is seen.

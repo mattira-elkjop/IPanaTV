@@ -103,6 +103,9 @@ impl App {
                     _ => {
                         ui.add(Label::new(RichText::new(self.title_of(row)).font(bold(18.0)).color(look.text)).wrap());
                         let at = self.selected.unwrap_or(0);
+                        if let Some(p) = self.plan_of(row) {
+                            return self.about_plan(ui, p, acts);
+                        }
                         if let Some(r) = self.recording_of(row) {
                             return self.about_recording(ui, &r, acts);
                         }
@@ -171,12 +174,14 @@ impl App {
                 ui.add_space(2.0);
                 ui.add(Label::new(RichText::new(&*text).color(look.text)).wrap());
             }
-            for (name, does) in self.programme_buttons(p.start, p.stop, n, time) {
-                ui.add_space(2.0);
-                if look::small_button(ui, &look, name).clicked() {
-                    acts.push(does(p.title.into()));
+            ui.add_space(2.0);
+            ui.horizontal_wrapped(|ui| {
+                for (name, does) in self.programme_buttons(p.start, p.stop, n, time) {
+                    if look::small_button(ui, &look, name).clicked() {
+                        acts.push(does(p.title.into()));
+                    }
                 }
-            }
+            });
         }
         ui.add_space(4.0);
         self.buttons(ui, Row::Item(n), acts);

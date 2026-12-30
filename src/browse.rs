@@ -164,6 +164,7 @@ impl App {
         self.series_dialog(ui.ctx());
         self.asking_dialog(ui.ctx());
         self.recording_dialog(ui.ctx());
+        self.plan_dialogs(ui.ctx());
         self.uncover_popups(ui.ctx());
     }
 
@@ -305,7 +306,7 @@ impl App {
         }
         if here == View::Recordings {
             self.heading(ui, "Recordings", |_| ());
-            look::entry(ui, &look, "All recordings", &look::count(self.rows.len()), true, height);
+            look::entry(ui, &look, "All recordings", &look::count(self.lib.count()), true, height);
             ui.add_space(6.0);
             if look::small_button(ui, &look, "Where they go…").clicked() {
                 self.page = Some(Page::Recordings);
@@ -795,7 +796,7 @@ impl App {
                 _ => "Your provider did not tell any episodes of this series. Open it again to ask once more.",
             },
             View::Downloads => "Films and episodes that you download are here.",
-            View::Recordings => "Your recordings are here. To make one, right-click a channel and choose Record.",
+            View::Recordings => "Your recordings are here. To make one, right-click a channel and choose Record, or Record it at a programme in the TV guide.",
             View::Own(_) => "Nothing here yet. Right-click a title to put it into this category.",
             View::Group(name) if self.is_shut(name) => "This category is locked. Click it to enter the PIN.",
             _ => "There is nothing in this category.",
@@ -1225,6 +1226,9 @@ impl App {
                     acts.push(Act::MoveFavourite { row: r, to });
                 }
             }
+        }
+        if let Some(p) = self.plan_of(row) {
+            return self.plan_menu(ui, p, acts);
         }
         if let Some(r) = self.recording_of(row) {
             self.recording_menu(ui, &r, acts);

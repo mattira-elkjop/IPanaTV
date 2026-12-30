@@ -537,6 +537,7 @@ class MainActivity : Activity(), Around {
         main.removeCallbacks(minute)
         main.postDelayed(minute, 60_000)
         followRecording()
+        followPlans()
         share(3000)
     }
 
@@ -1210,6 +1211,8 @@ class MainActivity : Activity(), Around {
         val (what, row) = answer
         // What was changed goes to the other devices soon.
         if (what == LISTS || what == SETTINGS_AGAIN) share(5000)
+        // It may have been a recording to come, and the TV is turned off next.
+        followPlans()
         when (what) {
             LISTS -> update { row }
             PLAY, PLAY_FROM_START -> later({ Core.play(row, what == PLAY_FROM_START) }) { play(it, true) }
@@ -1250,6 +1253,61 @@ class MainActivity : Activity(), Around {
     private fun followRecording() {
         main.removeCallbacks(recorded)
         main.post(recorded)
+    }
+
+    private var ready = false
+
+    /** Asks the core whether something that is planned begins soon, and does what that needs. */
+    private val planned = object : Runnable {
+        override fun run() {
+            val p = player?.play
+            later({
+                val answer = fields(Core.planned(if (p == null || p.recorded) "" else p.key))
+                Waker.arm(this@MainActivity)
+                Triple(answer, if (answer[1] == "ask") Core.more() else arrayOf(), Core.duty().isNotEmpty() to Core.recording().isNotEmpty())
+            }) { (answer, offers, busy) ->
+                val (wait, what, more) = answer
+                main.removeCallbacks(this)
+                main.postDelayed(this, wait.toLong().coerceIn(1, 20) * 1000)
+                // The service keeps it going when the TV is turned off.
+                val on = busy.first || busy.second
+                if (on && !ready) RecordService.start(this@MainActivity)
+                ready = on
+                if (busy.second != recording.isNotEmpty()) followRecording()
+                if (!built) return@later
+                if (busy.second && recording.isEmpty()) if (watching || settings != null) tellNews() else update { here }
+                when (what) {
+                    "ask" -> if (shows) showMenu(more, offerEntries(offers, here), listOf())
+                    "way", "same" -> makeWay(more.toLong(), what == "same")
+                }
+            }
+        }
+    }
+
+    private fun followPlans() {
+        main.removeCallbacks(planned)
+        main.post(planned)
+    }
+
+    private var making = 0L
+
+    /** What plays lets go of the connection for a planned recording, and goes on from that if it can. */
+    private fun makeWay(id: Long, same: Boolean) {
+        if (making == id) return
+        making = id
+        val view = player
+        val free = { then: () -> Unit -> later({ Core.madeWay(id) }) { making = 0; then() } }
+        when {
+            view == null -> free {}
+            same -> view.pause { free { goOn(view, 0) } }
+            else -> { closePlayer(false); view.afterEnd { free {} } }
+        }
+    }
+
+    /** Goes on when the channel comes from the recording. If there is none after a while, as before. */
+    private fun goOn(view: PlayerView, times: Int): Unit = later({ Core.recording() }) {
+        if (view !== player) return@later
+        if (it.isNotEmpty() || times > 30) view.goOn() else main.postDelayed({ goOn(view, times + 1) }, 250)
     }
 
     /** What the core has to say, over the picture. */
@@ -1526,7 +1584,7 @@ class MainActivity : Activity(), Around {
 
     private fun change(n: Int, name: String) {
         later({ Core.change(n) to Core.colours() }) { (then, _) ->
-            if (then[0] == SETTINGS_AGAIN) { openSettings(here); share(700) } else handle(then, name, here)
+            if (then[0] == SETTINGS_AGAIN) { openSettings(here); share(700); followPlans() } else handle(then, name, here)
         }
     }
 
@@ -1823,7 +1881,7 @@ class MainActivity : Activity(), Around {
         shows = false
         if (choosing) return
         closeMenu()
-        work.execute { Core.lock(); Core.lastCall() }
+        work.execute { if (built) Waker.arm(this); Core.lock(); Core.lastCall() }
     }
 
     /** The app is on the screen. */
