@@ -8,7 +8,8 @@ import http.server, os, re, subprocess, sys, threading, time
 PORT = 8099
 # How the emulator calls the computer that it runs on. An address of the TV itself would mean a recording.
 HOST = f'http://10.0.2.2:{PORT}'
-LENGTH = 600
+# The tests read numbers below 1700.
+LENGTH = 690
 BEGUN = time.time()
 CHANNELS = {
     1: 'Steady One', 2: 'Pausing Picture', 3: 'Pausing Sound', 4: 'Narrow FHD', 5: 'Narrow HD',
@@ -90,7 +91,8 @@ class Provider(http.server.BaseHTTPRequestHandler):
         self.close_connection = True
         video = open(f"{self.folder}/{'sound' if n == 3 else 'picture'}.ts", 'rb').read()
         second = len(video) // LENGTH // 188 * 188
-        at = int(time.time() - BEGUN)
+        # A stream does not begin anew in the middle, so each has more than nine minutes until the end.
+        at = int(time.time() - BEGUN) % 120
         begun = time.monotonic()
         lost = 0.0
         for sent in range(100_000):
