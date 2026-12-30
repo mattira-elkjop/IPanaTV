@@ -1,6 +1,6 @@
 """Tries the TV app on a running emulator, with the pretend provider. It reads the screen as a viewer would.
 
-Usage: run.py APK FOLDER [TEST…]. Needs adb, ffmpeg and tesseract. Pictures of each step go to FOLDER.
+Usage: run.py APK FOLDER [TEST…]. In place of names, `play` or `plans` runs one half. Needs adb, ffmpeg and tesseract. Pictures of each step go to FOLDER.
 """
 import os, re, subprocess, sys, time, traceback
 import provider
@@ -379,8 +379,10 @@ def test_recording_of_what_plays():
 TESTS = [
     test_playlist, test_channel, test_other_channel, test_broken_connection, test_silent_provider,
     test_larger_buffer_picture, test_larger_buffer_sound, test_lighter_version, test_film_resumes, test_update_keeps_the_place,
-    test_planned_recording, test_recording_ends_what_plays, test_recording_of_what_plays,
 ]
+# These wait for a time to come, so they run beside the others on GitHub.
+PLANS = [test_planned_recording, test_recording_ends_what_plays, test_recording_of_what_plays]
+TESTS += PLANS
 
 if __name__ == '__main__':
     provider.serve(folder)
@@ -389,7 +391,8 @@ if __name__ == '__main__':
     say('The app is installed')
     wrong = passed = skipped = 0
     # Only some of them, by their names, after the playlist that they all need.
-    some = [t for t in TESTS if not sys.argv[3:] or t is test_playlist or t.__name__ in sys.argv[3:]]
+    names = sys.argv[3:]
+    some = [t for t in TESTS if not names or t is test_playlist or t.__name__ in names or ('plans' if t in PLANS else 'play') in names]
     for test in some:
         try:
             if why := test():

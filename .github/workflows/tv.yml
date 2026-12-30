@@ -65,6 +65,7 @@ jobs:
       matrix:
         # The oldest Android that the app is for, and a newer one.
         android: [26, 34]
+        tests: [play, plans]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -104,11 +105,11 @@ jobs:
           adb shell "wm size; wm density"
       - run: python3 android/test/run.py app-x86-release.apk pictures $TESTS
         env:
-          TESTS: ${{ inputs.tests }}
+          TESTS: ${{ inputs.tests || matrix.tests }}
       - if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: pictures-${{ matrix.android }}
+          name: pictures-${{ matrix.android }}-${{ matrix.tests }}
           path: |
             pictures/*.png
             emulator.log
