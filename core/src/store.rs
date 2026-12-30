@@ -206,6 +206,10 @@ pub struct Settings {
     pub record_folder: String,
     /// Minutes that a recording goes on after the end of its programme, which is often late.
     pub record_more: u32,
+    /// Minutes that a planned one begins before its programme, which is sometimes early.
+    pub record_before: u32,
+    /// Do not sleep for a day before a planned one, for devices that do not wake up by themselves.
+    pub record_awake: bool,
     /// A PIN as `secret::hide_code` keeps it, or nothing.
     pub pin: String,
     /// The app asks for the PIN when it opens. Otherwise only locked categories do.
@@ -216,7 +220,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { accounts: vec![], active: String::new(), volume: 100, background: THEMES[0].1, accent: THEMES[0].2, size: 80, zoom: 100, compact: false, film_list: false, guide_view: false, subtitle: None, images: true, section: Section::Live, side: 0.42, live_buffer: 2.0, film_buffer: 10.0, refresh_hours: 12, next_episode: false, skip_intro: true, audio: None, sort: Sort::Playlist, descending: false, loved: Default::default(), find_covers: false, descriptions: true, tmdb_key: String::new(), ages: false, scores: false, omdb_key: String::new(), region: String::new(), update_check: true, update_auto: false, tidy_names: false, hide_new: false, recent: false, start_last: false, guide_shift: 0, record_folder: String::new(), record_more: 5, pin: String::new(), lock_app: false, shared: false }
+        Self { accounts: vec![], active: String::new(), volume: 100, background: THEMES[0].1, accent: THEMES[0].2, size: 80, zoom: 100, compact: false, film_list: false, guide_view: false, subtitle: None, images: true, section: Section::Live, side: 0.42, live_buffer: 2.0, film_buffer: 10.0, refresh_hours: 12, next_episode: false, skip_intro: true, audio: None, sort: Sort::Playlist, descending: false, loved: Default::default(), find_covers: false, descriptions: true, tmdb_key: String::new(), ages: false, scores: false, omdb_key: String::new(), region: String::new(), update_check: true, update_auto: false, tidy_names: false, hide_new: false, recent: false, start_last: false, guide_shift: 0, record_folder: String::new(), record_more: 5, record_before: 2, record_awake: false, pin: String::new(), lock_app: false, shared: false }
     }
 }
 
@@ -233,6 +237,7 @@ pub const SHIFT_STEP: i32 = 30;
 pub const SHIFT_MOST: i32 = 14 * 60;
 
 pub const RECORD_MORE: [u32; 6] = [0, 2, 5, 10, 20, 30];
+pub const RECORD_BEFORE: [u32; 5] = [0, 1, 2, 5, 10];
 
 /// Only when the user asks.
 pub const BY_HAND: u32 = u32::MAX;
@@ -349,6 +354,17 @@ pub fn load_recordings() -> Vec<crate::recorder::Recording> {
 }
 pub fn save_recordings(list: &[crate::recorder::Recording]) {
     save("recordings", &list);
+}
+
+/// What is planned to be recorded is up to this device, too. Its addresses hold logins, so what the user
+/// has taken off the list must not live on in earlier copies.
+pub fn load_plans() -> Vec<crate::schedule::Plan> {
+    load("plans")
+}
+pub fn save_plans(list: &[crate::schedule::Plan], deleted: bool) {
+    if save("plans", &list) && deleted {
+        drop_copies("plans");
+    }
 }
 
 /// Where the lists were left. Only for this device, and nothing is lost with it.
@@ -539,6 +555,9 @@ impl Follow {
 pub struct Folder {
     pub name: String,
     pub titles: Vec<Favourite>,
+    /// Whether it is among the channels, the films or the series. In several of them it is a category of
+    /// its own in each, which only shares the name. Empty if that is not known: then it is in all.
+    pub homes: Vec<crate::data::Section>,
 }
 
 /// A programme that the user wants to be told about.

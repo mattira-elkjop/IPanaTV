@@ -286,6 +286,7 @@ fn storage_is_encrypted() {
     recording::recording_in_pieces(&dir);
     recording::recording_on_a_tv(&dir);
     a_tv_with_a_pin_and_the_past();
+    categories_have_their_place();
     devices_share_what_was_done(&dir);
     a_drive_between_devices();
     // Tampering is noticed.
@@ -2392,7 +2393,7 @@ fn channels_as_the_user_wants_them() {
     assert_eq!(lib.history.entries.remove(0).title, "FI: Channel 11 HD");
     lib.set_volume_of(&key(10), 130);
     assert_eq!((lib.volume_of(&key(10)), lib.volume_of(&key(11))), (130, 100));
-    assert!(lib.add_folder("  My   own ") && !lib.add_folder("My own") && !lib.add_folder(" "));
+    assert!(lib.add_folder("  My   own ", Section::Live) && !lib.add_folder("My own", Section::Live) && !lib.add_folder(" ", Section::Live));
     lib.toggle_in_folder("My own", &key(13), "FI: Channel 13 HD");
     lib.toggle_in_folder("My own", &key(10), "FI: Channel 10 HD");
     lib.view = View::Own("My own".into());
@@ -2854,6 +2855,57 @@ fn earlier_copies(dir: &std::path::Path) {
     assert!(position(&pc, "live/13").is_some() && position(&tv, "live/13").is_some() && position(&tv, "series/2").is_none());
 }
 
+/// A category of the user's own is only where it was made, and none of the earlier ones gets lost.
+fn categories_have_their_place() {
+    use crate::library::{Library, Row, View};
+    use crate::store::{Favourite, Folder};
+    afresh();
+    let list = "#EXTM3U\n#EXTINF:-1 group-title=\"N\",One\nhttp://h.test/live/u/p/1.ts\n#EXTINF:-1 group-title=\"F\",A Film (2020)\nhttp://h.test/movie/u/p/2.mkv\n#EXTINF:-1 group-title=\"F\",B Film (2021)\nhttp://h.test/some/where/b.mkv\n#EXTINF:-1 group-title=\"S\",A Show S01E01\nhttp://h.test/series/u/p/4.mkv\n#EXTINF:-1 group-title=\"S\",A Show S01E02\nhttp://h.test/series/u/p/5.mkv\n";
+    let mut lib = Library::default();
+    lib.account.id = "a".into();
+    lib.playlist = data::parse_playlist(list.into());
+    let keys: Vec<String> = (0..lib.playlist.len()).map(|n| lib.key_of(Row::Item(n))).collect();
+    let film = keys.iter().find(|k| k.contains("/link/")).unwrap().clone();
+    let title = |key: &str| Favourite { key: key.into(), title: "T".into(), added: 0 };
+    // As an earlier version has left them: with titles of all kinds, with one of an address that says
+    // nothing, with one that the provider has no more, and with none.
+    let old = |name: &str, keys: &[&str]| Folder { name: name.into(), titles: keys.iter().map(|k| title(k)).collect(), homes: vec![] };
+    lib.own_picks().folders = vec![old("Mixed", &["a/live/1", &film, "a/series/4"]), old("Films", &[&film]), old("Gone", &["a/movie/99"]), old("Empty", &[])];
+    lib.take(None);
+    let names = |lib: &crate::library::Library, s| lib.folders_in(s).iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&lib, Section::Live), ["Mixed", "Empty"]);
+    assert_eq!(names(&lib, Section::Movies), ["Mixed", "Films", "Gone", "Empty"]);
+    assert_eq!(names(&lib, Section::Series), ["Mixed", "Empty"]);
+    assert_eq!((names(&lib, Section::All).len(), lib.folders()[0].titles.len()), (4, 3));
+
+    // The first title gives the empty one its place, and it keeps that without titles.
+    lib.toggle_in_folder("Empty", "a/series/4", "T");
+    lib.toggle_in_folder("Empty", "a/series/4", "T");
+    assert!(names(&lib, Section::Series).contains(&"Empty".into()) && !names(&lib, Section::Live).contains(&"Empty".into()));
+
+    // The same name in another part is another category, for whoever looks at it.
+    assert!(!lib.add_folder("Films", Section::Movies) && lib.add_folder("Films", Section::Series));
+    lib.settings.section = Section::Series;
+    lib.toggle_in_folder("Films", "a/series/5", "T");
+    assert!(lib.rename_folder("Films", "Shows"));
+    assert_eq!(names(&lib, Section::Series), ["Mixed", "Shows", "Empty"]);
+    assert!(names(&lib, Section::Movies).contains(&"Films".into()) && lib.in_folder("Films", &film) && !lib.in_folder("Films", "a/series/5") && lib.in_folder("Shows", "a/series/5"));
+    // Under a name that is there in another part already, both keep what they have.
+    lib.view = View::Own("Shows".into());
+    assert!(lib.rename_folder("Shows", "Gone") && lib.view == View::Own("Gone".into()));
+    assert!(lib.in_folder("Gone", "a/movie/99") && lib.in_folder("Gone", "a/series/5"));
+    lib.update_rows();
+    assert_eq!(lib.rows, [Row::Item(keys.iter().position(|k| k == "a/series/5").unwrap())]);
+    // Deleting one leaves the other alone.
+    lib.remove_folder("Gone");
+    lib.remove_folder("Mixed");
+    assert!(!lib.has_folder("Gone", Section::Series) && lib.has_folder("Gone", Section::Movies) && lib.in_folder("Gone", "a/movie/99"));
+    assert!(lib.in_folder("Mixed", "a/live/1") && lib.in_folder("Mixed", &film) && !lib.in_folder("Mixed", "a/series/4"));
+    assert_eq!(names(&lib, Section::Series), ["Empty"]);
+    // All of it is still so after a start.
+    assert_eq!(Library::open().picks.0["a"].folders, lib.folders());
+}
+
 fn devices_share_what_was_done(dir: &std::path::Path) {
     use crate::sync::{self, FILE, Place, Sync};
     afresh();
@@ -2867,7 +2919,7 @@ fn devices_share_what_was_done(dir: &std::path::Path) {
     at(&mut pc, "series/2", 200_000, now - 200);
     tv.own_picks().toggle("tv/live/10", "Ten");
     pc.own_picks().toggle("pc/live/11", "Eleven");
-    pc.add_folder("Mine");
+    pc.add_folder("Mine", Section::Live);
     pc.toggle_in_folder("Mine", "pc/live/12", "Twelve");
     pc.set_shift(Some("pc/live/12"), "", Some(60));
     let (mut a, mut b) = (Sync::default(), Sync::default());
@@ -2888,6 +2940,22 @@ fn devices_share_what_was_done(dir: &std::path::Path) {
         assert!(p.has(&format!("{id}/live/10")) && p.has(&format!("{id}/live/11")) && lib.in_folder("Mine", &format!("{id}/live/12")));
         assert_eq!(lib.shift_of(Some(&format!("{id}/live/12")), ""), Some(60));
     }
+    // An empty category knows where it belongs, and goes from that part alone.
+    pc.settings.section = Section::Series;
+    pc.add_folder("Mine", Section::Series);
+    pc.add_folder("Empty", Section::Movies);
+    synced(&mut b, &mut pc);
+    synced(&mut a, &mut tv);
+    let names = |lib: &crate::library::Library, s| lib.folders_in(s).iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+    assert_eq!([Section::Live, Section::Movies, Section::Series].map(|s| names(&tv, s)), [vec!["Mine"], vec!["Empty"], vec!["Mine"]]);
+    for f in &mut pc.own_picks().folders {
+        f.homes.retain(|h| *h != Section::Series);
+    }
+    pc.save_picks();
+    synced(&mut b, &mut pc);
+    synced(&mut a, &mut tv);
+    assert_eq!([Section::Live, Section::Movies, Section::Series].map(|s| names(&tv, s)), [vec!["Mine"], vec!["Empty"], vec![]]);
+    assert!(tv.in_folder("Mine", "tv/live/12"));
     // Nothing readable is in the file.
     let bytes = std::fs::read(folder.join(FILE)).unwrap();
     assert!(!bytes.windows(4).any(|w| w == b"Alex" || w == b"live" || w == b"Mine"));

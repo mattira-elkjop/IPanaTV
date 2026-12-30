@@ -359,7 +359,7 @@ impl App {
         if look::entry(ui, &look, all, &look::count(self.titles(section)), here == View::All, height).clicked() {
             acts.push(Act::Show(View::All));
         }
-        for f in self.folders() {
+        for f in self.folders_in(section) {
             let button = look::entry(ui, &look, &f.name, "Yours", here == View::Own(f.name.clone()), height).on_hover_text("Your own category. Right-click a title to put it in or take it out");
             if button.clicked() {
                 acts.push(Act::Show(View::Own(f.name.clone())));
@@ -567,17 +567,18 @@ impl App {
             if self.settings.recent && look::entry(ui, &look, "Recent channels", "", self.view == View::Continue, 32.0).clicked() {
                 acts.push(Act::Show(View::Continue));
             }
-            egui::ScrollArea::vertical().max_height(420.0).show_rows(ui, 32.0, shown.len() + 2 + self.folders().len(), |ui, range| {
+            let own = self.folders_in(Section::Live);
+            egui::ScrollArea::vertical().max_height(420.0).show_rows(ui, 32.0, shown.len() + 2 + own.len(), |ui, range| {
                 for n in range {
                     let (name, count, view) = match n {
                         0 => ("All channels", look::count(self.titles(Section::Live)), View::All),
                         1 => ("Favourite channels", look::count(self.favourites_in(Section::Live)), View::Favourites),
-                        n if n - 2 < self.folders().len() => {
-                            let f = &self.folders()[n - 2];
+                        n if n - 2 < own.len() => {
+                            let f = own[n - 2];
                             (f.name.as_str(), "Yours".into(), View::Own(f.name.clone()))
                         }
                         n => {
-                            let g = &self.playlist.groups[shown[n - 2 - self.folders().len()]];
+                            let g = &self.playlist.groups[shown[n - 2 - own.len()]];
                             (g.name.as_str(), if self.is_shut(&g.name) { "PIN".into() } else { look::count(g.count(Section::Live)) }, View::Group(g.name.clone()))
                         }
                     };

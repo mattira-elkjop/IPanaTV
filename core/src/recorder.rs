@@ -77,6 +77,21 @@ pub struct Order {
     /// 0 to go on until it is stopped.
     pub until: i64,
     pub folder: PathBuf,
+    /// Nobody may be there to try again, so it tries until the end, also if nothing comes at first.
+    pub patient: bool,
+}
+
+/// What became of a recording.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Fate {
+    Running,
+    /// To its end, or until the user stopped it.
+    Whole,
+    Broken(String),
+    /// Nothing ever came, and why.
+    Nothing(String),
+    /// It was deleted, or stopped before anything came.
+    Gone,
 }
 
 /// How the running one is doing.
@@ -119,6 +134,8 @@ struct Inner {
     both: AtomicBool,
     /// Something in the list has changed.
     changed: AtomicBool,
+    /// The latest that nothing came of, and why.
+    nothing: Mutex<Option<(String, String)>>,
 }
 
 /// All recordings, and the one that is running. Copies share everything.
@@ -208,6 +225,28 @@ impl Recorder {
         self.job().is_some_and(|j| j.key == key)
     }
 
+    pub fn fate(&self, key: &str) -> Fate {
+        // In this order, because the list is written before it is over.
+        if self.is_running(key) {
+            return Fate::Running;
+        }
+        match self.get(key).map(|r| r.how) {
+            Some(How::Whole) => Fate::Whole,
+            Some(How::Broken(why)) => Fate::Broken(why),
+            Some(How::Running) => Fate::Broken("the app was closed".into()),
+            None => lock(&self.0.nothing).clone().filter(|n| n.0 == key).map_or(Fate::Gone, |n| Fate::Nothing(n.1)),
+        }
+    }
+
+    /// Bytes per second that this channel had before, or any other, or what is usual.
+    pub fn usual_rate(&self, channel: &str) -> u64 {
+        const USUAL: u64 = 750_000;
+        let list = lock(&self.0.list);
+        let long = |r: &&Recording| r.length > 60_000 && r.size > 0;
+        let of = |r: &Recording| (r.size as f64 / (r.length as f64 / 1000.0)) as u64;
+        list.iter().rev().filter(long).find(|r| r.channel == channel).map(of).or_else(|| list.iter().filter(long).map(of).max()).unwrap_or(USUAL)
+    }
+
     /// Whether another stream of this playlist would take the connection away, as far as is known.
     pub fn needs_connection(&self, account: &str) -> bool {
         self.job().is_some_and(|j| j.account == account) && !self.0.both.load(Ordering::Relaxed)
@@ -242,11 +281,11 @@ impl Recorder {
     }
 
     /// Begins at once. Nothing else may use the provider's connection by then.
-    pub fn start(&self, order: Order, wake: impl Fn() + Send + 'static) -> Result<(), String> {
+    pub fn start(&self, order: Order, wake: impl Fn() + Send + 'static) -> Result<String, String> {
         self.start_with(order, PART, wake)
     }
 
-    pub(crate) fn start_with(&self, order: Order, part: u64, wake: impl Fn() + Send + 'static) -> Result<(), String> {
+    pub(crate) fn start_with(&self, order: Order, part: u64, wake: impl Fn() + Send + 'static) -> Result<String, String> {
         if self.job().is_some() {
             return Err("Another recording is running".into());
         }
@@ -272,21 +311,22 @@ impl Recorder {
         let mut out = Out { folder: order.folder.clone(), base, limit: if part < PART || splits(&order.folder) { part } else { u64::MAX }, parts: vec![], file: None, written: 0 };
         // The first file is made at once, so that a place that can't be written to is found out now.
         out.next().map_err(|e| format!("Nothing can be written there: {}", disk(&e)))?;
-        lock(&self.0.list).push(Recording { key, channel: order.channel, name: order.name, title, start, until: order.until, folder: order.folder, parts: out.parts.clone(), ..Default::default() });
+        lock(&self.0.list).push(Recording { key, channel: order.channel.clone(), name: order.name.clone(), title, start, until: order.until, folder: order.folder.clone(), parts: out.parts.clone(), ..Default::default() });
         self.save();
         self.0.both.store(false, Ordering::Relaxed);
         *lock(&self.0.job) = Some(job.clone());
         let all = self.clone();
+        let made = job.key.clone();
         std::thread::spawn(move || {
             let awake = Awake::new();
-            let how = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| all.record(&job, &order.url, &mut out, &wake))).unwrap_or(Stop::Never("an error in the app".into()));
+            let how = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| all.record(&job, &order, &mut out, &wake))).unwrap_or(Stop::Never("an error in the app".into()));
             lock(&job.status).closed = true;
             all.finish(&job, out, how);
             job.news.notify_all();
             drop(awake);
             wake();
         });
-        Ok(())
+        Ok(made)
     }
 
     /// Ends it as soon as possible.
@@ -337,12 +377,12 @@ impl Recorder {
     }
 
     /// Follows the stream until the end, over as many connections as that takes.
-    fn record(&self, job: &Job, url: &str, out: &mut Out, wake: &dyn Fn()) -> Stop {
+    fn record(&self, job: &Job, order: &Order, out: &mut Out, wake: &dyn Fn()) -> Stop {
         let mut line = Line { job, all: self, out, stream: Stream::default(), saved: Instant::now(), looked: None, mark: (Instant::now(), 0), rate: 0.0, wake, segment: None };
         let (mut good, mut failures, mut told) = (Instant::now(), 0u32, false);
         loop {
             let before = line.out.written;
-            let why = match line.connection(url) {
+            let why = match line.connection(&order.url) {
                 Stop::Lost(why) => why,
                 other => return other,
             };
@@ -351,7 +391,7 @@ impl Recorder {
             }
             failures += 1;
             let (ends, any) = (lock(&job.until).1.is_some(), line.out.written > 0);
-            if !any && good.elapsed() > FIRST {
+            if !any && !order.patient && good.elapsed() > FIRST {
                 return Stop::Never(why);
             }
             if any && !ends && good.elapsed() > PATIENCE {
@@ -386,10 +426,12 @@ impl Recorder {
             out.files().for_each(|f| drop(std::fs::remove_file(f)));
             lock(&self.0.list).retain(|r| r.key != job.key);
             self.save();
-            left = match how {
-                Stop::Done => "Nothing was recorded".into(),
-                Stop::Lost(why) | Stop::Never(why) => format!("{title} was not recorded: {why}"),
+            let why = match how {
+                Stop::Lost(why) | Stop::Never(why) => Some(why),
+                Stop::Done => Some(status.problem).filter(|p| !p.is_empty() && !job.stop.load(Ordering::Relaxed)),
             };
+            left = why.as_ref().map_or("Nothing was recorded".into(), |why| format!("{title} was not recorded: {why}"));
+            *lock(&self.0.nothing) = why.map(|w| (job.key.clone(), w));
         } else {
             let how = match how {
                 Stop::Done => How::Whole,
@@ -1000,10 +1042,10 @@ fn splits(_: &Path) -> bool {
 
 /// Keeps the computer from sleeping while the recording's thread lives. The screen may go dark. On
 /// Android the service that the app starts does this.
-struct Awake;
+pub(crate) struct Awake;
 
 impl Awake {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         #[cfg(windows)]
         unsafe {
             use windows_sys::Win32::System::Power::*;

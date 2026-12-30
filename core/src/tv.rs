@@ -678,14 +678,7 @@ impl Tv {
 
     /// The user's own categories that have something in this section, or nothing at all yet.
     fn folders(&self) -> Vec<&str> {
-        let section = self.lib.section();
-        let fits = |key: &str| match key.split('/').nth(1).unwrap_or("") {
-            "live" => section.has(Section::Live),
-            "movie" => section.has(Section::Movies),
-            "series" | "show" => section.has(Section::Series),
-            _ => true,
-        };
-        self.lib.folders().iter().filter(|f| f.titles.is_empty() || f.titles.iter().any(|t| fits(&t.key))).map(|f| f.name.as_str()).collect()
+        self.lib.folders_in(self.lib.section()).iter().map(|f| f.name.as_str()).collect()
     }
 
     /// What stands beside the list, in its order.
@@ -1449,7 +1442,7 @@ impl Tv {
         if self.lib.playlist.len() > 0 {
             self.lib.take(None);
         }
-        if matches!(&self.lib.view, View::Own(name) if !self.lib.folders().iter().any(|f| f.name == *name)) {
+        if matches!(&self.lib.view, View::Own(name) if !self.lib.has_folder(name, self.lib.section())) {
             self.lib.view = View::All;
         }
         self.update();
@@ -1544,14 +1537,15 @@ impl Tv {
                 self.after_pin(*deed, row)
             }
             Asked::Folder(title) => {
-                if !self.lib.add_folder(text) {
+                let home = title.as_ref().map_or(self.lib.section(), |t| self.lib.home_of(&t.0));
+                if !self.lib.add_folder(text, home) {
                     return Err("There is a category of that name already, or no name".into());
                 }
                 let name = text.split_whitespace().collect::<Vec<_>>().join(" ");
                 if let Some((key, title)) = title {
                     self.lib.toggle_in_folder(&name, &key, &title);
                 }
-                self.note = format!("{name} is among the categories now");
+                self.note = format!("{name} is among the categories of {} now", home.name());
                 self.update();
                 Then::Lists(row)
             }
@@ -1741,7 +1735,7 @@ impl Tv {
 
     fn folder_offers(&self, key: &str, title: &str) -> Vec<Offer> {
         let tick = |f: &str| if self.lib.in_folder(f, key) { format!("✓  {f}") } else { f.to_string() };
-        let mut all: Vec<Offer> = self.lib.folders().iter().map(|f| Offer { name: tick(&f.name), what: Deed::Folder(f.name.clone(), key.into(), title.into()) }).collect();
+        let mut all: Vec<Offer> = self.lib.folders_in(self.lib.home_of(key)).iter().map(|f| Offer { name: tick(&f.name), what: Deed::Folder(f.name.clone(), key.into(), title.into()) }).collect();
         all.push(ask("A new category…", Asked::Folder(Some((key.into(), title.into())))));
         all
     }

@@ -83,6 +83,16 @@ pub fn source(link: &str) -> Result<Box<dyn Read>, String> {
     Ok(Box::new(response.into_body().into_reader()))
 }
 
+/// Whether the server of this address answers at all. Nothing is asked of it.
+pub fn reaches(link: &str) -> bool {
+    use std::net::{TcpStream, ToSocketAddrs};
+    let Some((way, rest)) = link.split_once("://") else { return false };
+    let host = rest.split(['/', '?']).next().unwrap_or("").rsplit('@').next().unwrap_or("");
+    let port = host.rsplit_once(':').is_some_and(|(_, p)| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    let place = if port { host.to_string() } else { format!("{host}:{}", if way.eq_ignore_ascii_case("https") { 443 } else { 80 }) };
+    place.to_socket_addrs().is_ok_and(|all| all.take(3).any(|a| TcpStream::connect_timeout(&a, Duration::from_secs(4)).is_ok()))
+}
+
 /// A stream that may go on for hours, and the address that it really came from.
 pub fn stream(link: &str, silence: Duration) -> Result<(String, Box<dyn Read + Send>), String> {
     let response = AGENT.get(encode(link)).config().timeout_per_read(Some(silence)).timeout_recv_response(Some(silence)).build().call().map_err(|e| reason(&e))?;

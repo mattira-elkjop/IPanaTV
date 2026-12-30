@@ -202,6 +202,7 @@ impl Library {
         }
         self.follow_renamed_shows();
         self.find_new_episodes(regrouped);
+        self.settle_folders();
         self.arrange();
         if let Some(key) = show {
             // The series may have another number now, or be gone.
@@ -480,7 +481,7 @@ impl Library {
     }
 
     pub fn record_order(&self, item: usize, title: &str, until: i64, folder: std::path::PathBuf) -> Order {
-        Order { account: self.account.id.clone(), channel: self.key_of(Row::Item(item)), name: self.name_of(item), title: title.into(), url: self.playlist.item(item).url.into(), until, folder }
+        Order { account: self.account.id.clone(), channel: self.key_of(Row::Item(item)), name: self.name_of(item), title: title.into(), url: self.playlist.item(item).url.into(), until, folder, patient: false }
     }
 
     /// Whether playing this now would take the connection away from the recording that is running, as
@@ -651,23 +652,91 @@ impl Library {
     pub fn in_folder(&self, name: &str, key: &str) -> bool {
         self.folders().iter().any(|f| f.name == name && f.titles.iter().any(|t| t.key == key))
     }
-    /// Makes a category. False if there is one of that name.
-    pub fn add_folder(&mut self, name: &str) -> bool {
+    /// Those of a part of the playlist.
+    pub fn folders_in(&self, section: Section) -> Vec<&Folder> {
+        self.folders().iter().filter(|f| section == Section::All || f.homes.is_empty() || f.homes.contains(&section)).collect()
+    }
+    pub fn has_folder(&self, name: &str, section: Section) -> bool {
+        self.folders_in(section).iter().any(|f| f.name == name)
+    }
+    /// What each of these is.
+    fn kinds(&self, titles: &[Favourite]) -> Vec<Option<Section>> {
+        let found: HashMap<String, Section> = self.find_all(titles).into_iter().map(|r| (self.key_of(r), self.section_of(r))).collect();
+        titles.iter().map(|t| found.get(&t.key).copied().or(match t.key.split('/').nth(1) {
+            Some("live") => Some(Section::Live),
+            Some("movie") => Some(Section::Movies),
+            Some("series" | "show") => Some(Section::Series),
+            _ => None,
+        })).collect()
+    }
+    /// The part of the playlist that a title is in, or else the one that is open.
+    pub fn home_of(&self, key: &str) -> Section {
+        self.kinds(&[Favourite { key: key.into(), ..Default::default() }])[0].unwrap_or(self.section())
+    }
+    /// Earlier versions had every category everywhere. Each belongs where its titles are.
+    fn settle_folders(&mut self) {
+        let kinds: Vec<Vec<Option<Section>>> = self.folders().iter().map(|f| self.kinds(&f.titles)).collect();
+        let Some(picks) = self.picks.0.get_mut(&self.account.id) else { return };
+        let mut changed = false;
+        for (f, kinds) in picks.folders.iter_mut().zip(kinds) {
+            for kind in kinds.into_iter().flatten() {
+                if !f.homes.contains(&kind) {
+                    f.homes.push(kind);
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.save_picks();
+        }
+    }
+    /// Makes a category there. False if there is one of that name.
+    pub fn add_folder(&mut self, name: &str, section: Section) -> bool {
         let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-        if name.is_empty() || self.folders().iter().any(|f| f.name == name) {
+        if name.is_empty() || self.has_folder(&name, section) {
             return false;
         }
-        self.own_picks().folders.push(Folder { name, titles: vec![] });
+        self.put_folder(name, vec![], if section == Section::All { vec![] } else { vec![section] }, None);
         self.save_picks();
         true
     }
+    /// Adds these to the category of that name, or makes one, at this place in the list if one is given.
+    fn put_folder(&mut self, name: String, titles: Vec<Favourite>, homes: Vec<Section>, at: Option<usize>) {
+        let all = &mut self.own_picks().folders;
+        match all.iter_mut().find(|f| f.name == name) {
+            Some(f) => {
+                let new: Vec<Section> = homes.into_iter().filter(|h| !f.homes.contains(h)).collect();
+                f.homes.extend(new);
+                let new: Vec<Favourite> = titles.into_iter().filter(|t| !f.titles.iter().any(|o| o.key == t.key)).collect();
+                f.titles.extend(new);
+            }
+            None => all.insert(at.unwrap_or(all.len()).min(all.len()), Folder { name, titles, homes }),
+        }
+    }
+    /// Takes away what a category has in the part that is open, with where it stood. What another part
+    /// has under the same name stays.
+    fn take_folder(&mut self, name: &str) -> Option<(usize, Vec<Favourite>, Vec<Section>)> {
+        let section = self.section();
+        let at = self.folders().iter().position(|f| f.name == name)?;
+        let f = self.folders()[at].clone();
+        let (gone, homes): (Vec<Section>, Vec<Section>) = f.homes.iter().partition(|h| section.has(**h));
+        let mut kinds = self.kinds(&f.titles).into_iter();
+        let (titles, rest): (Vec<Favourite>, Vec<Favourite>) = f.titles.into_iter().partition(|_| kinds.next().flatten().map_or(homes.is_empty(), |k| section.has(k)));
+        let all = &mut self.own_picks().folders;
+        if rest.is_empty() && homes.is_empty() {
+            all.remove(at);
+        } else {
+            (all[at].titles, all[at].homes) = (rest, homes);
+        }
+        Some((at, titles, gone))
+    }
     pub fn rename_folder(&mut self, name: &str, to: &str) -> bool {
         let to = to.split_whitespace().collect::<Vec<_>>().join(" ");
-        if to.is_empty() || self.folders().iter().any(|f| f.name == to) {
+        if to.is_empty() || self.has_folder(&to, self.section()) {
             return false;
         }
-        if let Some(f) = self.own_picks().folders.iter_mut().find(|f| f.name == name) {
-            f.name = to.clone();
+        if let Some((at, titles, homes)) = self.take_folder(name) {
+            self.put_folder(to.clone(), titles, homes, Some(at));
         }
         if self.view == View::Own(name.into()) {
             self.view = View::Own(to);
@@ -676,7 +745,7 @@ impl Library {
         true
     }
     pub fn remove_folder(&mut self, name: &str) {
-        self.own_picks().folders.retain(|f| f.name != name);
+        self.take_folder(name);
         if self.view == View::Own(name.into()) {
             self.view = View::All;
         }
@@ -684,10 +753,16 @@ impl Library {
     }
     /// Copies a title into a category, or takes it out again.
     pub fn toggle_in_folder(&mut self, name: &str, key: &str, title: &str) {
+        let home = self.home_of(key);
         let Some(f) = self.own_picks().folders.iter_mut().find(|f| f.name == name) else { return };
         match f.titles.iter().position(|t| t.key == key) {
             Some(n) => drop(f.titles.remove(n)),
-            None => f.titles.push(Favourite { key: key.into(), title: title.into(), added: 0 }),
+            None => {
+                f.titles.push(Favourite { key: key.into(), title: title.into(), added: 0 });
+                if home != Section::All && !f.homes.contains(&home) {
+                    f.homes.push(home);
+                }
+            }
         }
         self.save_picks();
     }
@@ -1874,7 +1949,7 @@ impl Library {
         let there = match &view {
             // One that waits for the PIN would ask for it each time.
             View::Group(name) => self.playlist.groups.iter().position(|g| g.name == *name).is_some_and(|g| self.playlist.groups[g].count(section) > 0 && self.can_see(g)),
-            View::Own(name) => self.folders().iter().any(|f| f.name == *name),
+            View::Own(name) => self.has_folder(name, section),
             View::Favourites => self.has_favourites(section),
             View::Continue => section != Section::Live || self.settings.recent,
             View::Next => self.next_in(section) > 0,

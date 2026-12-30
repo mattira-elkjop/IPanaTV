@@ -137,7 +137,7 @@ fn ask(address: &str, range: &str) -> (String, Vec<u8>) {
 }
 
 fn order(url: String, folder: &Path) -> Order {
-    Order { account: "a".into(), channel: "a/live/5".into(), name: "One".into(), title: "News: today?".into(), url, until: 0, folder: folder.into() }
+    Order { account: "a".into(), channel: "a/live/5".into(), name: "One".into(), title: "News: today?".into(), url, until: 0, folder: folder.into(), patient: false }
 }
 
 pub fn recording_a_channel(dir: &Path) {
@@ -161,7 +161,7 @@ pub fn recording_a_channel(dir: &Path) {
     }));
     let r = Recorder::open();
     let secret = "/live/user/geheim/5.ts";
-    assert_eq!(r.start_with(order(format!("{server}{secret}"), &folder), 100 * PACKET as u64, || {}), Ok(()));
+    assert_eq!(r.start_with(order(format!("{server}{secret}"), &folder), 100 * PACKET as u64, || {}).is_ok(), true);
     assert!(r.records("a/live/5") && !r.records("a/live/6") && r.needs_connection("a") && !r.needs_connection("b"));
     assert!(r.start(order(server.clone(), &folder), || {}).unwrap_err().contains("Another"));
     r.allow_both();

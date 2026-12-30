@@ -17,6 +17,7 @@ pub mod past;
 pub mod phone;
 pub mod ratings;
 pub mod recorder;
+pub mod schedule;
 pub mod secret;
 pub mod shows;
 pub mod skip;

@@ -162,6 +162,8 @@ fn picks_of(id: &str, p: &Picks) -> BTreeMap<String, String> {
 const FOLLOW: &str = "follow/";
 /// What to watch next, since version 1.15.0.
 const NEXT: &str = "next/";
+/// Where a category belongs, since version 1.18.0. Earlier versions know only its titles.
+const HOME: &str = "home/";
 /// The user's keys for public film databases. Not a matter of the playlist, but settings have no place of
 /// their own that earlier versions would leave alone.
 const KEY: &str = "key/";
@@ -169,7 +171,13 @@ const KEY: &str = "key/";
 fn later_of(id: &str, p: &Picks) -> BTreeMap<String, String> {
     let own = format!("{id}/");
     let next = p.next.iter().filter_map(|f| Some((format!("{NEXT}{}", f.key.strip_prefix(&own)?), json(&(&f.title, f.added)))));
-    p.follows.iter().map(|f| (format!("{FOLLOW}{}\n{}", f.words.join(" "), f.group), json(f))).chain(next).collect()
+    p.follows.iter().map(|f| (format!("{FOLLOW}{}\n{}", f.words.join(" "), f.group), json(f))).chain(next)
+        .chain(p.folders.iter().filter(|f| !f.homes.is_empty()).map(|f| {
+            // In the same order on every device.
+            let mut homes = f.homes.clone();
+            homes.sort_by_key(|h| *h as usize);
+            (format!("{HOME}{}", f.name), json(&homes))
+        })).collect()
 }
 
 /// Puts the cells into what the user has arranged here.
@@ -191,7 +199,8 @@ fn put_picks(id: &str, cells: &Cells, p: &mut Picks) {
     let place = sorted(read(order("own")).unwrap_or_default());
     let mut folders = of("own");
     folders.sort_by_key(|(k, _)| place.get(k).copied().unwrap_or(usize::MAX));
-    p.folders = folders.into_iter().map(|(name, v)| Folder { name, titles: read(&v).unwrap_or_default() }).collect();
+    let mut homes: BTreeMap<String, Vec<_>> = std::mem::take(&mut p.folders).into_iter().map(|f| (f.name, f.homes)).collect();
+    p.folders = folders.into_iter().map(|(name, v)| Folder { homes: homes.remove(&name).unwrap_or_default(), name, titles: read(&v).unwrap_or_default() }).collect();
     p.hidden = of("hide").into_iter().map(|(k, _)| k).collect();
     p.locked = of("lock").into_iter().map(|(k, _)| k).collect();
     p.own = of("name").into_iter().filter_map(|(_, v)| read(&v)).collect();
@@ -348,7 +357,8 @@ impl Bundle {
             // The same for favourites and categories: then nothing counts as taken away.
             let (picks, later, shared) = lib.picks.0.get(id).map(|p| (picks_of(id, p), later_of(id, p), p.shared)).unwrap_or_default();
             let knows = lib.picks.0.get(id).is_some_and(|p| p.knows > 0);
-            changed |= note_all(&mut list.later, later, first, |k| shared && (k.starts_with(FOLLOW) || knows && k.starts_with(NEXT)));
+            let names: HashSet<&str> = lib.picks.0.get(id).iter().flat_map(|p| &p.folders).map(|f| f.name.as_str()).collect();
+            changed |= note_all(&mut list.later, later, first, |k| shared && (k.starts_with(FOLLOW) || knows && k.starts_with(NEXT) || k.strip_prefix(HOME).is_some_and(|n| !names.contains(n))));
             // They are logins of a kind, so they go along only with those. One that is missing here says nothing.
             let keys = [("tmdb", &lib.settings.tmdb_key), ("omdb", &lib.settings.omdb_key)].into_iter().filter(|(_, v)| logins && !v.trim().is_empty());
             changed |= note_all(&mut list.later, keys.map(|(k, v)| (format!("{KEY}{k}"), json(&v.trim()))).collect(), time, |_| false);
@@ -481,6 +491,14 @@ impl Bundle {
             if follows != lib.picks.0.get(&a.id).map_or(&[][..], |p| &p.follows) {
                 lib.picks.0.entry(a.id.clone()).or_default().follows = follows;
                 picked = true;
+            }
+            for f in lib.picks.0.get_mut(&a.id).iter_mut().flat_map(|p| &mut p.folders) {
+                let Some(mut there) = list.later.get(&format!("{HOME}{}", f.name)).and_then(|c| read::<Vec<_>>(&c.v)) else { continue };
+                f.homes.sort_by_key(|h| *h as usize);
+                there.dedup();
+                if f.homes != there {
+                    (f.homes, picked) = (there, true);
+                }
             }
             let own = format!("{}/", a.id);
             let mut next: Vec<Favourite> = list.later.iter().filter(|(_, c)| !c.v.is_empty()).filter_map(|(k, c)| {
