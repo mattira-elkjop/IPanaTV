@@ -6,10 +6,13 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.PowerManager
 
 /** Wakes the device shortly before a planned recording. The core records, and says when. */
 class Waker : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        // Until the service has its own: Android may let the device fall asleep again right after this.
+        runCatching { context.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "IPanaTV:waking").acquire(60_000) }
         // Android allows this for an alarm and after a start. The service looks whether there is something
         // to do, and keeps the device awake meanwhile, which a receiver could do for some seconds only.
         RecordService.start(context)
