@@ -8,6 +8,10 @@ on:
   pull_request:
     paths: ['android/**', 'core/**', 'Cargo.*', '.github/workflows/tv.yml']
   workflow_dispatch:
+    inputs:
+      tests:
+        description: Only these tests, by their names in run.py
+        default: ''
 permissions:
   contents: read
 concurrency:
@@ -98,7 +102,9 @@ jobs:
           adb shell settings put secure show_ime_with_hard_keyboard 0
           for i in $(adb shell ime list -s); do adb shell ime disable "$i"; done
           adb shell "wm size; wm density"
-      - run: python3 android/test/run.py app-x86-release.apk pictures
+      - run: python3 android/test/run.py app-x86-release.apk pictures $TESTS
+        env:
+          TESTS: ${{ inputs.tests }}
       - if: always()
         uses: actions/upload-artifact@v7
         with:
