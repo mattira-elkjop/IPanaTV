@@ -2619,6 +2619,22 @@ fn a_tv_with_a_pin_and_the_past() {
     assert_eq!(tv.press_programme(0, t - 7200), Then::Play(0, false), "the provider does not keep it");
     tv.lib.kept.days.insert(10, 2);
     assert_eq!((tv.press_programme(0, t - 600), tv.press_programme(0, t - 7200)), (Then::Play(0, false), Then::Ready));
+    // The offer comes once, is there while the channel plays, and its row and facts tell of it.
+    let begins = |offers: &[crate::tv::Offer]| offers.iter().filter(|o| o.name.contains("from its beginning")).count();
+    assert_eq!((begins(tv.menu_of_programme(0, t - 600)), begins(tv.menu_while_playing(0)), begins(tv.menu_of_row(1))), (1, 1, 0));
+    assert!(tv.line(0).unwrap().keeps && !tv.line(1).unwrap().keeps && tv.about(0, false).facts.contains("Catch-up, 2 days"));
+    assert_eq!(tv.line(1).unwrap().number, "");
+    tv.lib.settings.numbers = true;
+    assert_eq!(tv.line(1).unwrap().number, "2");
+    tv.lib.settings.numbers = false;
+    // Refused twice, it is no longer offered, until one plays.
+    let tried = |start: i64| past::key(&tv.lib.key_of(crate::library::Row::Item(0)), start, start + 60).unwrap();
+    let (one, two) = (tried(t - 9000), tried(t - 8000));
+    tv.lib.replayed(&one, false);
+    tv.lib.replayed(&two, false);
+    assert_eq!((tv.lib.keeps(0), begins(tv.menu_of_programme(0, t - 600))), (0, 0));
+    tv.lib.replayed(&one, true);
+    assert_eq!((tv.lib.keeps(0), tv.press_programme(0, t - 7200)), (2, Then::Ready));
     let p = tv.ready().unwrap();
     assert!(!p.live && p.url.contains("/timeshift/u/p/60/") && p.length == 3_600_000 && p.from == Some(0) && p.title.ends_with(": Earlier"), "{p:?}");
     let (url, from) = tv.replay_at(&p.key, 0, 1_830_000).unwrap();
@@ -3353,4 +3369,48 @@ fn details_of_a_stream() {
     assert_eq!(d.text(750_000.0), "1920 × 1080, 50 fps, H.264  ·  Dolby Digital 5.1  ·  6.0 Mbit/s");
     let d = media::Details { video: "video/hevc".into(), frames: 23.976, audio: "audio/new".into(), channels: 2, ..Default::default() };
     assert_eq!((d.text(0.0).as_str(), media::Details::default().text(0.0)), ("23.98 fps, HEVC  ·  NEW stereo", String::new()));
+}
+
+#[test]
+fn catch_up_only_where_there_is_some() {
+    use crate::past::{self, Kept};
+    let list = data::parse_playlist("#EXTM3U\n\
+#EXTINF:-1 catchup=\"xc\" catchup-days=\"7\",A\nhttp://h.test/live/u/p/1.ts\n\
+#EXTINF:-1 timeshift=\"7\",B\nhttp://h.test/live/u/p/2.ts\n\
+#EXTINF:-1 catchup=\"none\",C\nhttp://h.test/live/u/p/3.ts\n\
+#EXTINF:-1 catchup=\"shift\" catchup-days=\"2\",D\nhttp://h.test/live/u/p/4.ts\n\
+#EXTINF:-1 tvg-timeshift=\"2\",E\nhttp://h.test/live/u/p/5.ts\n\
+#EXTINF:-1,F\nhttp://h.test/live/u/p/6.ts\n\
+#EXTINF:-1,G\nhttp://h.test/live/u/p/7.ts\n".into());
+    let login = Account { id: "a".into(), ..xtream("http://h.test:80") };
+    let plain = Account { id: "a".into(), kind: crate::accounts::Kind::M3u, link: "http://h.test/list.m3u".into(), ..Default::default() };
+    let days = |account: &Account, kept: &Kept| (0..7).map(|n| past::days(&list, account, kept, n)).collect::<Vec<_>>();
+    // The playlist is believed only as long as the provider's own list is not there, and never
+    // where there is no way to ask for a programme.
+    let mut kept = Kept::default();
+    assert_eq!(days(&login, &kept), [7, 7, 0, 2, 0, 0, 0]);
+    assert_eq!(days(&plain, &kept), [0, 0, 0, 2, 0, 0, 0]);
+    // Kept for 0 days is not kept.
+    kept.read(br#"[{"stream_id":1,"tv_archive":1,"tv_archive_duration":3},{"stream_id":2,"tv_archive":0},{"stream_id":6,"tv_archive":1,"tv_archive_duration":"0"},{"stream_id":7,"tv_archive":"1"}]"#);
+    assert_eq!(days(&login, &kept), [3, 0, 0, 2, 0, 0, 1]);
+
+    // One programme that is refused can have other reasons, two of them tell something, for a week.
+    let (channel, t, week) = ("a/live/1", 1_798_460_000, 7 * 86_400);
+    kept.tried(channel, 100, false, t);
+    kept.tried(channel, 100, false, t + 5);
+    assert!(!kept.is_refused(channel, t + 5));
+    kept.tried(channel, 200, false, t + 9);
+    assert!(kept.is_refused(channel, t + 9) && !kept.is_refused(channel, t + 9 + week) && !kept.is_refused("a/live/2", t));
+    assert!(kept.tried(channel, 100, true, t + 10) && !kept.is_refused(channel, t + 10));
+
+    // Where one is, and how far it goes while it is still on.
+    let day = |s: i64| crate::when(s, "%H:%M");
+    let key = past::key(channel, t - 3600, t + 600).unwrap();
+    let a = past::aired(&key, 600_000, t).unwrap();
+    assert!(a.note.contains(&day(t - 3000)) && a.note.ends_with(", 50 min behind live"), "{}", a.note);
+    assert_eq!((a.most, a.channel.as_str()), ((3600 - past::EDGE) * 1000, channel));
+    let key = past::key(channel, t - 90_000, t - 86_400).unwrap();
+    let a = past::aired(&key, 0, t).unwrap();
+    assert!(a.most == 3_600_000 && !a.note.contains("behind") && a.note.contains(&crate::when(t - 90_000, "%A at %H:%M")), "{}", a.note);
+    assert!(past::aired(channel, 0, t).is_none());
 }

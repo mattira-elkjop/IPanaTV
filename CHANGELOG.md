@@ -10,6 +10,11 @@
   - Not there yet: descriptions of films and programmes that have been on already
   - Portals differ, and this has been tried only with a made-up one. If yours does not work, please tell what the app says
 - **Events that you follow are sorted by the time in their names**, the next one first. Those without a time come after them, as your provider lists them
+- **Channels with catch-up have a small clock**, in the lists and the TV guide, and so has every programme that is over and can still be watched
+  - The app no longer offers catch-up where there is none: for a channel that is kept for 0 days, for one that only the playlist marks while your provider's own list does not, or where the playlist does not say how to ask for it. If your provider refuses two programmes of a channel, it is no longer offered there for a week
+  - While you watch from the past, the player says **CATCH-UP**, when that was on and how far behind live you are, and has **Go to live**. A live channel says **LIVE**, and has a button to begin its programme from the beginning
+  - Skipping goes up to the live moment and no further, and the picture comes sooner after a skip
+- **Channel numbers in the TV guide**, if you want them: Settings, **Channels and guide**. It is the channel's place in the list, small below its name, and typing it goes to the channel
 - **Match the screen's refresh rate to the video** in full screen: Settings, **Playback**. Films and European channels move more evenly on a screen that has a rate for them. Off until you turn it on
 - **What the app calls itself at your provider** (the User-Agent) can be chosen for each playlist, for providers that let in only certain apps. Only that provider hears it
 - **Play in another program**: choose one in Settings, **Playback**, and it is in the right-click menu of every title

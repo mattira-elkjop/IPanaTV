@@ -390,8 +390,9 @@ fn parse(text: &str) -> Playlist {
             if section == Section::Live && (info.contains("catchup") || info.contains("tvg-rec=") || info.contains("timeshift=")) {
                 let (kind, form) = (attr(info, "catchup=\""), attr(info, "catchup-source=\""));
                 let kind = if kind.is_empty() { attr(info, "catchup-type=\"") } else { kind };
-                let days = ["catchup-days=\"", "tvg-rec=\"", "timeshift=\""].iter().find_map(|a| attr(info, a).parse::<u32>().ok());
-                kept = days.unwrap_or(if kind.is_empty() && form.is_empty() { 0 } else { 3 }).min(30) as u8;
+                let days = ["catchup-days=\"", "tvg-rec=\"", " timeshift=\""].iter().find_map(|a| attr(info, a).parse::<u32>().ok());
+                let none = ["none", "no", "0", "false", "off", "disabled"].iter().any(|n| kind.eq_ignore_ascii_case(n));
+                kept = if none { 0 } else { days.unwrap_or(if kind.is_empty() && form.is_empty() { 0 } else { 3 }).min(30) as u8 };
                 if kept > 0 && !(kind.is_empty() && form.is_empty()) {
                     list.past.insert(list.entries.len() as u32, (span(kind), span(form)));
                 }

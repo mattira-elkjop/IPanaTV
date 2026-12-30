@@ -64,6 +64,8 @@ object Core {
     external fun playChannel(key: String): String
     external fun replayAt(key: String, at: Long, to: Long): String
     external fun number(n: Int): String
+    external fun aired(key: String, at: Long): String
+    external fun replayed(key: String, played: Boolean)
     external fun volume(key: String): Int
     external fun describe(video: String, width: Int, height: Int, frames: Float, audio: String, channels: Int, speed: Long): String
     external fun reminder(): String
@@ -181,6 +183,8 @@ class Row(s: String) {
     val done = f[11].isNotEmpty()
     /** What its cover says at the corner. */
     val badge = f[12]
+    /** The provider keeps what this channel shows. */
+    val keeps = f[13].isNotEmpty()
 }
 
 class Side(s: String) {
@@ -217,6 +221,14 @@ class Play(s: String) {
     val past get() = from != null
     /** A recording of this device, which may still be growing. */
     val recorded = key.split('/').getOrNull(1) == "rec"
+}
+
+/** A programme of the past at some place in it: when that was on, how far one can go, and its channel. */
+class Aired(s: String) {
+    private val f = fields(s)
+    val note = f[0]
+    val most = f[1].toLong()
+    val channel = f[2]
 }
 
 /** Where a skip leads: -1 is the next episode. */

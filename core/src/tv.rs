@@ -177,6 +177,7 @@ enum What {
     Tidy,
     HideNew,
     Recent,
+    Numbers,
     StartLast,
     /// What the app calls itself at the provider.
     Agent,
@@ -200,10 +201,10 @@ enum What {
 }
 
 /// The settings in their order, by page.
-const SETTINGS: [What; 46] = [
+const SETTINGS: [What; 47] = [
     What::Heading("Appearance"), What::Colours, What::Size, What::Covers, What::Details,
     What::Heading("Playback"), What::StartLast, What::Next, What::Intro, What::Buffer, What::Rate,
-    What::Heading("Channels and guide"), What::Tidy, What::Recent, What::HideNew, What::Shift,
+    What::Heading("Channels and guide"), What::Tidy, What::Numbers, What::Recent, What::HideNew, What::Shift,
     What::Heading("Covers and texts"), What::Images, What::Descriptions, What::Find, What::Ages, What::Region,
     What::Note("These need no account and no key. TVmaze, Wikipedia and Wikidata"), What::Note("are sent the names of titles that you look at, and nothing else."),
     What::Tmdb, What::Scores, What::Omdb,
@@ -407,6 +408,7 @@ pub struct Tv {
 }
 
 /// Menus of a channel or title that make sense while it plays, too.
+const BEGIN: &str = "Watch it from its beginning";
 const PAST: &str = "What was on before";
 const VOLUME: &str = "Volume of this channel";
 const GUIDE: &str = "TV guide of this channel";
@@ -419,7 +421,7 @@ const FOLDERS: &str = "Put into my categories";
 const OFF: &str = "+  ";
 const ON: &str = "✓  ";
 const RECORD: &str = "Record";
-const KEPT: [&str; 6] = [RECORD, PAST, VOLUME, GUIDE, TIMES, FOLDERS];
+const KEPT: [&str; 7] = [BEGIN, RECORD, PAST, VOLUME, GUIDE, TIMES, FOLDERS];
 
 /// All that the guide can be moved by, in minutes.
 fn shifts() -> Vec<i32> {
@@ -976,6 +978,9 @@ impl Tv {
         let Row::Item(n) = what else { return Some(line) };
         if self.lib.playlist.item(n).is_live() {
             let time = now();
+            if self.lib.settings.numbers {
+                line.number = (row + 1).to_string();
+            }
             if let Some(p) = self.lib.tune(&self.guide, n).on_now(time) {
                 (line.text, line.end, line.part) = (Some(p.title.into()), format!("until {}", when(p.stop, "%H:%M")), Some(p.part(time)));
             }
@@ -1055,6 +1060,10 @@ impl Tv {
         let mut facts = vec![name, format!("{day}{} – {}", when(p.start, "%H:%M"), when(p.stop, "%H:%M")), state];
         let (title, stop, text, part) = (p.title.to_string(), p.stop, p.text, on.then(|| p.part(time)));
         let again = if whole && start.is_some() { tuned.again(p.title, p.start) } else { vec![] };
+        let keeps = self.lib.keeps(n);
+        if on && keeps > 0 {
+            facts.push(format!("Catch-up, {}", library::counted(keeps as usize, "day")));
+        }
         let next: Vec<String> = tuned.upcoming(stop).filter(|p| p.start >= stop).take(if whole { 12 } else { 1 }).map(|p| format!("{}  {}", when(p.start, "%H:%M"), p.title)).collect();
         if !whole && start.is_none() {
             facts.extend(next.first().map(|n| format!("then {n}")));
@@ -1859,7 +1868,7 @@ impl Tv {
                 None => offer("Record it", Deed::Plan { item, title: title.into(), start, stop, sure: false }),
             }
         } else if self.lib.can_replay(item, start, time) {
-            offer(if stop > time { "Watch it from its beginning" } else { "Watch this programme" }, Deed::Replay(item, title.into(), start, stop));
+            offer(if stop > time { BEGIN } else { "Watch this programme" }, Deed::Replay(item, title.into(), start, stop));
         }
         offer("Watch the channel", Deed::Channel(item));
         all
@@ -1874,7 +1883,8 @@ impl Tv {
             all = self.programme_offers(n, &title, start, stop);
             all.truncate(all.len() - 1);
         }
-        all.extend(self.offers_of_row(row));
+        let more = self.offers_of_row(row).into_iter().filter(|o| !all.contains(o)).collect::<Vec<_>>();
+        all.extend(more);
         self.offers = all;
         &self.offers
     }
@@ -1981,6 +1991,9 @@ impl Tv {
         let time = now();
         let more = |name: &str, list: Vec<Offer>| Offer { name: name.into(), what: Deed::More(list) };
         if self.lib.can_replay(n, time, time) {
+            if let Some(p) = self.lib.tune(&self.guide, n).on_now(time).filter(|p| self.lib.can_replay(n, p.start, time)) {
+                all.push(Offer { name: BEGIN.into(), what: Deed::Replay(n, p.title.into(), p.start, p.stop) });
+            }
             let mut past: Vec<_> = self.lib.tune(&self.guide, n).upcoming(0).take_while(|p| p.start <= time).filter(|p| self.lib.can_replay(n, p.start, time)).map(|p| (p.title.to_string(), p.start, p.stop)).collect();
             past.reverse();
             let list: Vec<Offer> = past.into_iter().take(MANY * 2).map(|(title, start, stop)| Offer { name: format!("{}  {title}", when(start, "%a %H:%M")), what: Deed::Replay(n, title, start, stop) }).collect();
@@ -2568,6 +2581,7 @@ impl Tv {
                 What::Updates => "Look for new versions of the app",
                 What::Tidy => "Short channel names",
                 What::HideNew => "Hide new categories",
+                What::Numbers => "Channel numbers, which can be typed",
                 What::Recent => "Recent channels above the categories",
                 What::StartLast => "Begin with the last channel",
                 What::Agent => "At the provider, the app calls itself",
@@ -2636,6 +2650,7 @@ impl Tv {
             What::Updates => on(s.update_check),
             What::Tidy => on(s.tidy_names),
             What::HideNew => on(s.hide_new),
+            What::Numbers => on(s.numbers),
             What::Recent => on(s.recent),
             What::StartLast => on(s.start_last),
             What::Agent => {
@@ -2685,6 +2700,7 @@ impl Tv {
             Some(What::Updates) => s.update_check = on,
             Some(What::Tidy) => (s.tidy_names, self.news) = (on, self.news + 1),
             Some(What::HideNew) => s.hide_new = on,
+            Some(What::Numbers) => s.numbers = on,
             Some(What::Recent) => s.recent = on,
             Some(What::StartLast) => s.start_last = on,
             Some(What::Rate) => s.match_rate = on,

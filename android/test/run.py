@@ -417,14 +417,54 @@ def test_portal():
     assert plays() > first + 25, 'it does not skip'
 
 
+def test_catchup():
+    """What is on now, from its beginning: it says so, can be skipped in, and leads back to live."""
+    provider.aired = int(time.time()) // 60 * 60 - 300
+    sh(f'pm clear {APP}')
+    begin()
+    see('Your playlist')
+    sh(f"input text '{provider.HOST}/catchup.m3u'")
+    time.sleep(2)
+    keys(TAB, TAB, TAB, TAB, OK)
+    see('Long Evening', 40)
+    channel(1)
+    see('LIVE')
+    plays()
+    keys(BACK, wait=1.5)
+    hold(OK)
+    see('from its beginning')
+    keys(OK)
+    see('CATCH')
+    first = second()
+    assert first < 60, f'it begins at second {first}'
+    keys(*[RIGHT] * 6, wait=0.3)
+    see('behind live')
+    time.sleep(6)
+    there = plays()
+    assert there > first + 25, f'the jump led from {first} to {there}'
+    # Not past the live moment.
+    keys(*[RIGHT] * 12, wait=0.3)
+    keys(*[RIGHT] * 25, wait=0.25)
+    time.sleep(6)
+    there = plays()
+    assert there < time.time() - provider.aired + 10, f'it is at {there}, which has not been yet'
+    before = len(requests('/live/u/p/1.ts'))
+    keys(DOWN, wait=1)
+    see('Go to live')
+    keys(OK)
+    wait_for(lambda: len(requests('/live/u/p/1.ts')) > before, 15, 'it does not go to live')
+    see('LIVE')
+    plays()
+
+
 TESTS = [
     test_playlist, test_channel, test_other_channel, test_broken_connection, test_silent_provider,
     test_larger_buffer_picture, test_larger_buffer_sound, test_lighter_version, test_film_resumes, test_update_keeps_the_place,
 ]
 # These wait for a time to come, so they run beside the others on GitHub.
 PLANS = [test_planned_recording, test_recording_ends_what_plays, test_recording_of_what_plays, test_recordings]
-# It begins with an empty app, so it comes last.
-TESTS += PLANS + [test_portal]
+# These begin with an empty app, so they come last.
+TESTS += PLANS + [test_catchup, test_portal]
 
 if __name__ == '__main__':
     provider.serve(folder)

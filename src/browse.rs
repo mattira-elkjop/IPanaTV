@@ -1088,6 +1088,11 @@ impl App {
         let color = if playing { look.accent_line } else if line.new { look.alert } else { look.muted };
         let taken = if end.is_empty() { 0.0 } else { look::line_end(&p, pos2(right, y), end, plain(12.5), color) + 12.0 };
         let taken = if line.done && !playing { extras::tick(&p, pos2(right - taken - 8.0, y), 7.5); taken + 24.0 } else { taken };
+        // What has been on can be watched again.
+        let taken = if line.keeps {
+            icons::paint(&p, Icon::Again, Rect::from_center_size(pos2(right - taken - 7.0, y), vec2(15.0, 15.0)), look.muted);
+            taken + 24.0
+        } else { taken };
         let room = right - taken - x;
         let size = if compact { 14.0 } else { 14.5 };
         let share = if line.sub.is_empty() { 1.0 } else { 0.55 };

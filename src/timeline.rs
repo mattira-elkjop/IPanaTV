@@ -117,7 +117,16 @@ impl App {
                 }
                 let logo = Rect::from_center_size(pos2(name.left() + 32.0, name.center().y), vec2(46.0, 30.0));
                 self.images.paint(ui, &look, logo, item.logo, &title, || None);
-                look::line(ui.painter(), pos2(logo.right() + 10.0, name.center().y), name.right() - logo.right() - 16.0, &title, bold(13.5), if playing { look.accent_line } else { look.text });
+                // A small line below the name, only where there is something to say.
+                let keeps = self.lib.keeps(n) as i64;
+                let number = if self.settings.numbers { (r + 1).to_string() } else { String::new() };
+                let (x_name, below) = (logo.right() + 10.0, name.center().y + 11.0);
+                let two = keeps > 0 || !number.is_empty();
+                if keeps > 0 {
+                    crate::icons::paint(ui.painter(), Icon::Again, Rect::from_center_size(pos2(x_name + 7.0, below), vec2(14.0, 14.0)), look.accent_line);
+                }
+                look::line(ui.painter(), pos2(x_name + if keeps > 0 { 20.0 } else { 0.0 }, below), 60.0, &number, plain(11.5), look.muted);
+                look::line(ui.painter(), pos2(x_name, name.center().y - if two { 7.0 } else { 0.0 }), name.right() - logo.right() - 16.0, &title, bold(13.5), if playing { look.accent_line } else { look.text });
                 // The programmes, cut off at the edges of the view.
                 let view = Rect::from_min_max(pos2(left, rect.top()), pos2(rect.right(), rect.bottom()));
                 let p = ui.painter().with_clip_rect(view.intersect(ui.clip_rect()));
@@ -143,7 +152,13 @@ impl App {
                     }
                     let color = if e.stop <= time { look.muted } else { look.text };
                     look::line(&p, pos2(cell.left() + 9.0, cell.top() + 19.0), cell.width() - 14.0, e.title, if live { bold(13.5) } else { plain(13.5) }, color);
-                    look::line(&p, pos2(cell.left() + 9.0, cell.top() + 38.0), cell.width() - 14.0, &format!("{} – {}", when(e.start, "%H:%M"), when(e.stop, "%H:%M")), plain(12.0), look.muted);
+                    // One that is over, and can still be watched.
+                    let again = e.stop <= time && e.start > time - keeps * 86_400;
+                    if again && cell.width() > 30.0 {
+                        crate::icons::paint(&p, Icon::Again, Rect::from_center_size(pos2(cell.left() + 16.0, cell.top() + 38.0), vec2(14.0, 14.0)), look.accent_line);
+                    }
+                    let aside = if again { 20.0 } else { 0.0 };
+                    look::line(&p, pos2(cell.left() + 9.0 + aside, cell.top() + 38.0), cell.width() - 14.0 - aside, &format!("{} – {}", when(e.start, "%H:%M"), when(e.stop, "%H:%M")), plain(12.0), look.muted);
                     if pointer.is_some_and(|q| cell.contains(q)) {
                         hit = Some((e.start, e.stop, e.title.to_string()));
                     }
@@ -164,6 +179,9 @@ impl App {
                     acts.push(Act::Programme(hit.map(|h| (tuned.id.clone(), h.0))));
                 }
                 response.context_menu(|ui| {
+                    if keeps > 0 {
+                        ui.weak(format!("Catch-up: the last {} can be watched", crate::library::counted(keeps as usize, "day")));
+                    }
                     if let Some(start) = chosen {
                         self.programme_menu(ui, n, start, acts);
                     }

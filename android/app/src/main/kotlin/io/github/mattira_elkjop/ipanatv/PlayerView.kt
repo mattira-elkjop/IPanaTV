@@ -55,6 +55,8 @@ interface Around {
     /** Copies of a channel that need less: key and quality. */
     fun lighter(play: Play, then: (List<Pair<String, String>>) -> Unit)
     fun channel(key: String)
+    /** Whether a programme of the past has played, or the provider sent nothing. */
+    fun replayed(play: Play, played: Boolean)
     /** Hands it to another app on this device. */
     fun outside(play: Play, link: String, position: Long)
     /** The picture has so many frames a second. `then` is for when the screen changes for that. */
@@ -193,7 +195,8 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         vlc = false
         paused = false
         target = -1
-        until = now() + 6000
+        // Long enough to see that it is not live.
+        until = now() + if (p.past) 10_000 else 6000
         begin()
     }
 
@@ -414,7 +417,10 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         if (e.problem.isNotEmpty() || e.ended) return broken(p, e)
         if (e.first == 0L) return
         if (e.dead && !paused) return broken(p, e)
-        if (good == 0L) good = time
+        if (good == 0L) {
+            good = time
+            if (p.past) around.replayed(p, true)
+        }
         if (target < 0 && !paused && time - good > 30_000) tries = 0
         if (e.length > 0 && !p.live && !p.past && !(p.recorded && length > 0)) length = e.length
         // Until a jump has taken effect the engine can still tell the earlier place.
@@ -491,7 +497,13 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         }
         tries++
         if (p.live) Core.flow(3, 0, 0, 0)
-        if (tries < 6) {
+        // Nothing of it has ever come.
+        val refused = p.past && good == 0L
+        if (refused && tries == 2) around.replayed(p, false)
+        if (refused && tries >= 3) {
+            tries = 6
+            message = "Your provider sends no catch-up for this programme. ▼ leads back to live"
+        } else if (tries < 6) {
             message = if (good > 0) "The stream stopped. Connecting again…" else "The provider sends nothing. Trying again…"
             // A recording that has ended leaves the connection to the channel itself.
             again = now() + if (p.live && link.startsWith("http://127.")) 300 else if (p.live && tries == 1 && good > 0) 500 else tries * 2000
@@ -568,6 +580,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         val p = play ?: return
         val e = engine
         buttons = listOfNotNull(
+            if (p.past) "Go to live" to { toLive(p) } else null,
             skip?.let { it.name to { skipIt() } },
             if (p.next.isNotEmpty()) "Next episode" to { around.beside(p, true) } else null,
             if (p.earlier) "Earlier episode" to { around.beside(p, false) } else null,
@@ -578,6 +591,14 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         )
         button = 0
         show()
+    }
+
+    /** The place in a programme of the past that is shown, or looked for. */
+    private fun aired(p: Play) = if (!p.past) null else Core.aired(p.key, if (target >= 0) target else position).ifEmpty { null }?.let(::Aired)
+
+    private fun toLive(p: Play) {
+        button = -1
+        aired(p)?.let { around.channel(it.channel) }
     }
 
     private fun skipIt() {
@@ -717,7 +738,8 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         stepped = now()
         val by = if (steps++ < 5) 10_000 else if (steps < 20) 30_000 else 60_000
         val from = if (target >= 0) target else position
-        target = (from + way * by).coerceIn(0, maxOf(0, length - 5000))
+        // A programme of the past may still be on, and then ends at the live moment for now.
+        target = (from + way * by).coerceIn(0, maxOf(0, minOf(length - 5000, aired(p)?.most ?: length)))
         jumped = 0
         main.removeCallbacks(go)
         main.postDelayed(go, 500)
@@ -765,6 +787,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             val dozing = if (sleep > 0 && sleep - time < 60_000) "The sleep timer stops this in ${(sleep - time) / 1000 + 1} s" else ""
             val on = now
             val choosing = button >= 0
+            val aired = aired(p)
             // What a channel shows is told here, too, so that nobody has to look for it.
             val told = if (p.live && on != null && on.text.isNotEmpty()) look.high(width - 80 * dp, on.text, 15f, 3) + 14 * dp else 0f
             val high = (if (choosing) 158 else if (p.live && on != null) 142 else 112) * dp + told
@@ -793,6 +816,15 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
                 look.icon(c, if (paused) Icon.PAUSE else Icon.PLAY, x + 9 * dp, y, 22f, look.glow)
                 x += 30 * dp
             }
+            // Nobody should take it for the live picture.
+            if (p.live || aired != null) {
+                val word = if (p.live) "LIVE" else "CATCH-UP"
+                val wide = look.width(word, 14f, true) + 16 * dp
+                box.set(x, y - 12 * dp, x + wide, y + 12 * dp)
+                look.fill(c, box, if (p.live) look.alert else look.accent, 5f)
+                look.textMiddle(c, box.centerX(), y, word, 14f, if (p.live) WHITE else look.ink, true)
+                x += wide + 12 * dp
+            }
             look.text(c, x, y, width - side - x - taken - 20 * dp, if (p.live && on != null) on.title else p.title, 21f, WHITE, true)
             if (p.live && on != null) {
                 y += 28 * dp
@@ -801,7 +833,13 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
                 if (told > 0) look.lines(c, side, y + 34 * dp, width - 2 * side, on.text, 15f, WHITE, 3)
                 y += told
             } else if (!p.live && length > 0) {
-                look.progress(c, side, y + 24 * dp, width - side, (if (target >= 0) target else position) / length.toFloat(), look.glow, 0xFF4A4A4E.toInt(), 4f)
+                val at = (if (target >= 0) target else position) / length.toFloat()
+                val back = 0xFF4A4A4E.toInt()
+                // Lighter as far as there is something to go to.
+                if (aired != null && aired.most < length) {
+                    look.progress(c, side, y + 24 * dp, width - side, aired.most / length.toFloat(), 0xFF8A8B90.toInt(), back, 4f)
+                    look.progress(c, side, y + 24 * dp, width - side, at, look.glow, 0, 4f)
+                } else look.progress(c, side, y + 24 * dp, width - side, at, look.glow, back, 4f)
             }
             y += (if (p.live && on != null) 46 else 52) * dp
             if (choosing) {
@@ -817,7 +855,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             }
             val about = e?.about() ?: ""
             val state = listOf(e?.name ?: "", about, if (first > 0) "first picture after ${first / 100 / 10.0} s" else "", memory).filter { it.isNotEmpty() }.joinToString("  ·  ")
-            val tell = say.ifEmpty { dozing }
+            val tell = say.ifEmpty { dozing }.ifEmpty { aired?.let { "${it.note}.  ◀ ▶ skip,  ▼ more" } ?: "" }
             val said = if (tell.isEmpty()) 0f else look.text(c, side, y, width - 2 * side, tell, 16f, look.glow) + 24 * dp
             look.text(c, side + said, y, width - 2 * side - said, state, 13f, 0xFF85868A.toInt())
         }

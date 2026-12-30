@@ -23,6 +23,16 @@ impl Playing {
     }
 
     /// It uses a connection of the provider's.
+    /// It has to begin at once: a channel, and a programme of the past, where each jump begins anew.
+    fn brisk(&self) -> bool {
+        self.live || self.replay.is_some()
+    }
+
+    /// What to tell about a programme of the past, at the place that is shown or looked for.
+    fn aired(&self) -> Option<ipanatv_core::past::Aired> {
+        self.replay.and_then(|_| ipanatv_core::past::aired(&self.key, self.target.map_or(self.position, |t| t.0), now()))
+    }
+
     pub(crate) fn is_from_provider(&self) -> bool {
         matches!(self.origin, Origin::Link(_)) && !self.relayed && !ipanatv_core::recorder::is_key(&self.key)
     }
@@ -107,6 +117,9 @@ pub struct Playing {
     pub(crate) live: bool,
     /// A programme of the past: how far into it the stream has begun.
     replay: Option<i64>,
+    /// Something of it has played, or it is known to be refused.
+    played: bool,
+    refused: bool,
     origin: Origin,
     /// It comes from the recording of this channel.
     relayed: bool,
@@ -182,6 +195,8 @@ impl App {
         let time = Instant::now();
         self.playing = Some(Playing {
             replay: ipanatv_core::past::read_key(&key).map(|_| 0),
+            played: false,
+            refused: false,
             relayed: false, opened: 0, size: 0, id: 0, key, title, live, origin, length, fullscreen,
             position: resume.unwrap_or(0),
             target: None, landed: None, saved: time, retries: 0, retry_at: None, good_since: None, message: None,
@@ -262,7 +277,7 @@ impl App {
         let delays = Command::Delays(p.subtitle_delay, p.sound_delay);
         p.flow.interrupted(Instant::now());
         let id = p.id;
-        let buffer = if p.live { p.ahead.map_or(self.lib.settings.live_buffer, |a| a.0) } else if p.size > 0 { 1.0 } else { self.lib.settings.film_buffer };
+        let buffer = if p.brisk() { p.ahead.map_or(self.lib.settings.live_buffer, |a| a.0) } else if p.size > 0 { 1.0 } else { self.lib.settings.film_buffer };
         let listen = !p.live && p.replay.is_none() && self.lib.settings.skip_intro;
         self.send(delays);
         self.send(Command::Rate(rate));
@@ -371,6 +386,8 @@ impl App {
             return;
         }
         let ms = ms.clamp(0, (p.length - 2_000).max(0));
+        // Nor past the live moment.
+        let ms = p.aired().map_or(ms, |a| ms.min(a.most));
         let ms = if there < 1.0 { ms.min((p.length as f64 * there) as i64 - 30_000).max(0) } else { ms };
         let before = std::mem::replace(&mut p.position, ms);
         p.jump(ms);
@@ -480,6 +497,22 @@ impl App {
     }
 
     fn follow(&mut self, s: &Status) {
+        let begun = self.playing.as_ref().is_some_and(|p| p.good_since.is_some());
+        self.follow_on(s);
+        // Whether the provider really has what it says.
+        let Some(p) = self.playing.as_mut().filter(|p| p.replay.is_some() && s.id == p.id) else { return };
+        if !begun && p.good_since.is_some() {
+            p.played = true;
+            let key = p.key.clone();
+            self.lib.replayed(&key, true);
+        } else if !p.played && !p.refused && p.retries >= 2 {
+            p.refused = true;
+            let key = p.key.clone();
+            self.lib.replayed(&key, false);
+        }
+    }
+
+    fn follow_on(&mut self, s: &Status) {
         let growing = self.growing().is_some();
         let wait = if growing { self.download_wait() } else { None };
         let Some(p) = &mut self.playing else { return };
@@ -512,7 +545,7 @@ impl App {
                     p.flow.interrupted(Instant::now());
                 } else {
                     let time = Instant::now();
-                    let settings = if p.live { self.lib.settings.live_buffer } else { self.lib.settings.film_buffer };
+                    let settings = if p.brisk() { self.lib.settings.live_buffer } else { self.lib.settings.film_buffer };
                     let now = p.ahead.map_or(settings, |a| a.0);
                     p.flow.playing_vlc(time, s.time, s.empty, now);
                     // What is being recorded comes from there, and is not to be disturbed.
@@ -589,11 +622,14 @@ impl App {
                 // The connection was lost, or a download was caught up with: reopen where it stopped.
                 p.retries += 1;
                 p.flow.lost(Instant::now());
-                if p.retries < 6 {
+                if p.retries < if p.replay.is_some() && !p.played { 3 } else { 6 } {
                     // A recording that has ended leaves the connection to the channel itself.
                     let wait = if p.relayed { 300 } else { p.retries as u64 * 2000 };
                     p.retry_at = Some(Instant::now() + Duration::from_millis(wait));
                     p.message = Some("The stream stopped. Reconnecting…".into());
+                } else if p.replay.is_some() && !p.played {
+                    p.retries = 6;
+                    p.message = Some("Your provider sends no catch-up for this programme.".into());
                 } else {
                     p.message = Some("The stream does not play. Press Play to try again.".into());
                 }
@@ -987,6 +1023,9 @@ impl App {
                 self.play_last_channel();
             }
         }
+        if self.playing.as_ref().is_some_and(|p| p.replay.is_some()) && press(Key::L) {
+            self.go_live();
+        }
         if full && press(Key::ArrowUp) {
             self.change_volume(5);
         }
@@ -1068,7 +1107,9 @@ impl App {
             None if p.good_since.is_none() || p.target.is_some() || p.flow.waiting => "Buffering…".into(),
             None => String::new(),
         };
+        let aired = p.aired();
         let on_now = item.filter(|_| live).and_then(|n| self.lib.tune(&self.guide, n).on_now(time));
+        let mut begins = item.and_then(|n| on_now.as_ref().filter(|e| self.lib.can_replay(n, e.start, time)).map(|e| (e.title.to_string(), e.start, e.stop)));
         let stops = p.flow.stops(Instant::now());
         let slow = stops >= 2 && matches!(p.origin, Origin::Link(_));
         let short = s.arriving > 0.0 && s.arriving < s.needed * 0.95;
@@ -1088,6 +1129,9 @@ impl App {
         if fullscreen {
             end -= look::line_end(&painter, pos2(end, middle), &crate::when(time, "%H:%M"), bold(15.0), look.text) + 18.0;
         }
+        if let Some(a) = aired.as_ref().filter(|_| busy.is_empty()) {
+            end -= look::line_end(&painter, pos2(end, middle), &a.note, bold(13.0), look.accent_line) + 12.0;
+        }
         if let Some(e) = on_now.as_ref().filter(|_| busy.is_empty()) {
             end -= look::line_end(&painter, pos2(end, middle), &browse::left((e.stop - time) * 1000), plain(12.5), look.muted) + 12.0;
         }
@@ -1096,6 +1140,11 @@ impl App {
             x += 16.0;
         } else {
             x += look::line(&painter, pos2(x, middle), end - x, &busy, bold(14.0), look.alert) + 12.0;
+        }
+        // Nobody should take it for the live picture.
+        if live || aired.is_some() {
+            let (word, color) = if live { ("LIVE", look.alert) } else { ("CATCH-UP", look.accent_line) };
+            x += look::line(&painter, pos2(x, middle), end - x, word, bold(12.5), color) + 12.0;
         }
         x += look::line(&painter, pos2(x, middle), (end - x) * if on_now.is_some() { 0.6 } else { 1.0 }, &p.title, bold(14.5), look.text) + 12.0;
         if let Some(e) = &on_now {
@@ -1129,7 +1178,7 @@ impl App {
             });
         }
         let mut acts = vec![];
-        let (mut stop, mut download, mut buffer, mut lighter) = (false, false, None, None);
+        let (mut stop, mut download, mut to_live, mut buffer, mut lighter) = (false, false, false, None, None);
         if slow {
             if p.lighter.is_none() {
                 p.lighter = Some(data::lighter(&self.lib.playlist, &self.lib.account.id, &p.key));
@@ -1145,7 +1194,7 @@ impl App {
                 if !live {
                     download = look::small_button(ui, &look, "Download and play when ready").on_hover_text("Stops now, and goes on from here once enough is there").clicked();
                 }
-                if let Some(seconds) = self.lib.settings.larger_buffer(live, p.ahead.map(|a| a.0)) {
+                if let Some(seconds) = self.lib.settings.larger_buffer(p.brisk(), p.ahead.map(|a| a.0)) {
                     let tip = if short { "Helps only if the slow moment passes. The picture starts again" } else { "The picture starts again, and stops less often" };
                     if look::small_button(ui, &look, &format!("Fetch {seconds} s ahead")).on_hover_text(tip).clicked() {
                         buffer = Some(seconds);
@@ -1176,11 +1225,19 @@ impl App {
                 if button(ui, Icon::Forward, "30 seconds forward (→)", false) {
                     jump = Some(at + 30_000);
                 }
+                if aired.is_some() {
+                    to_live = look::small_button(ui, &look, "Go to live").on_hover_text("The channel as it is now (L). Your place in this programme is kept").clicked();
+                }
             }
             if self.next_episode().is_some() && button(ui, Icon::NextEpisode, "Next episode", false) {
                 self.play_next_episode();
             }
             if let Some(n) = item.filter(|_| live) {
+                if let Some((title, start, stop)) = begins.take()
+                    && button(ui, Icon::Again, "Watch this programme from its beginning", false)
+                {
+                    acts.push(Act::Replay(n, title, start, stop));
+                }
                 let on = self.lib.recorder.records(&key);
                 let r = look::icon_button(ui, &look, if on { Icon::RecordOn } else { Icon::Record }, if on { "It is being recorded" } else { "Record" }, on, size);
                 egui::Popup::menu(&r).show(|ui| self.record_popup(ui, n, &mut acts));
@@ -1232,12 +1289,16 @@ impl App {
             acts.into_iter().for_each(|a| self.act(a));
             return;
         }
+        if to_live {
+            return self.go_live();
+        }
         if let Some(n) = lighter.and_then(|key| self.find(&key)) {
             self.act(Act::Version(n));
             return;
         }
         if let Some(seconds) = buffer {
-            *(if live { &mut self.settings.live_buffer } else { &mut self.settings.film_buffer }) = seconds;
+            let brisk = self.playing.as_ref().is_some_and(|p| p.brisk());
+            *(if brisk { &mut self.settings.live_buffer } else { &mut self.settings.film_buffer }) = seconds;
             self.settings.save();
             if let Some(p) = &mut self.playing {
                 (p.flow, p.ahead) = (media::Flow::new(Instant::now()), None);
@@ -1406,6 +1467,15 @@ impl App {
 
     fn is_channel(&self, row: usize) -> bool {
         self.item_at(row).is_some_and(|n| self.playlist.item(n).is_live())
+    }
+
+    /// From a programme of the past to what its channel shows now.
+    fn go_live(&mut self) {
+        let channel = self.playing.as_ref().and_then(|p| p.aired()).and_then(|a| self.find(&a.channel));
+        match channel {
+            Some(n) => self.play_item(n, Start::Resume),
+            None => self.status = "That channel is no longer in your playlist.".into(),
+        }
     }
 
     /// "12  Name", while a number is typed.

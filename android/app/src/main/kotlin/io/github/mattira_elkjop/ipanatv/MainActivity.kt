@@ -1794,6 +1794,8 @@ class MainActivity : Activity(), Around {
 
     override fun lighter(play: Play, then: (List<Pair<String, String>>) -> Unit) = later({ Core.lighter(play.key) }) { s -> then(if (s.isEmpty()) listOf() else fields(s).chunked(2).map { it[0] to it[1] }) }
 
+    override fun replayed(play: Play, played: Boolean) = work.execute { Core.replayed(play.key, played) }
+
     override fun channel(key: String) = later({ Core.playChannel(key) }) { if (it.isNotEmpty() && player != null) play(it) }
 
     override fun grown(play: Play, position: Long, then: (Long) -> Unit) = later({ Core.grown(play.key, position) }, then)
@@ -2026,7 +2028,11 @@ class MainActivity : Activity(), Around {
         val plays = plays(n)
         if (plays) look.icon(c, Icon.PLAY, r.right - 13 * dp, y, 15f, look.accentLine)
         val room = r.width() - (if (plays) 88 else 68) * dp
-        return if (look.text(c, r.left + 62 * dp, y, room, row.title, 14.5f, look.text, true) < room) "" else row.title
+        // A small line below the name, only where there is something to say.
+        val (x, below) = r.left + 62 * dp to y + 11 * dp
+        if (row.keeps) look.icon(c, Icon.AGAIN, x + 7 * dp, below, 14f, look.accentLine)
+        look.text(c, x + (if (row.keeps) 20 else 0) * dp, below, room - 20 * dp, row.number, 12f, look.muted)
+        return if (look.text(c, x, if (row.keeps || row.number.isNotEmpty()) y - 8 * dp else y, room, row.title, 14.5f, look.text, true) < room) "" else row.title
     }
 
     private fun drawDetails(c: Canvas, whole: Float) {
@@ -2070,6 +2076,10 @@ class MainActivity : Activity(), Around {
         if (row.star) {
             look.icon(c, Icon.STAR_FULL, right - 9 * dp, y, 18f, look.accentLine)
             right -= 32 * dp
+        }
+        if (row.keeps) {
+            look.icon(c, Icon.AGAIN, right - 9 * dp, y, 18f, look.muted)
+            right -= 28 * dp
         }
         val below = row.text.isNotEmpty()
         val up = if (below) y - (if (row.part >= 0) 14 else 10) * dp else if (row.part >= 0) y - 5 * dp else y

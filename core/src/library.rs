@@ -67,6 +67,8 @@ impl Row {
 pub struct Line {
     /// At the left. Channels can be counted, episodes have a number of their own.
     pub number: String,
+    /// The provider keeps what this channel shows.
+    pub keeps: bool,
     /// None where there is no room for one, and empty if the title has none.
     pub logo: Option<String>,
     pub title: String,
@@ -446,8 +448,23 @@ impl Library {
     // --- programmes of the past ---
 
     pub fn can_replay(&self, item: usize, start: i64, now: i64) -> bool {
-        let days = past::days(&self.playlist, &self.account, &self.kept, item) as i64;
+        let days = self.keeps(item) as i64;
         days > 0 && start <= now && start > now - days * 86_400
+    }
+
+    /// For how many days this channel's programmes can be watched again.
+    pub fn keeps(&self, item: usize) -> u8 {
+        let days = past::days(&self.playlist, &self.account, &self.kept, item);
+        if days > 0 && !self.kept.refused.is_empty() && self.kept.is_refused(&self.key_of(Row::Item(item)), now()) { 0 } else { days }
+    }
+
+    /// Whether a programme of the past has played or was refused. A channel whose programmes are
+    /// refused is no longer said to have any, for a week.
+    pub fn replayed(&mut self, key: &str, played: bool) {
+        let Some((channel, start, _)) = past::read_key(key) else { return };
+        if self.kept.tried(&channel, start, played, now()) && !self.private && channel.starts_with(&format!("{}/", self.account.id)) {
+            info::save(&self.account.kept_file(), &self.kept);
+        }
     }
 
     /// How to play a programme that has been on, from this many milliseconds in.
@@ -457,7 +474,7 @@ impl Library {
             return None;
         }
         // What is still on has nothing yet after the live moment.
-        let from = (start + at.max(0) / 1000).min(now() - 30).max(start);
+        let from = (start + at.max(0) / 1000).min(now() - past::EDGE).max(start);
         // The times on screen are the right ones, also where the user has moved them.
         let (url, begins) = past::link(&self.playlist, &self.account, &self.kept, item, from, stop, now())?;
         Some(Replay { key, title: title.into(), url, item, from: ((begins - start) * 1000).max(0), length: (stop - start) * 1000 })
@@ -1748,6 +1765,7 @@ impl Library {
                 let group = text(&self.playlist.groups[i.group].name);
                 let mut line = Line { logo: Some(i.logo.into()), title: self.name_of(n), star: Some(self.is_favourite(row)), text: group, ..Default::default() };
                 if i.is_live() {
+                    line.keeps = self.keeps(n) > 0;
                     return line;
                 }
                 match self.history.get(&self.key_of(row)) {

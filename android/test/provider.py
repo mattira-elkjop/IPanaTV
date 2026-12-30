@@ -22,6 +22,8 @@ seen = []
 over = []
 # When the fault of a channel was.
 failed = {}
+# When the programme began that is on now, in the playlist with catch-up.
+aired = 0
 # The channels that have stopped pausing.
 steady = set()
 
@@ -49,6 +51,21 @@ def playlist():
     return '\n'.join(lines).encode()
 
 
+def catchup():
+    """Two channels with a guide, of which the first can be watched from the past."""
+    return f"""#EXTM3U url-tvg="{HOST}/guide.xml"
+#EXTINF:-1 tvg-id="one" group-title="Tests" catchup="default" catchup-days="2" catchup-source="{HOST}/past/{{utc}}.ts",{CHANNELS[1]}
+{HOST}/live/u/p/1.ts
+#EXTINF:-1 tvg-id="two" group-title="Tests",{CHANNELS[8]}
+{HOST}/live/u/p/8.ts""".encode()
+
+
+def guide():
+    at = lambda t: time.strftime('%Y%m%d%H%M%S +0000', time.gmtime(t))
+    shows = ''.join(f'<programme start="{at(aired)}" stop="{at(aired + 3600)}" channel="{c}"><title>Long Evening</title></programme>' for c in ('one', 'two'))
+    return f'<tv>{shows}</tv>'.encode()
+
+
 class Provider(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     folder = ''
@@ -73,6 +90,12 @@ class Provider(http.server.BaseHTTPRequestHandler):
         try:
             if path == '/list.m3u':
                 self.answer(playlist())
+            elif path == '/catchup.m3u':
+                self.answer(catchup())
+            elif path == '/guide.xml':
+                self.answer(guide())
+            elif past := re.fullmatch(r'/past/(\d+)\.ts', path):
+                self.past(int(past[1]) - aired)
             elif path == '/portal.php':
                 self.answer(json.dumps({'js': portal(dict(parse_qsl(self.path.partition('?')[2])))}).encode())
             elif path == '/movie/u/p/50.mkv':
@@ -85,6 +108,19 @@ class Provider(http.server.BaseHTTPRequestHandler):
                 self.end_headers()
         except OSError:
             over.append((time.time(), path))  # The player went away.
+
+    def past(self, at):
+        """The programme from this second on, somewhat faster than it was."""
+        self.send_response(200)
+        self.send_header('Connection', 'close')
+        self.end_headers()
+        self.close_connection = True
+        video = open(f'{self.folder}/picture.ts', 'rb').read()
+        second = len(video) // LENGTH // 188 * 188
+        for n, place in enumerate(range(max(at, 0) * second, len(video), second)):
+            if select.select([self.connection], [], [], 0 if n < 5 else 0.7)[0]:
+                raise ConnectionResetError
+            self.wfile.write(video[place:place + second])
 
     def channel(self, n):
         """Three seconds at once and then as it is made, except for the fault that this channel has."""

@@ -171,6 +171,12 @@ impl App {
         }
         let (key, time) = (self.key_of(row), now());
         if self.can_replay(n, time, time) {
+            // In the guide it is offered with the programme already.
+            if let Some(p) = self.lib.tune(&self.guide, n).on_now(time).filter(|p| !self.guide_on() && self.can_replay(n, p.start, time))
+                && ui.button("Watch it from its beginning").clicked()
+            {
+                acts.push(Act::Replay(n, p.title.into(), p.start, p.stop));
+            }
             ui.menu_button("What was on before", |ui| {
                 let mut past: Vec<_> = self.lib.tune(&self.guide, n).upcoming(0).take_while(|p| p.start <= time).filter(|p| self.can_replay(n, p.start, time)).collect();
                 past.reverse();
@@ -655,6 +661,8 @@ impl App {
         crate::settings::note(ui, "Leaves out what stands around a name, such as the country before it and HD after it.");
         ui.checkbox(&mut self.settings.hide_new, "Hide new categories");
         crate::settings::note(ui, "A category that your provider adds later stays hidden until you show it, with Edit above the categories.");
+        ui.checkbox(&mut self.settings.numbers, "Channel numbers in the TV guide");
+        crate::settings::note(ui, "Small, below the name: the channel's place in the list. Typing the number goes to the channel.");
         ui.checkbox(&mut self.settings.recent, "Recent channels above the categories");
         crate::settings::note(ui, "The channels that you watched last, the latest first. Films and series have theirs under Continue.");
         if look::small_button(ui, &look, "Make a category of your own…").clicked() {

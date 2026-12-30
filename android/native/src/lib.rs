@@ -474,7 +474,7 @@ export! {
             let l = tv.line(row_from(n))?;
             let part = l.part.map_or(String::new(), |p| ((p * 1000.0) as i32).to_string());
             let logo = l.logo.as_deref().map_or(String::new(), |own| tv.picture(row_from(n), own));
-            Some(fields([&tv.key_at(row_from(n)), &l.number, &l.title, &l.sub, &l.end, l.text.as_deref().unwrap_or(""), &part, yes(l.star == Some(true)), yes(l.new), yes(l.logo.is_some()), &logo, yes(l.done), &l.badge]))
+            Some(fields([&tv.key_at(row_from(n)), &l.number, &l.title, &l.sub, &l.end, l.text.as_deref().unwrap_or(""), &part, yes(l.star == Some(true)), yes(l.new), yes(l.logo.is_some()), &logo, yes(l.done), &l.badge, yes(l.keeps)]))
         });
         match row {
             Some(row) => give(&env, &row.unwrap_or_default()),
@@ -881,6 +881,24 @@ export! {
         let key = text(&mut env, &key);
         let found = with(|tv| tv.replay_at(&key, at, to));
         give(&env, &found.map_or(String::new(), |(url, from)| fields([&url, &from.to_string()])))
+    }
+}
+
+export! {
+    /// What to tell about this place in a programme of the past, the last place that can be gone to, and
+    /// the key of its channel. Nothing for anything else. It never waits, as it is asked while drawing.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_aired(env, key: JString, at: jlong) -> jstring, or NOTHING, {
+        let key = text(&mut env, &key);
+        let a = ipanatv_core::past::aired(&key, at, ipanatv_core::now());
+        give(&env, &a.map_or(String::new(), |a| fields([&a.note, &a.most.to_string(), &a.channel])))
+    }
+}
+
+export! {
+    /// Whether a programme of the past has played, or the provider sent nothing.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_replayed(env, key: JString, played: jboolean) -> (), or (), {
+        let key = text(&mut env, &key);
+        with(|tv| tv.lib.replayed(&key, played != 0))
     }
 }
 
