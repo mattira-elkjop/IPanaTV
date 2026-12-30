@@ -271,7 +271,8 @@ def test_planned_recording():
     keys(*[LEFT] * 4, *[UP] * 5, DOWN, OK)
     see('Steady Two')
     keys(*[UP] * 9, DOWN, wait=0.2)
-    hold(OK)
+    # The same as holding OK, which the older Android does too briefly in a test.
+    keys(82, wait=1)
     see('Record')
     # After the star and Play.
     keys(DOWN, DOWN, OK, wait=1)
