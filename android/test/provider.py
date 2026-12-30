@@ -3,7 +3,7 @@
 Usage: provider.py FOLDER. It makes the videos there first, with ffmpeg. A big number in the picture
 counts the seconds, from 1000, so that a picture tells where it is.
 """
-import http.server, os, re, subprocess, sys, threading, time
+import http.server, os, re, select, subprocess, sys, threading, time
 
 PORT = 8099
 # How the emulator calls the computer that it runs on. An address of the TV itself would mean a recording.
@@ -106,8 +106,9 @@ class Provider(http.server.BaseHTTPRequestHandler):
                 return
             pace = 1.65 if n == 4 else 1
             wait = begun + max(0, sent - 3) * pace + lost - time.monotonic()
-            if wait > 0:
-                time.sleep(wait)
+            # The player says nothing more, so if there is something to read, it has gone away.
+            if select.select([self.connection], [], [], max(0, wait))[0]:
+                raise ConnectionResetError
             place = (at + sent) % LENGTH * second
             self.wfile.write(video[place:place + second])
 

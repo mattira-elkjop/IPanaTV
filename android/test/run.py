@@ -309,6 +309,10 @@ def begins(start, asked):
     assert -5 < late < 30, 'that is not when it should'
 
 
+def one_at_a_time():
+    say(f'the channel was let go {requests(FIRST)[-1][0] - provider.over[-1][0]:.1f} s before the recording')
+
+
 def stop():
     to_channels()
     menu()
@@ -351,7 +355,8 @@ def test_recording_ends_what_plays():
     begins(start, asked)
     begun = requests(FIRST)[-1][0]
     wait_for(lambda: provider.over and provider.over[-1][1] == '/live/u/p/8.ts', 5, 'the channel still plays')
-    assert provider.over[-1][0] < begun + 1.5, f'both were open for {provider.over[-1][0] - begun:.1f} s'
+    assert provider.over[-1][0] < begun + 0.3, f'both were open for {provider.over[-1][0] - begun:.1f} s'
+    one_at_a_time()
     stop()
 
 
@@ -362,8 +367,9 @@ def test_recording_of_what_plays():
     asked = len(requests(FIRST))
     begins(start, asked)
     begun = requests(FIRST)[-1][0]
-    wait_for(lambda: provider.over and provider.over[-1][0] > begun - 10, 5, 'the connection of before is still open')
-    assert provider.over[-1][0] < begun + 1.5, f'both were open for {provider.over[-1][0] - begun:.1f} s'
+    wait_for(lambda: provider.over and provider.over[-1][0] > begun - 10, 6, 'the connection of before is still open')
+    assert provider.over[-1][0] < begun + 0.3, f'both were open for {provider.over[-1][0] - begun:.1f} s'
+    one_at_a_time()
     time.sleep(6)
     say(f'the picture goes on at second {plays()}')
     assert len(requests(FIRST)) == asked + 1, 'it connected again'
