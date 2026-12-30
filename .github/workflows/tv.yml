@@ -1,0 +1,109 @@
+# Tries the TV app on emulators with a pretend provider: `android/test/run.py`. It has no key, login or
+# playlist, and makes nothing that is released.
+name: TV
+on:
+  push:
+    branches: [main]
+    paths: ['android/**', 'core/**', 'Cargo.*', '.github/workflows/tv.yml']
+  pull_request:
+    paths: ['android/**', 'core/**', 'Cargo.*', '.github/workflows/tv.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tv-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  app:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # When only the tests have changed, the app is still there from before.
+      - uses: actions/cache@v5
+        id: done
+        with:
+          path: android/app/build/outputs/apk/release/app-x86-release.apk
+          key: apk-${{ hashFiles('Cargo.*', 'core/**', 'tools/LGPL-2.1.txt', 'android/*.kts', 'android/*.sh', 'android/gradle.properties', 'android/native/**', 'android/app/build.gradle.kts', 'android/app/keep.pro', 'android/app/src/**') }}
+      - if: steps.done.outputs.cache-hit != 'true'
+        uses: actions/cache@v5
+        with:
+          path: |
+            target
+            ~/.cargo/registry
+            ~/.gradle/caches
+          key: tv-${{ hashFiles('Cargo.lock', 'android/app/build.gradle.kts') }}-${{ github.sha }}
+          restore-keys: tv-
+      - if: steps.done.outputs.cache-hit != 'true'
+        run: |
+          rustup target add i686-linux-android
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.14206865" "platforms;android-36" > /dev/null
+          ./android/native.sh x86
+          zip=https://services.gradle.org/distributions/gradle-9.9.4-bin.zip
+          curl -sSfLo "$RUNNER_TEMP/gradle.zip" $zip
+          echo "$(curl -sSfL $zip.sha256)  $RUNNER_TEMP/gradle.zip" | sha256sum -c
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+      - if: steps.done.outputs.cache-hit != 'true'
+        working-directory: android
+        env:
+          IPANATV_ABIS: x86
+        run: JAVA_HOME="$JAVA_HOME_21_X64" "$RUNNER_TEMP/gradle-9.9.4/bin/gradle" assembleRelease
+      - uses: actions/upload-artifact@v7
+        with:
+          name: app-x86
+          path: android/app/build/outputs/apk/release/app-x86-release.apk
+          retention-days: 3
+  tv:
+    needs: app
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest Android that the app is for, and a newer one.
+        android: [26, 34]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: app-x86
+      - name: Emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          (sudo apt-get update -q && sudo apt-get install -y -q ffmpeg tesseract-ocr fonts-dejavu-core) > /dev/null
+          # Both tools look for it in places of their own otherwise.
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          image="system-images;android-${{ matrix.android }};android-tv;x86"
+          yes | "$tools/sdkmanager" emulator platform-tools "$image" > /dev/null
+          echo no | "$tools/avdmanager" create avd -n tv -k "$image" -d tv_1080p
+          # A remote has no letters, but the tests type. This keeps the keyboard off the screen.
+          echo 'hw.keyboard=yes' >> "$ANDROID_AVD_HOME/tv.avd/config.ini"
+          "$ANDROID_HOME/emulator/emulator" -accel-check
+          # Makes the key that the emulator lets in.
+          "$ANDROID_HOME/platform-tools/adb" start-server
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          nohup "$ANDROID_HOME/emulator/emulator" -avd tv -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -cores 4 -memory 3072 > emulator.log 2>&1 &
+          export PATH="$PATH:$ANDROID_HOME/platform-tools"
+          emulator=$!
+          begun=$SECONDS
+          until [ "$(adb shell getprop sys.boot_completed 2>/dev/null)" = 1 ]; do
+            if ! kill -0 $emulator 2> /dev/null || [ $((SECONDS - begun)) -gt 240 ]; then cat emulator.log; exit 1; fi
+            sleep 1
+          done
+          echo "It started in $((SECONDS - begun)) s"
+          for s in window_animation transition_animation animator_duration; do adb shell settings put global ${s}_scale 0; done
+          adb shell settings put secure show_ime_with_hard_keyboard 0
+          for i in $(adb shell ime list -s); do adb shell ime disable "$i"; done
+          adb shell "wm size; wm density"
+      - run: python3 android/test/run.py app-x86-release.apk pictures
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pictures-${{ matrix.android }}
+          path: |
+            pictures/*.png
+            emulator.log
+          retention-days: 7
