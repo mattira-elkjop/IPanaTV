@@ -43,6 +43,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.metadata.Chapter
 import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
@@ -439,7 +441,7 @@ class Vlc(context: Context, view: SurfaceView, link: String, from: Long, ahead: 
 
 /** Android's own decoders, by Google's Media3: starts soonest, and picture and sound go to the TV as they are. */
 @OptIn(UnstableApi::class)
-class Media3(context: Context, view: SurfaceView, words: Words, link: String, from: Long, ahead: Int, private val wish: Wish, private var tune: Tune) : Engine("Media3") {
+class Media3(context: Context, view: SurfaceView, words: Words, link: String, live: Boolean, from: Long, ahead: Int, private val wish: Wish, private var tune: Tune) : Engine("Media3") {
     private val player: ExoPlayer
     private var silent = false
     private var ready = 0L
@@ -466,8 +468,14 @@ class Media3(context: Context, view: SurfaceView, words: Words, link: String, fr
         val parts = object : DefaultRenderersFactory(context) {
             override fun buildAudioSink(context: Context, float: Boolean, speed: Boolean) = super.buildAudioSink(context, float, speed)?.let { sink -> Meter(sink).also { meter = it } }
         }
+        // A channel that breaks off often comes back with a clock that has begun anew. Media3 would connect
+        // again by itself, and then wait until that clock has come to where the old one was. So it only does
+        // that before the first picture, and later the channel is opened anew.
+        val again = object : DefaultLoadErrorHandlingPolicy() {
+            override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo) = if (live && first > 0) C.TIME_UNSET else super.getRetryDelayMsFor(info)
+        }
         player = ExoPlayer.Builder(context, parts)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(context, http), formats))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(context, http), formats).setLoadErrorHandlingPolicy(again))
             .setLoadControl(patience)
             .build()
         player.setVideoSurfaceView(view)

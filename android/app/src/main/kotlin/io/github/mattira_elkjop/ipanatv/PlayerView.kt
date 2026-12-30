@@ -209,7 +209,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             surface = view
             val from = if (p.live || p.past) 0 else position
             words.show(listOf())
-            val e = if (vlc) Vlc(context, view, link, from, ahead, wish, tune(), if (p.recorded) { ms -> Core.byteAt(p.key, ms) } else null) else Media3(context, view, words, link, from, ahead, wish, tune())
+            val e = if (vlc) Vlc(context, view, link, from, ahead, wish, tune(), if (p.recorded) { ms -> Core.byteAt(p.key, ms) } else null) else Media3(context, view, words, link, p.live, from, ahead, wish, tune())
             engine = e
             e.reshaped = { fit() }
             fit()
@@ -477,7 +477,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         if (tries < 6) {
             message = if (good > 0) "The stream stopped. Connecting again…" else "The provider sends nothing. Trying again…"
             // A recording that has ended leaves the connection to the channel itself.
-            again = now() + if (p.live && link.startsWith("http://127.")) 300 else tries * 2000
+            again = now() + if (p.live && link.startsWith("http://127.")) 300 else if (p.live && tries == 1 && good > 0) 500 else tries * 2000
         } else {
             message = "This does not play" + (if (e.problem.isEmpty()) "" else ": it ${e.problem}") + ". Press OK to try again."
         }
