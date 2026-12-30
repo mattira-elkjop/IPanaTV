@@ -93,6 +93,9 @@ class Provider(http.server.BaseHTTPRequestHandler):
         second = len(video) // LENGTH // 188 * 188
         # A stream does not begin anew in the middle, so each has more than nine minutes until the end.
         at = int(time.time() - BEGUN) % 120
+        if n in (6, 7):
+            # Its clock begins anew after the fault, as when a provider starts a channel again.
+            at = 0 if n in failed else 90
         begun = time.monotonic()
         lost = 0.0
         for sent in range(100_000):

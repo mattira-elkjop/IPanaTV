@@ -14,6 +14,7 @@
 
 On Android TV also:
 - Planned recordings are here too: hold OK on a programme or a channel. The TV can be off, but must not be cut from power. **Try whether this device wakes up** in Settings tells whether yours does
+- **A channel that broke off could stand still** for as long as you had watched it, if the provider had started it anew meanwhile. Now it goes on
 - When you change the channel, the old connection is closed before the new one opens. They could overlap for a moment, which a provider that allows only one may refuse
 
 ## 1.17.0
