@@ -56,6 +56,7 @@ import java.nio.ByteOrder
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.log10
@@ -446,6 +447,8 @@ class Media3(context: Context, view: SurfaceView, words: Words, link: String, fr
     private var wished = false
     /** What has come from the provider, and the place that it begins at. */
     private val bytes = AtomicLong()
+    private val connections = AtomicInteger()
+    private val main = Handler(Looper.getMainLooper())
     private val patience = Patience(ahead)
     private var base = from
     private var louder: LoudnessEnhancer? = null
@@ -454,9 +457,9 @@ class Media3(context: Context, view: SurfaceView, words: Words, link: String, fr
         // Some providers send on to a secure address, or back.
         val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).setTransferListener(object : TransferListener {
             override fun onTransferInitializing(source: DataSource, spec: DataSpec, network: Boolean) {}
-            override fun onTransferStart(source: DataSource, spec: DataSpec, network: Boolean) {}
+            override fun onTransferStart(source: DataSource, spec: DataSpec, network: Boolean) { connections.incrementAndGet() }
             override fun onBytesTransferred(source: DataSource, spec: DataSpec, network: Boolean, count: Int) { bytes.addAndGet(count.toLong()) }
-            override fun onTransferEnd(source: DataSource, spec: DataSpec, network: Boolean) {}
+            override fun onTransferEnd(source: DataSource, spec: DataSpec, network: Boolean) { connections.decrementAndGet() }
         })
         // Channels often have no whole picture to begin with, only ones that build up.
         val formats = DefaultExtractorsFactory().setTsExtractorFlags(DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES)
@@ -628,7 +631,13 @@ class Media3(context: Context, view: SurfaceView, words: Words, link: String, fr
     override fun stop(done: () -> Unit) {
         louder?.release()
         player.release()
-        done()
+        // Its thread closes the connection, but only when the next piece has come. Many providers allow no
+        // second one meanwhile. A stream that has stopped does not hold up what comes next for long.
+        val begun = SystemClock.elapsedRealtime()
+        fun look() {
+            if (connections.get() <= 0 || SystemClock.elapsedRealtime() - begun > 1200) done() else main.postDelayed({ look() }, 10)
+        }
+        look()
     }
 }
 
