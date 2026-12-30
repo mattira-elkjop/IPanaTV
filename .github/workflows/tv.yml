@@ -65,7 +65,7 @@ jobs:
       matrix:
         # The oldest Android that the app is for, and a newer one.
         android: [26, 34]
-        tests: [play, plans]
+        tests: ${{ fromJSON(inputs.tests && '["named"]' || '["play", "plans"]') }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
