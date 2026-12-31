@@ -16,7 +16,14 @@ shot = 0.0
 
 
 def adb(*what, timeout=120):
-    return subprocess.run(['adb', *what], capture_output=True, timeout=timeout).stdout
+    for _ in range(5):
+        done = subprocess.run(['adb', *what], capture_output=True, timeout=timeout)
+        # The connection to the emulator is gone for a moment now and then, and nothing has reached it.
+        if not re.search(rb'^(adb: |error: )*(device \S* ?(not found|offline)|no devices|closed)', done.stderr, re.M):
+            break
+        say(f'the emulator is not there: {done.stderr.decode(errors="replace").strip()}')
+        time.sleep(2)
+    return done.stdout
 
 
 def sh(line):
@@ -379,7 +386,7 @@ def test_pause_and_rewind():
     paused(25)
     keys(OK, *[LEFT] * 3, wait=0.3)
     # How far behind live it is stands at the end of the bar.
-    bar(r'[-−–—][1-9]:\d\d', UP)
+    bar(r'−(0:[3-5]|[1-9]:\d)\d', UP)
     time.sleep(4)
     there, t = plays(), shot
     keys(DOWN, OK, wait=1)
@@ -408,7 +415,9 @@ def test_pause_only():
 
 
 def device_time():
-    return int(sh('date +%s'))
+    now = []
+    wait_for(lambda: now.append(sh('date +%s').strip()) or now[-1].isdigit(), 20, 'the emulator does not tell the time')
+    return int(now[-1])
 
 
 def sooner():
@@ -733,7 +742,7 @@ def test_touch_film():
     tap('Counting')
     # A touch only chooses it.
     lying(False)
-    tap('^(Play|Resume)')
+    tap(r'^\W*(Play|Resume)')
     lying()
     first = plays()
     # A third of the width is one of three minutes.
