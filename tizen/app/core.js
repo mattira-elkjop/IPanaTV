@@ -399,6 +399,7 @@ function dear(path) { return !/\/(info|images)(\/|$)|(playlist|guide)[^\/]*$/.te
 function Engine(tell) {
   var files = Files(), wasm, net, key = null, shelf = Shelf('ipanatv');
   var code = null; // of the core, for another worker
+  var beside = false; // whether such a worker has ever fetched something
   var saving = false, idle = null, broken = false, waiting = [];
   function memory() { return wasm.memory; }
 
@@ -560,7 +561,9 @@ function Engine(tell) {
       if (broken) return;
       if (!made) return fetchHere();
       made.guides.forEach(function (f) { files.put(f.path, f.data); });
-      if (made.guides.length) return answer({ id: m.id, ask: ['guide', '0'] });
+      if (made.guides.length) { beside = true; return answer({ id: m.id, ask: ['guide', '0'] }); }
+      // It may be only that worker that reaches no server.
+      if (made.lost && !beside) return fetchHere();
       tell({ id: m.id, answer: made.problem, lost: made.lost });
     });
   }
