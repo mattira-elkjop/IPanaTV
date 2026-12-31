@@ -1,5 +1,12 @@
 # Changes
 
+## 1.25.0
+
+On phones and tablets:
+- **Search right where you are**: the magnifying glass at the top of Live, Movies and Series searches only there. Close it, and the category you had open is back
+- **Search categories**: type above the list of categories to find one by its name
+- Search in the main menu still looks everywhere
+
 ## 1.24.0
 
 - **Opening a series tells about the series**, above or beside its episodes, until you choose an episode

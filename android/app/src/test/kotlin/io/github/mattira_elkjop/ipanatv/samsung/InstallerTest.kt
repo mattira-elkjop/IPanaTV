@@ -354,14 +354,15 @@ class InstallerTest {
         val file = wgt()
         val sum = MessageDigest.getInstance("SHA-256").digest(file).joinToString("") { "%02x".format(it) }
         val server = ServerSocket(0)
-        var gives = file
+        // Another thread reads it.
+        val gives = java.util.concurrent.atomic.AtomicReference(file)
         thread(isDaemon = true) {
             while (!server.isClosed) runCatching {
                 server.accept().use { s ->
                     val r = s.getInputStream().bufferedReader()
                     val path = r.readLine().split(' ')[1]
                     while (r.readLine().isNotEmpty()) Unit
-                    val body = if (path == "/latest.json") "{\"version\":\"1.0.0\",\"link\":\"http://127.0.0.1:${server.localPort}/a.wgt\",\"sha256\":\"$sum\",\"size\":${file.size}}".toByteArray() else gives
+                    val body = if (path == "/latest.json") "{\"version\":\"1.0.0\",\"link\":\"http://127.0.0.1:${server.localPort}/a.wgt\",\"sha256\":\"$sum\",\"size\":${file.size}}".toByteArray() else gives.get()
                     s.getOutputStream().write("HTTP/1.1 ${if (path == "/none") "404 No" else "200 OK"}\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray() + body)
                 }
             }
@@ -370,7 +371,7 @@ class InstallerTest {
         val new = Release.newest("$at/latest.json")
         assertEquals("1.0.0", Wgt.read(new.fetch({}, { false })).version)
         for (other in listOf(file.copyOf(file.size - 1), file + 1, file.clone().also { it[100] = (it[100] + 1).toByte() })) {
-            gives = other
+            gives.set(other)
             fails(Trouble.Kind.FILE, "damaged") { new.fetch({}, { false }) }
         }
         fails(Trouble.Kind.FILE, "Install from a file") { Release.newest("$at/none") }

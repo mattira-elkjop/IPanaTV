@@ -4,16 +4,18 @@ Ideas for IPanaTV that are not built yet. Roughly in the suggested order within 
 Everything must keep to the rules in `CLAUDE.md`: private, light, and with nothing else to install.
 
 ## Everyday use
-- **Next: search right where you are, on phones and tablets**
-  - Live, Movies and Series each get a field that searches only there: titles, or channels with what they show
-  - The list of categories gets one that finds a category by its name
-  - Search in the main menu goes on looking everywhere
+- **Search within Live, Movies and Series on TVs too**, as on phones and tablets since 1.25.0. `Tv::find_here` and `Tv::side_with` in the core are ready for it. To solve: where a remote control reaches the field, and typing on the phone
 - **Reminders while the app is closed**: now they come only while it is open
 - **Recording to cloud drives, and every episode of a series**: see [the plan](#plan-for-recording). Recording at once and planned, to a folder, USB drive or network share, is built
 
 ## Samsung TV
 Built in 1.23.0: the app (`tizen/`) and its installer in the phone app. Neither has met a real TV yet. In this order:
 - **On the owner's TV**: the sign-in and the installing, then the picture, subtitles inside films and episodes (SRT, ASS, PGS, DVB), sound tracks, resuming, changing channels quickly, one connection only, and an update that keeps the history. While something plays, **Technical details** tells all of it, to be photographed
+- **The Samsung app updates itself**. Looked into in December 2026; waits for the owner's yes. Three ways:
+  - Asking the TV to install the package: not possible. That right (`packagemanager.install`) is only for Samsung's own apps
+  - **Recommended: a small starter that never changes, and the app's own files (pages, styles, core) fetched by it.** The app downloads the new files in the background, checks their size, SHA-256 and a signature made with the project's permanent key, keeps them beside the old ones and uses them at the next start. If a new version doesn't come up, the next start takes the one before, and the installed one is always there. The history stays where it is, because it is still the same app. It needs the phone once more to get the starter, then only when `config.xml` changes or the certificate ends. To try on a real TV first: whether it runs scripts that were not in the package
+  - The TV's own developer connection, with 127.0.0.1 as the address in developer mode: others have done that. But then the phone can no longer reach the TV, the address has to be typed again, and the keys that sign the app would have to be on the TV
+- **The phone tells when the TV has an older version**, with one button that updates it. Good to have anyway, for what the starter can't change
 - **The TV key in the encrypted sync**, so that a lost phone doesn't cost the TV its history. `Keys.give` and `Keys.take` are there for it. Until then: **Save the TV key**
 - The TV guide along the time, the small picture beside the list, and skipping intros with times learned on other devices, through the sync
 - The installer in the app for Windows, for those without an Android phone

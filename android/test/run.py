@@ -681,6 +681,18 @@ def test_touch_lists():
     see('Playback')
     tap('Movies')
     see('Counting')
+    # Searching only here, by the magnifying glass at the top right. Back closes it.
+    part(0.93, 0.07)
+    time.sleep(2)
+    sh('input text zzz')
+    see('Nothing found')
+    sh('input keyevent 67 67 67')
+    sh('input text count')
+    see('Counting')
+    # Enter puts the keyboard away.
+    keys(66, wait=2)
+    keys(BACK, wait=1.5)
+    see('All movies')
 
 
 def test_touch_film():

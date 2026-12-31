@@ -428,6 +428,23 @@ export! {
 }
 
 export! {
+    /// Looks for titles with these words in the place that is open. Without words the lists are as before.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_findHere(env, words: JString) -> (), or (), {
+        let words = text(&mut env, &words);
+        with(|tv| tv.find_here(&words));
+    }
+}
+
+export! {
+    /// Which entries beside the list have these words, by their numbers with commas between them.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_sideWith(env, words: JString) -> jstring, or NOTHING, {
+        let words = text(&mut env, &words);
+        let all: Vec<String> = with(|tv| tv.side_with(&words)).iter().map(usize::to_string).collect();
+        give(&env, &all.join(","))
+    }
+}
+
+export! {
     /// What stands beside the list: name, note, and whether it has news.
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_side(env) -> jobjectArray, or NOTHING, {
         let all: Vec<String> = with(|tv| tv.side()).iter().map(|s| fields([&s.name, &s.note, yes(s.news)])).collect();

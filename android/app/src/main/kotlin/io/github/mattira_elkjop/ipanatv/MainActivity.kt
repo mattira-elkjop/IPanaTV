@@ -221,6 +221,7 @@ class MainActivity : Activity(), Around {
     /** The categories lie over the list, on a phone. */
     private fun pick(on: Boolean) {
         if (!narrow) return
+        if (!on && sideSearch.text.isNotEmpty() && settings == null) { hush(); sideSearch.setText("") }
         sideColumn.visibility = if (on) View.VISIBLE else View.GONE
         body.visibility = if (on) View.INVISIBLE else View.VISIBLE
         if (on) side.requestFocus() else list.requestFocus()
@@ -235,7 +236,8 @@ class MainActivity : Activity(), Around {
             settings != null -> if (picking) "Settings" else "‹  " + (pages.getOrNull(page)?.first ?: "Settings")
             series.isNotEmpty() -> "‹  $series"
             places[0] == SEARCH -> "Search"
-            else -> (sides.getOrNull(side.at)?.name ?: PLACES[places[0]].second) + if (picking) "  ▴" else "  ▾"
+            finding -> PLACES[places[0]].second
+            else -> (allSides.getOrNull(beside)?.name ?: PLACES[places[0]].second) + if (picking) "  ▴" else "  ▾"
         }
     }
 
@@ -243,8 +245,60 @@ class MainActivity : Activity(), Around {
         when {
             settings != null -> if (!picking) pick(true)
             series.isNotEmpty() -> goBack()
+            finding -> find(false)
             places[0] != SEARCH -> pick(!picking)
         }
+    }
+
+    // Searching in the place that is open, and among its categories
+
+    /** Opens or closes the field for titles in this place. */
+    private fun find(on: Boolean) {
+        finding = on
+        if (on) {
+            if (narrow) pick(false)
+            search.visibility = View.VISIBLE
+            search.hint = "Search ${PLACES[places[0]].second.lowercase().let { if (it == "live") "live TV" else it }}"
+            search.requestFocus()
+            getSystemService(InputMethodManager::class.java).showSoftInput(search, 0)
+            named()
+            lens.invalidate()
+        } else {
+            waiting = null
+            hush()
+            update { Core.findHere(""); 0 }
+        }
+    }
+
+    private fun hush() = getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(window.decorView.windowToken, 0)
+
+    private var beside = 0
+
+    /** Shows the categories, or those with the words above them. */
+    private fun sided(all: List<Side>, at: Int) {
+        allSides = all
+        beside = at
+        val words = if (series.isEmpty()) sideSearch.text.trim().toString() else ""
+        if (words.isEmpty()) return fillSides(null)
+        later({ Core.sideWith(words) }) { if (built && settings == null) fillSides(it.split(',').mapNotNull(String::toIntOrNull)) }
+    }
+
+    private fun fillSides(which: List<Int>?) {
+        some = which
+        sides = which?.mapNotNull(allSides::getOrNull) ?: allSides
+        side.fill(sides.size, (which?.indexOf(beside) ?: beside).coerceAtLeast(0))
+    }
+
+    /** Its number for the core. */
+    private fun real(n: Int) = some?.getOrNull(n) ?: n
+
+    /** A magnifying glass beside the name of the place. */
+    private fun lensButton() = object : View(this) {
+        override fun onDraw(c: Canvas) = look.icon(c, Icon.SEARCH, width / 2f, height / 2f, 23f, if (finding) look.accentLine else look.text)
+    }.apply {
+        contentDescription = "Search here"
+        visibility = View.GONE
+        setOnClickListener { find(!finding) }
     }
 
     private fun px(n: Int) = (n * dp).toInt()
@@ -560,7 +614,16 @@ class MainActivity : Activity(), Around {
     private var loved = -1
     private lateinit var guide: Timeline
     private var places = intArrayOf(0)
+    /** What stands beside the list, or the part of it that has the words typed above it. */
     private var sides = listOf<Side>()
+    private var allSides = listOf<Side>()
+    /** Which of all of them are shown, if not all are. */
+    private var some: List<Int>? = null
+    private lateinit var sideSearch: EditText
+    /** Opens the field for searching in this place. */
+    private lateinit var lens: View
+    /** That field is open. */
+    private var finding = false
     private var headings = setOf<Int>()
     private var covers = false
     private var series = ""
@@ -627,9 +690,19 @@ class MainActivity : Activity(), Around {
             rail = Lines(context, 53f, 4f, ::drawPlace)
             heading = label("", 20f).apply { setPadding(px(12), 0, 0, 0); setSingleLine(); setOnClickListener { rail.requestFocus() } }
             side = Lines(context, 40f, 2f, ::drawSide)
+            lens = lensButton()
+            finding = false
+            sideSearch = field("Search categories").apply {
+                visibility = View.GONE
+                changed { if (settings == null) sided(allSides, beside) }
+            }
             sideColumn = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                addView(heading, LinearLayout.LayoutParams(MATCH_PARENT, px(38)))
+                addView(LinearLayout(context).apply {
+                    addView(heading, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
+                    if (touch && !narrow) addView(lens, LinearLayout.LayoutParams(px(46), MATCH_PARENT))
+                }, LinearLayout.LayoutParams(MATCH_PARENT, if (narrow) 0 else px(38)))
+                addView(sideSearch, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = px(8) })
                 addView(side, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
             }
             title = label("", 22f).apply { setPadding(px(8), 0, px(STAR + 10), 0); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END }
@@ -648,7 +721,7 @@ class MainActivity : Activity(), Around {
             star = starButton()
             info = infoButton()
             offer = LinearLayout(context).apply { setPadding(px(8), px(4), px(8), px(8)); visibility = View.GONE }
-            head = label("", 21f).apply { setPadding(px(10), px(10), px(10), px(10)); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END; setOnClickListener { headed() } }
+            head = label("", 21f).apply { setPadding(px(10), px(10), px(10), px(10)); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.MIDDLE; setOnClickListener { headed() } }
             stage = View(context)
             body = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
@@ -670,7 +743,10 @@ class MainActivity : Activity(), Around {
                     addView(sideColumn, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
                 }, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
                 addView(stage, LinearLayout.LayoutParams(MATCH_PARENT, 0))
-                addView(head, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                addView(LinearLayout(context).apply {
+                    addView(head, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                    addView(lens, LinearLayout.LayoutParams(px(52), MATCH_PARENT))
+                }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
                 addView(columns, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
                 status = statusLine()
                 addView(status, LinearLayout.LayoutParams(MATCH_PARENT, px(24)))
@@ -720,12 +796,12 @@ class MainActivity : Activity(), Around {
         rail.edge = { if (it > 0) if (rail.at == SETTINGS && settings == null) go(SETTINGS, true) else now { when { settings != null -> side.requestFocus(); places[0] == SEARCH && list.count == 0 -> search.requestFocus(); else -> side.requestFocus() } } }
         side.say = { sides.getOrNull(it)?.run { "$name $note" } ?: "" }
         list.above = { if (search.visibility == View.VISIBLE) search.requestFocus() else if (settings == null) toStar() }
-        side.moved = { n -> if (settings != null) openPage(n) else soon(if (series.isEmpty()) 250 else 0) { chooseSide(n, false) } }
+        side.moved = { n -> if (settings != null) openPage(n) else soon(if (series.isEmpty()) 250 else 0) { chooseSide(real(n), false) } }
         side.press = {
-            if (settings == null) chooseSide(it, true) else { if (touch) openPage(it); list.requestFocus() }
+            if (settings == null) { val n = real(it); hush(); sideSearch.setText(""); chooseSide(n, true) } else { if (touch) openPage(it); list.requestFocus() }
             pick(false)
         }
-        side.hold = { openMenu(null, if (settings != null) -1 else it) }
+        side.hold = { openMenu(null, if (settings != null) -1 else real(it)) }
         side.edge = { if (it < 0) rail.requestFocus() else now { into() } }
         // The lists get their width only after they were filled.
         list.resized = { if (covers && settings == null && list.count > 0) fillList(list.count, list.at) }
@@ -952,15 +1028,16 @@ class MainActivity : Activity(), Around {
     private fun starred(now: Int) {
         loved = now
         star.contentDescription = if (series.isEmpty()) "Favourite" else "Favourite series"
-        star.visibility = if (now >= 0 && settings == null && !guiding && player == null && places[0] != SEARCH && (series.isNotEmpty() || details.visibility == View.VISIBLE)) View.VISIBLE else View.GONE
+        star.visibility = if (now >= 0 && settings == null && !guiding && player == null && places[0] != SEARCH && !(finding && series.isEmpty()) && (series.isNotEmpty() || details.visibility == View.VISIBLE)) View.VISIBLE else View.GONE
         star.invalidate()
         info.visibility = if (!touch && settings == null && !guiding && player == null && list.count > 0 && details.visibility == View.VISIBLE) View.VISIBLE else View.GONE
         // A series keeps its star in the corner where there is nothing else.
         (star.layoutParams as? FrameLayout.LayoutParams)?.let { val room = if (info.visibility == View.VISIBLE) px(STAR + 4) else 0; if (it.rightMargin != room) { it.rightMargin = room; star.layoutParams = it } }
     }
 
-    private fun searchField() = EditText(this).apply {
-        hint = "Search for channels, movies and series"
+    /** A line for typing. */
+    private fun field(what: String) = EditText(this).apply {
+        hint = what
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH or android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI
         setSingleLine()
@@ -971,15 +1048,18 @@ class MainActivity : Activity(), Around {
         background = box(look.panel, look.line)
         visibility = View.GONE
         setOnFocusChangeListener { _, on -> background = box(look.panel, if (on) look.accentLine else look.line) }
-        addTextChangedListener(object : android.text.TextWatcher {
-            override fun beforeTextChanged(s: CharSequence, a: Int, b: Int, c: Int) {}
-            override fun onTextChanged(s: CharSequence, a: Int, b: Int, c: Int) {}
-            override fun afterTextChanged(s: android.text.Editable) {
-                if (places[0] == SEARCH) soon(400) { find() }
-            }
-        })
+    }
+
+    private fun EditText.changed(then: () -> Unit) = addTextChangedListener(object : android.text.TextWatcher {
+        override fun beforeTextChanged(s: CharSequence, a: Int, b: Int, c: Int) {}
+        override fun onTextChanged(s: CharSequence, a: Int, b: Int, c: Int) {}
+        override fun afterTextChanged(s: android.text.Editable) = then()
+    })
+
+    private fun searchField() = field("").apply {
+        changed { if (places[0] == SEARCH) soon(400) { find() } else if (finding && settings == null) soon(400) { val words = text.toString(); update { Core.findHere(words); 0 } } }
         setOnEditorActionListener { _, _, _ ->
-            getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(windowToken, 0)
+            hush()
             now { into() }
             true
         }
@@ -1434,7 +1514,6 @@ class MainActivity : Activity(), Around {
     private fun show(l: Lists) {
         rows.evictAll()
         places = l.places
-        if (settings == null) sides = l.sides
         said = l.status.toList()
         main.removeCallbacks(quiet)
         if (said[1].isNotEmpty()) main.postDelayed(quiet, 12_000)
@@ -1448,8 +1527,14 @@ class MainActivity : Activity(), Around {
         rail.fill(PLACES.size, places[0], if (narrow) PLACES.size else 1, if (narrow) 54f else 53f)
         if (!narrow) sideColumn.visibility = View.VISIBLE
         val searching = places[0] == SEARCH && series.isEmpty()
-        search.visibility = if (searching) View.VISIBLE else View.GONE
-        if (places[0] != SEARCH && search.text.isNotEmpty()) search.setText("")
+        if (places[0] == SEARCH) finding = false
+        search.visibility = if (searching || finding && series.isEmpty()) View.VISIBLE else View.GONE
+        if (searching) search.hint = "Search for channels, movies and series"
+        if (places[0] != SEARCH && !finding && search.text.isNotEmpty()) search.setText("")
+        lens.visibility = if (touch && series.isEmpty() && places[0] in LIVE..LIVE + 2) View.VISIBLE else View.GONE
+        lens.invalidate()
+        // A few are found at a glance.
+        sideSearch.visibility = if (touch && series.isEmpty() && places[0] in LIVE..LIVE + 2 && l.sides.size > 4) View.VISIBLE else View.GONE
         if (!searching || touch) phoneSlot.removeAllViews()
         else if (phoneSlot.childCount == 0) phoneSlot.addView(phoneCard("Search on the TV", "Searches your channels, movies and series on the TV.", listOf("tTitle")) { all ->
             search.setText(all[0].trim())
@@ -1466,7 +1551,7 @@ class MainActivity : Activity(), Around {
         heading.text = if (series.isEmpty()) "‹  " + PLACES[places[0]].second.let { if (it == "Live") "Live TV" else it } else "Seasons"
         title.text = series
         title.visibility = if (title.text.isEmpty() || narrow) View.GONE else View.VISIBLE
-        side.fill(sides.size, l.list[2])
+        sided(l.sides, l.list[2])
         named()
         list.visibility = if (guiding) View.GONE else View.VISIBLE
         guide.visibility = if (guiding) View.VISIBLE else View.GONE
@@ -1475,13 +1560,14 @@ class MainActivity : Activity(), Around {
         empty.visibility = if (l.list[0] > 0) View.GONE else View.VISIBLE
         empty.text = worded(when {
             shut -> "This category is locked. Press OK on its name and enter the PIN."
+            finding && search.text.isNotBlank() -> "Nothing found."
             searching -> if (search.text.isBlank()) if (touch) "" else "Press OK to type or speak." else "Nothing found."
-            places[0] == LIVE && sides.getOrNull(l.list[2])?.name == "Favourites" -> "No favourites yet. Hold OK on a channel to add it."
+            places[0] == LIVE && allSides.getOrNull(l.list[2])?.name == "Favourites" -> "No favourites yet. Hold OK on a channel to add it."
             places[0] == RECORDINGS -> "No recordings yet. Hold OK on a channel and choose Record."
             places[0] == LIVE -> "No channels here."
-            sides.getOrNull(l.list[2])?.name == "Favourites" -> "No favourites yet. Hold OK on a title to add it."
-            sides.getOrNull(l.list[2])?.name == "Continue" -> "What you watch appears here."
-            sides.getOrNull(l.list[2])?.name == "Watch next" -> "Nothing here yet. Hold OK on a movie or an episode to add it."
+            allSides.getOrNull(l.list[2])?.name == "Favourites" -> "No favourites yet. Hold OK on a title to add it."
+            allSides.getOrNull(l.list[2])?.name == "Continue" -> "What you watch appears here."
+            allSides.getOrNull(l.list[2])?.name == "Watch next" -> "Nothing here yet. Hold OK on a movie or an episode to add it."
             else -> "Nothing here."
         })
         status.invalidate()
@@ -1561,7 +1647,7 @@ class MainActivity : Activity(), Around {
     private val looking = Runnable {
         if (built && series.isNotEmpty() && player == null && menu == null && sides.any { it.news }) {
             val shown = list.shown()
-            later({ Core.saw(shown.first, shown.last + 1); Core.side().map(::Side) }) { if (built && settings == null) { sides = it; side.invalidate() } }
+            later({ Core.saw(shown.first, shown.last + 1); Core.side().map(::Side) }) { if (built && settings == null) { allSides = it; if (some == null) sides = it; side.invalidate() } }
         }
     }
 
@@ -1582,6 +1668,9 @@ class MainActivity : Activity(), Around {
         if (player != null && place != LIVE) closePlayer(false, false)
         if (place == SETTINGS) return openSettings()
         settings = null
+        finding = false
+        hush()
+        sideSearch.setText("")
         purpose.visibility = View.GONE
         list.loosen()
         pick(false)
@@ -1597,6 +1686,7 @@ class MainActivity : Activity(), Around {
 
     private fun chooseSide(n: Int, into: Boolean) {
         waiting = null
+        if (series.isEmpty()) finding = false
         list.loosen()
         if (series.isNotEmpty()) {
             // Only another place in the same list.
@@ -1779,8 +1869,7 @@ class MainActivity : Activity(), Around {
                 hint?.let { root.removeView(it) }
                 chooseSide(at, false)
             } else later({ Core.carry(at, way > 0).also { at = it } to Core.side().map(::Side) }) { (n, all) ->
-                sides = all
-                side.fill(all.size, n)
+                sided(all, n)
             }
             side.invalidate()
         }
@@ -1982,9 +2071,10 @@ class MainActivity : Activity(), Around {
             pages = found.map { (name, lines) -> name to lines + (more[name] ?: listOf()) }
             // Before the last one, which is about the app itself. A TV can't sign in in a browser.
             if (touch) pages = pages.dropLast(1) + ("Samsung TV" to samsung.lines().map { Line(it.name, it.value, it.help + if (it.more.isEmpty()) "" else " Hold OK for more.", it.more, it.press) }) + pages.last()
+            some = null
             sides = pages.map { Side("${it.first}\u001f\u001f${if (it.first == "About" && new != null) "1" else ""}") }
             val first = settings == null
-            for (v in listOf(details, search, guide, empty)) v.visibility = View.GONE
+            for (v in listOf(details, search, guide, empty, lens, sideSearch)) v.visibility = View.GONE
             for (v in if (narrow) listOf(list) else listOf(sideColumn, list, title)) v.visibility = View.VISIBLE
             heading.text = "‹  Settings"
             starred(-1)
@@ -2378,6 +2468,7 @@ class MainActivity : Activity(), Around {
             settings != null -> go(LIVE, true)
             picking -> pick(false)
             series.isNotEmpty() -> update({ list.requestFocus() }) { Core.leave().coerceAtLeast(0) }
+            finding -> find(false)
             player?.small == true -> closePlayer(false)
             narrow && picked && offer.visibility == View.VISIBLE -> unpick()
             else -> { fresh = true; moveTaskToBack(true) }

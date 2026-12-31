@@ -391,6 +391,8 @@ pub struct Tv {
     back: Option<(View, usize, String)>,
     /// The search is open, or the TV guide.
     searching: bool,
+    /// What was open before titles were searched for within a place.
+    before: Option<View>,
     /// The search looks only for programmes.
     programmes: bool,
     /// The row that was played last. A channel can be in the list more than once.
@@ -703,7 +705,7 @@ impl Tv {
 
     /// Remembers where this place is left. `key` is the title that is chosen, by its row.
     pub fn rest(&mut self, row: usize, key: &str) {
-        if self.searching {
+        if self.searching || self.before.is_some() {
             return;
         }
         let (view, key) = match (&self.lib.view, &self.back) {
@@ -736,6 +738,7 @@ impl Tv {
         self.lib.search.clear();
         self.programmes = false;
         self.searching = place == Place::Search;
+        self.before = None;
         self.lib.only = Only::Everything;
         self.lib.view = View::All;
         if place.section() != self.lib.settings.section {
@@ -762,10 +765,42 @@ impl Tv {
         self.update();
     }
 
+    /// Looks for titles in all of the place that is open, whichever category was chosen. That one comes back
+    /// when there are no words any more.
+    pub fn find_here(&mut self, words: &str) {
+        if self.searching {
+            return self.search(words);
+        }
+        if let (View::Show(_), Some((view, ..))) = (&self.lib.view, self.back.take()) {
+            self.lib.view = view;
+        }
+        if words.trim().is_empty() {
+            self.lib.search.clear();
+            if let Some(view) = self.before.take() {
+                self.lib.view = view;
+            }
+        } else {
+            if self.before.is_none() {
+                self.before = Some(self.lib.view.clone());
+            }
+            if self.lib.view != View::Recordings {
+                self.lib.view = View::All;
+            }
+            self.lib.search = words.into();
+        }
+        self.update();
+    }
+
+    /// Which entries beside the list have these words in their name.
+    pub fn side_with(&self, words: &str) -> Vec<usize> {
+        let words = data::words(words);
+        self.side().iter().enumerate().filter(|(_, s)| data::has_words(&s.name.to_lowercase(), &words)).map(|(n, _)| n).collect()
+    }
+
     /// Whether the channels are shown with their programmes along the time. A list is better as long
     /// as there is no TV guide at all.
     pub fn guides(&self) -> bool {
-        self.place() == Place::Live && self.lib.section() == Section::Live && !self.guide.is_empty()
+        self.place() == Place::Live && self.lib.section() == Section::Live && !self.guide.is_empty() && self.before.is_none()
     }
 
     /// Whether the list shows covers.
@@ -899,6 +934,9 @@ impl Tv {
             }
             _ => {
                 let spot = self.spots().get(n).cloned().unwrap_or(Spot::All);
+                if self.before.take().is_some() {
+                    self.lib.search.clear();
+                }
                 self.lib.show(match spot {
                     Spot::Loved => View::Favourites,
                     Spot::Begun => View::Continue,

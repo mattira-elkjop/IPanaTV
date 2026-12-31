@@ -563,4 +563,29 @@ pub fn what_a_touch_starts() {
     tv.leave_show();
     tv.go(Place::Live);
     assert!(!tv.lib.rows.is_empty() && !tv.starts(0));
+    // Searching within a place: in all of it, whichever category is open, and only there.
+    let list = "#EXTM3U\n#EXTINF:-1 group-title=\"Drama\",Winter Road (2020)\nhttp://h.test/movie/u/p/1.mkv\n#EXTINF:-1 group-title=\"Comedy\",Road Trip (2021)\nhttp://h.test/movie/u/p/2.mkv\n#EXTINF:-1 group-title=\"Comedy\",Other (2022)\nhttp://h.test/movie/u/p/3.mkv\n#EXTINF:-1 group-title=\"TV\",Road Channel\nhttp://h.test/live/u/p/9.ts\n";
+    let mut tv = Tv::default();
+    tv.lib = library(list);
+    tv.go(Place::Movies);
+    let comedy = tv.side_with("COM");
+    assert_eq!(comedy.len(), 1);
+    tv.choose_side(comedy[0]);
+    let count = |tv: &Tv| tv.lib.rows.iter().filter(|r| !r.is_heading()).count();
+    assert_eq!((count(&tv), tv.side_with("").len(), tv.side_with("nothing").len()), (2, tv.side().len(), 0));
+    tv.find_here("road");
+    assert_eq!((count(&tv), tv.place()), (2, Place::Movies));
+    tv.find_here("road trip");
+    assert_eq!(count(&tv), 1);
+    // The category comes back, and what was searched for is not where the place opens again.
+    tv.rest(0, "");
+    tv.find_here("");
+    assert_eq!((count(&tv), tv.side_at(0)), (2, comedy[0]));
+    // Another category ends it, and so does another place.
+    tv.find_here("winter");
+    tv.choose_side(comedy[0]);
+    assert_eq!((count(&tv), tv.lib.search.as_str()), (2, ""));
+    tv.find_here("winter");
+    tv.go(Place::Live);
+    assert_eq!((count(&tv), tv.lib.search.as_str()), (1, ""));
 }

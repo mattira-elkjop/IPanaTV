@@ -35,6 +35,8 @@ object Core {
     external fun rest(row: Int, key: String)
     external fun resume(): Int
     external fun search(words: String)
+    external fun findHere(words: String)
+    external fun sideWith(words: String): String
     external fun side(): Array<String>
     external fun chooseSide(n: Int): Int
     external fun carry(n: Int, down: Boolean): Int
