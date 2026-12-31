@@ -1,6 +1,7 @@
-"""Tries the TV app on a running emulator, with the pretend provider. It reads the screen as a viewer would.
+"""Tries the TV app on a running emulator, with the pretend provider. The build for tests tells what
+is written on the screen (`Told.kt`), and where in the video it is shows in the picture itself.
 
-Usage: run.py APK FOLDER [TEST…]. In place of names, `play` or `plans` runs one half, and `touch` what a phone does. Needs adb, ffmpeg and tesseract. Pictures of each step go to FOLDER.
+Usage: run.py APK FOLDER [TEST…]. In place of names, `play` or `plans` runs one half, and `touch` what a phone does. Needs adb and ffmpeg. A picture of each failure goes to FOLDER, with what the screen said in each step.
 """
 import os, re, subprocess, sys, time, traceback
 import provider
@@ -10,7 +11,7 @@ UP, DOWN, LEFT, RIGHT, OK, BACK, TAB = 19, 20, 21, 22, 23, 4, 61
 apk, folder = sys.argv[1:3]
 begun = time.monotonic()
 pictures = 0
-# When the latest picture was taken. Reading it takes longer.
+# When the latest picture was taken.
 shot = 0.0
 
 
@@ -37,20 +38,41 @@ def hold(code):
     time.sleep(0.8)
 
 
+def told():
+    """What the app says is on its screen: the texts with their places, from the top, and the place of the video."""
+    for _ in range(3):
+        lines = re.findall(r'TOLD (\w+)(.*)', sh(f'dumpsys activity provider {APP}/.Told'))
+        assert not any(kind == 'wrong' for kind, _ in lines), lines
+        # Busy with something else, or it is only starting.
+        if lines and lines[-1][0] == 'end' and lines[0][0] != 'busy':
+            break
+        time.sleep(0.5)
+    texts, video = [], None
+    for kind, rest in lines:
+        if kind in ('text', 'video'):
+            *place, text = rest[1:].split(' ', 4) if kind == 'text' else [*rest.split(), '']
+            place = tuple(map(int, place))
+            if kind == 'text':
+                texts.append((text, place))
+            else:
+                video = place
+    return sorted(texts, key=lambda t: (t[1][1], t[1][0])), video
+
+
 def look():
-    """What is written on the screen."""
-    global pictures, shot
+    """What is written on the screen, a line for each text."""
+    text = '\n'.join(t for t, _ in told()[0])
+    with open(f'{folder}/screens.txt', 'a') as f:
+        f.write(f'--- {time.monotonic() - begun:.1f} s\n{text}\n')
+    return text
+
+
+def picture(why):
+    """Keeps a picture for people."""
+    global pictures
     pictures += 1
-    shot = time.monotonic()
-    name = f'{folder}/{pictures:03}.png'
-    with open(name, 'wb') as f:
+    with open(f'{folder}/{pictures:02}-{why}.png', 'wb') as f:
         f.write(adb('exec-out', 'screencap', '-p'))
-    # A light text on dark is read better the other way round, but one with a frame sometimes is not.
-    ways = ('format=gray,negate', "format=gray,lutyuv=y='if(gt(val,215),0,255)'")
-    readers = [subprocess.Popen(f'ffmpeg -v error -i {name} -vf "{how}" -f image2 -c:v pgm -frames:v 1 - | tesseract - - --psm 11',
-                                shell=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) for how in ways]
-    text = ''.join(r.communicate()[0].decode() for r in readers)
-    return re.sub(r'\s*\n\s*', '\n', text)
 
 
 def see(pattern, seconds=20):
@@ -62,19 +84,53 @@ def see(pattern, seconds=20):
             return found
         if time.monotonic() > end:
             raise AssertionError(f'"{pattern}" is not on the screen after {seconds} s, but:\n{text}')
+        time.sleep(0.2)
+
+
+def squares():
+    """The second in the squares of the video that is on the screen now, or nothing if they can't be seen."""
+    global shot
+    video = told()[1]
+    if not video:
+        return None
+    shot = time.monotonic()
+    raw = adb('exec-out', 'screencap')
+    wide, high = int.from_bytes(raw[:4], 'little'), int.from_bytes(raw[4:8], 'little')
+    start = len(raw) - wide * high * 4
+    if start not in (12, 16):
+        return None
+    left, top, right, bottom = video
+    scale = min((right - left) / 320, (bottom - top) / 180)
+    x0, y0 = (left + right - 320 * scale) / 2, (top + bottom - 180 * scale) / 2
+    on = []
+    for n in range(14):
+        x, y = int(x0 + (56 + 16 * n) * scale), int(y0 + 64 * scale)
+        if not (0 <= x < wide and 0 <= y < high):
+            return None
+        at = start + (y * wide + x) * 4
+        light = sum(raw[at:at + 3]) / 3
+        # Something lies over it.
+        if 100 < light < 155:
+            return None
+        on.append(light > 128)
+    if not on[0] or on[1] or not on[13] or sum(on[2:12]) % 2 != on[12]:
+        return None
+    return int(''.join('01'[o] for o in on[2:12]), 2)
 
 
 def second(seconds=30):
     """The second of the video that is shown."""
-    # The clock of the device is a number like it, when its colon is not read.
-    clocks = {sh('date +%H%M').strip(), time.strftime('%H%M', time.gmtime(device_time() + 60))}
-    return int(see(rf'\b(?!{"|".join(clocks)})(1[0-6]\d\d)\b', seconds)[1]) - 1000
+    end = time.monotonic() + seconds
+    while (at := squares()) is None:
+        assert time.monotonic() < end, f'no video is seen after {seconds} s, but:\n{look()}'
+        time.sleep(0.2)
+    return at
 
 
 def plays(seconds=40):
     """Waits until the picture goes on as fast as it should. Tells where it is."""
     end = time.monotonic() + seconds
-    told = []
+    tries = []
     while True:
         a, t = second(), shot
         time.sleep(3)
@@ -82,9 +138,8 @@ def plays(seconds=40):
         if gone / 2 <= b - a <= gone + 3:
             return b
         # Just after a change it can still be the picture of before, or VLC has to find its pace.
-        told.append(f'from {a} to {b} in {gone:.0f} s')
-        # On a slow machine one try can take all of the time.
-        assert time.monotonic() < end or len(told) < 3, f'the picture does not go on as it should: {told}'
+        tries.append(f'from {a} to {b} in {gone:.0f} s')
+        assert time.monotonic() < end, f'the picture does not go on as it should: {tries}'
 
 
 def bar(pattern, key):
@@ -191,8 +246,7 @@ def slow():
     return int(answers[-1]) < 28
 
 
-# "5 s" is often read as "5s" or "5 5".
-LARGER = r'kept stopping, so the buffer is now [\dsS]+'
+LARGER = r'kept stopping, so the buffer is now \d+ s'
 
 
 def test_larger_buffer_picture():
@@ -288,8 +342,6 @@ def pausing(n):
     keys(RIGHT, wait=0.8)
     keys(OK, wait=1.5)
     keys(*[UP] * 3, *[DOWN] * n, OK, wait=0.5)
-    # The value of the chosen line is hard to read, so another one is chosen.
-    keys(DOWN, wait=0.8)
     see(('Off', r'Pause only(?! saves)', 'Pause and rewind')[n])
     keys(BACK, wait=1)
     to_channels()
@@ -566,7 +618,7 @@ def test_catchup():
     there = plays()
     assert there < time.time() - provider.aired + 10, f'it is at {there}, which has not been yet'
     before = len(requests('/live/u/p/1.ts'))
-    # The chosen button, which is too bright to be read here, is Go to live.
+    # The chosen button is Go to live.
     keys(DOWN, OK, wait=1)
     wait_for(lambda: len(requests('/live/u/p/1.ts')) > before, 15, 'it does not go to live')
     bar('LIVE', OK)
@@ -579,29 +631,12 @@ def tap(pattern, seconds=20, held=False, before=0):
     """Touches the words on the screen that match, the lowest ones if there are several. Or so far before them."""
     end = time.monotonic() + seconds
     while True:
-        look()
-        name = f'{folder}/{pictures:03}.png'
-        spots = []
-        for how in ('format=gray,negate', "format=gray,lutyuv=y='if(gt(val,215),0,255)'"):
-            table = subprocess.run(f'ffmpeg -v error -i {name} -vf "{how}" -f image2 -c:v pgm -frames:v 1 - | tesseract - - --psm 11 tsv',
-                                   shell=True, stdin=subprocess.DEVNULL, capture_output=True).stdout.decode()
-            lines = {}
-            for w in (line.split('\t') for line in table.splitlines()[1:]):
-                if len(w) > 11 and w[11].strip():
-                    lines.setdefault(tuple(w[2:5]), []).append((w[11], *map(int, w[6:10])))
-            for words in lines.values():
-                text, places = '', []
-                for w in words:
-                    places.append((len(text), w))
-                    text += w[0] + ' '
-                for m in re.finditer(pattern, text):
-                    hit = [w for at, w in places if at < m.end() and at + len(w[0]) > m.start()]
-                    left, right = min(w[1] for w in hit), max(w[1] + w[3] for w in hit)
-                    spots.append((hit[0][2] + hit[0][4] // 2, left - before if before else (left + right) // 2))
+        spots = [place for text, place in told()[0] if re.search(pattern, text)]
         if spots:
-            y, x = max(spots)
-            return touch(x, y, held)
-        assert time.monotonic() < end, f'"{pattern}" is not on the screen'
+            left, top, right, bottom = max(spots, key=lambda p: p[1])
+            return touch(left - before if before else (left + right) // 2, (top + bottom) // 2, held)
+        assert time.monotonic() < end, f'"{pattern}" is not on the screen, but:\n{look()}'
+        time.sleep(0.2)
 
 
 def touch(x, y, held=False):
@@ -635,11 +670,10 @@ def test_touch_playlist():
     begin()
     see('Your playlist')
     lying(False)
-    # The field for the link has been chosen already, and its hint is too faint to read.
+    # The field for the link has been chosen already.
     sh(f"input text '{provider.HOST}/list.m3u'")
     time.sleep(1)
-    # The words on the yellow button can't be read, but those of the one after it.
-    tap('Restore', before=size()[0] // 8)
+    tap('^Open')
     see('Steady One')
     # The places stand at the bottom.
     see('Movies')
@@ -699,8 +733,7 @@ def test_touch_film():
     tap('Counting')
     # A touch only chooses it.
     lying(False)
-    # The words on the yellow button are not recognised, those of the last one beside it are.
-    tap(r'\bMore\b', before=int(0.45 * size()[0]))
+    tap('^(Play|Resume)')
     lying()
     first = plays()
     # A third of the width is one of three minutes.
@@ -710,10 +743,9 @@ def test_touch_film():
     assert left > first + 25, f'the swipe led from {first} to {left}'
     # The button of a headset reaches the picture after a touch too.
     keys(127, wait=2)
-    # The time on the bar: a number such as 1110 can't be read on a picture that stands still.
-    a = see(r'(\d+:\d\d) / 1')[1]
+    a = second()
     time.sleep(4)
-    b = see(r'(\d+:\d\d) / 1')[1]
+    b = second()
     keys(126, wait=1)
     assert a == b, f'it went on from {a} to {b} while it was paused'
     plays()
@@ -771,10 +803,11 @@ if __name__ == '__main__':
             wrong += 1
             say(f'FAILED  {test.__name__}')
             traceback.print_exc()
+            picture(test.__name__)
             say(f'the screen now:\n{look()}')
             if test is test_playlist:
                 break  # Without one there is nothing to try.
-    say(f'{passed} of {len(some)} passed, {skipped} skipped, {pictures} pictures')
+    say(f'{passed} of {len(some)} passed, {skipped} skipped')
     crash = adb('logcat', '-d', '-b', 'crash').decode(errors='replace')
     if APP in crash:
         wrong += 1

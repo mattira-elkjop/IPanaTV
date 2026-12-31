@@ -35,6 +35,14 @@ android {
             signingConfig = signingConfigs.getByName(if (key != null) "own" else "debug")
         }
     }
+    // The tests on an emulator ask the app what is on its screen: `Told.kt`. Never in a version for users.
+    if (System.getenv("IPANATV_TOLD") != null) {
+        check(key == null) { "a version with the real key can't have the part for the tests" }
+        sourceSets.getByName("release") {
+            kotlin.srcDir("src/told/kotlin")
+            manifest.srcFile("src/told/AndroidManifest.xml")
+        }
+    }
     // One for each kind of processor, and one with both kinds that TVs and phones have.
     splits.abi {
         isEnable = true

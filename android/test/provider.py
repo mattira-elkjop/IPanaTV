@@ -1,7 +1,8 @@
 """A pretend provider for the tests on an emulator: made-up channels, some of them with faults, and a film.
 
-Usage: provider.py FOLDER. It makes the videos there first, with ffmpeg. A big number in the picture
-counts the seconds, from 1000, so that a picture tells where it is.
+Usage: provider.py FOLDER. It makes the videos there first, with ffmpeg. A row of black and
+white squares in the picture is the number of its second, so that a picture tells where it is. The same
+number stands below it for people.
 """
 import http.server, json, os, re, select, subprocess, sys, threading, time
 from urllib.parse import parse_qsl
@@ -9,7 +10,7 @@ from urllib.parse import parse_qsl
 PORT = 8099
 # How the emulator calls the computer that it runs on. An address of the TV itself would mean a recording.
 HOST = f'http://10.0.2.2:{PORT}'
-# The tests read numbers below 1700.
+# The squares have room for 1023.
 LENGTH = 690
 BEGUN = time.time()
 CHANNELS = {
@@ -30,7 +31,12 @@ steady = set()
 
 def make(folder):
     os.makedirs(folder, exist_ok=True)
-    count = "drawtext=text='%{eif\\:1000+t\\:d}':fontsize=110:fontcolor=white:x=(w-tw)/2:y=30"
+    # White, black, the ten digits of the second as 0 and 1, whether they have an odd number of 1, and white.
+    # Each is 16 wide and 32 high, in a picture of 320 by 180. `run.py` knows this too.
+    digits = [f'mod(floor(floor(t)/{2 ** n}),2)' for n in range(9, -1, -1)]
+    on = ['1', '0', *digits, f'mod({"+".join(digits)},2)', '1']
+    count = ','.join([f"drawbox=x={48 + 16 * n}:y=48:w=16:h=32:color=white:t=fill:enable='{o}'" for n, o in enumerate(on) if o != '0']
+                     + ["drawtext=text='%{eif\\:t\\:d}':fontsize=40:fontcolor=white:x=(w-tw)/2:y=100"])
     picture = ['-f', 'lavfi', '-i', f'color=c=black:s=320x180:r=25:d={LENGTH}', '-f', 'lavfi', '-i', f'sine=frequency=330:duration={LENGTH}',
                '-vf', count, '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '25', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '96k']
     # As many bytes in each second, so that a place in the file is a time.
