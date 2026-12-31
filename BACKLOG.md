@@ -30,6 +30,7 @@ Built in 1.23.0: the app (`tizen/`) and its installer in the phone app. Neither 
   - Android's own way (ADB) is what Samsung's comes from, so the connection in the Samsung installer can be used again. No account, no certificate, nothing to renew. It is needed once: later versions install themselves
   - The user turns on developer mode and debugging on the TV once. Older Android TVs and Fire TV sticks listen on port 5555 and ask on the screen. Newer ones, such as Google TV devices, want a pairing code of six digits over an encrypted connection (SPAKE2 and TLS, found by mDNS), which is more work
   - Afterwards the app reminds to turn debugging off again
+  - One phone looks after several TVs, in the same list as the Samsung ones. Nothing has to be renewed on these: every version has the project's own signature, which lasts
   - To check first: which devices still listen on 5555, and Amazon's newest sticks, which do not run Android and take no APK
   - It comes after the Samsung installer has worked on a real TV: first in the phone app, then in the one for Windows
   - With only an iPhone it stays with the short address or QR code on the project's page, because a web page can't connect to a TV like this
