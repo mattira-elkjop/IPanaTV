@@ -52,4 +52,7 @@ dependencies {
     // Plays first. VLC takes over what it can't.
     implementation("androidx.media3:media3-exoplayer:1.11.2")
     implementation("androidx.media3:media3-exoplayer-hls:1.11.2")
+    // Only for the tests of the Samsung TV installer, which run without a device: `gradle testDebugUnitTest`.
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20250517")
 }

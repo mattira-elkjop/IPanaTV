@@ -1,0 +1,329 @@
+package io.github.mattira_elkjop.ipanatv.samsung
+
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.text.SpannableString
+import android.text.style.RelativeSizeSpan
+import android.view.View
+import android.widget.TextView
+import io.github.mattira_elkjop.ipanatv.Entry
+import io.github.mattira_elkjop.ipanatv.Handover
+import io.github.mattira_elkjop.ipanatv.Safe
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import java.text.DateFormat
+import java.util.Date
+import kotlin.concurrent.thread
+
+/** What the settings page needs of the window that it is in. */
+interface Room {
+    /** An empty page for reading, over everything. */
+    fun page(size: Float): TextView
+    fun menu(name: String, all: List<Entry>)
+    fun hint(text: String, time: Long)
+    /** Asks for some words. Each name begins with `s` for a secret or `t` for other text. `then` returns what is wrong with them, or nothing. */
+    fun ask(title: String, text: String, names: List<String>, then: (List<String>) -> String)
+    /** The settings have changed. */
+    fun again()
+    /** The user is sent to another app and comes back, or something goes on that must not end with a look elsewhere. */
+    fun away(on: Boolean)
+}
+
+/** A line of the settings, as `Line` in `MainActivity`. */
+class Setting(val name: String, val value: String = "", val help: String = "", val more: String = "", val press: (() -> Unit)? = null)
+
+/** The settings page of phones and tablets that puts IPanaTV on a Samsung TV: `Installer` with what the user sees of it. */
+class SamsungPage(private val activity: Activity, private val room: Room) {
+    private val main = Handler(Looper.getMainLooper())
+    private val keys by lazy { Keys(Vault(File(activity.filesDir, "samsung"), Safe::protect, Safe::unprotect)) }
+
+    /** What is saved. Opening it takes a moment, so it is looked at beside the screen. */
+    private class State(val key: Found, val ends: Long?, val tv: Known?)
+    private var state: State? = null
+    private var looking = false
+
+    /** Something goes on that a turned phone must not end. */
+    var busy = false
+        private set
+
+    private fun <T> later(slow: () -> T, then: (T) -> Unit) {
+        thread(isDaemon = true) {
+            val result = slow()
+            main.post { if (!activity.isDestroyed) then(result) }
+        }
+    }
+
+    private fun look(then: () -> Unit) {
+        if (looking) return
+        looking = true
+        later({ State(keys.author().first, keys.distributor()?.first?.ends, keys.tvs().lastOrNull()) }) { looking = false; state = it; then() }
+    }
+
+    private fun changed() = look { room.again() }
+
+    fun lines(): List<Setting> {
+        val now = state ?: return listOf(Setting("", "Looking for your TV key…")).also { changed() }
+        val tv = now.tv
+        val renew = now.ends != null && Keys.daysLeft(now.ends, System.currentTimeMillis()) != null
+        val there = !tv?.version.isNullOrEmpty()
+        return listOfNotNull(
+            Setting("", "Puts IPanaTV on a Samsung TV from 2020 or newer, over your home network."),
+            Setting("1. Turn on developer mode", "", "Needed once, on the TV. Tap for the steps.") { developer() },
+            Setting("2. Find my TV", tv?.name ?: "", "Turn on the TV first. It has to be on the same network as this phone.") { find() },
+            Setting(
+                if (renew) "3. Renew and update on the TV" else if (there) "3. Update on the TV" else "3. Install on the TV",
+                if (there) "Version ${tv?.version}" else "",
+                if (renew) "Makes a new certificate and keeps the TV's watch history. You sign in to Samsung once more."
+                else if (there) "Keeps the watch history on the TV." else "You sign in to Samsung in the browser once. A free account is enough.",
+                "A Samsung TV only takes apps that are signed for it. IPanaTV asks Samsung for a certificate of your own, which lasts about a year. For that you sign in on Samsung's page in your browser. " +
+                    "IPanaTV never sees your password, and forgets the sign-in when the certificate is there. Samsung learns the number of your TV and puts your email address into the certificate. The app comes from the project's page on GitHub.",
+            ) { fromProject() },
+            Setting("Install from a file…", "", "Takes an IPanaTV file for Samsung TVs (.wgt) from this phone.") { choose(APP) },
+            if (now.key is Found.Here) Setting("Save the TV key…", "", "Keep the file outside this phone. If the key is lost, updates delete the TV's watch history.",
+                "The key says that updates come from you. This phone made it, and only this phone has it. The TV takes an update only with the same key. With another one, IPanaTV has to be deleted on the TV first, and its watch history goes with it, unless the sync there is turned on.") { save() } else null,
+            Setting("Restore the TV key…", "", "Takes the key from a file that you saved on this or another phone.") { choose(RESTORE) },
+            if (now.key == Found.Damaged) Setting("Make a new TV key", "", "Only if the old one is lost. Restore it from your file if you have one.") { anew() } else null,
+            now.ends?.let { Setting("", "Your certificate ${if (it > System.currentTimeMillis()) "lasts until" else "ended on"} ${date(it)}. IPanaTV reminds you a month before.") },
+        )
+    }
+
+    private var reminded = 0L
+
+    /** Speaks of a certificate that ends soon, once a day. Called now and then while nothing else is on the screen. */
+    fun remind() {
+        val time = SystemClock.elapsedRealtime()
+        if (busy || reminded > 0 && time - reminded < Keys.DAY) return
+        reminded = time
+        look { state?.ends?.let { Keys.reminder(it, System.currentTimeMillis()) }?.takeIf { it.isNotEmpty() }?.let { room.hint(it, 12_000) } }
+    }
+
+    private fun date(ms: Long) = DateFormat.getDateInstance(DateFormat.LONG).format(Date(ms))
+
+    // The TV
+
+    private fun developer() {
+        val own = Handover.own()
+        val text = room.page(18f)
+        if (own == null) { text.text = "This phone isn't connected to your home network. Turn on Wi-Fi, then come back here."; return }
+        val before = "On the TV:\n\n1. Open Apps.\n2. Type 12345 with the remote. If it has no numbers, open the numbers on the screen with its 123 button.\n3. Turn on Developer mode, and type this phone's address there:\n\n"
+        val after = "\n\n4. Choose OK.\n5. Hold the power button on the remote until the TV restarts. Turning it off and on is not enough.\n\nThen go back and find your TV. If this phone gets another address later, do this again with the new one."
+        text.text = SpannableString(before + own + after).apply { setSpan(RelativeSizeSpan(2f), before.length, before.length + own.length, 0) }
+    }
+
+    private fun find() {
+        val own = Handover.own() ?: return room.hint("This phone isn't connected to your home network. Turn on Wi-Fi, then try again.", 8000)
+        val text = room.page(20f)
+        text.text = "Looking for Samsung TVs in your network…"
+        later({ Television.find(own, stopped = { !text.isAttachedToWindow }) }) { all ->
+            if (!text.isAttachedToWindow) return@later
+            room.menu(
+                if (all.isEmpty()) "No Samsung TV found. Is it on?" else "Which TV?",
+                all.map { tv -> Entry(tv.name + (if (tv.model.isEmpty()) "" else ", ${tv.model}")) { chosen(tv) } } +
+                    listOf(Entry("Look again") { find() }, Entry("Type the TV's address…") { type() }),
+            )
+        }
+    }
+
+    private fun type() = room.ask("The TV's address", "The TV shows it in its settings: Connection, Network, Network status, IP settings.", listOf("tFor example 192.168.1.20")) { (typed) ->
+        val ip = typed.trim()
+        if (!Television.isAddress(ip)) return@ask "This isn't an address. It has four numbers with dots between them."
+        room.hint("Looking for the TV…", 8000)
+        later({ Television.look(ip) }) { tv -> if (tv != null) chosen(tv) else room.hint("No Samsung TV answers at $ip. Turn on the TV and check the address.", 8000) }
+        ""
+    }
+
+    private fun chosen(tv: Television) = later({
+        // Its address may be another one than last time.
+        val known = keys.tvs().let { all -> all.firstOrNull { it.ip == tv.ip } ?: all.lastOrNull { it.name == tv.name } }
+        keys.keepTv(Known(known?.id ?: "", tv.name, tv.ip, known?.version ?: ""))
+        (Television.own(tv.ip) ?: Handover.own())?.let { tv.lacks(it) }?.message ?: "${tv.name} is ready. Go on with step 3."
+    }) { said -> changed(); room.hint(said, 12_000) }
+
+    // Installing
+
+    private fun fromProject() = install { tell, stopped ->
+        tell("Looking for the newest version…")
+        val app = activity.packageManager.getApplicationInfo(activity.packageName, PackageManager.GET_META_DATA)
+        // It stands beside the file for this app's own updates.
+        val new = Release.newest(app.metaData.getString("updates")!!.replace("android/latest.json", "tizen/latest.json"))
+        new.fetch({ tell("Downloading IPanaTV ${new.version}… $it %") }, stopped)
+    }
+
+    private fun install(file: ((String) -> Unit, () -> Boolean) -> ByteArray) {
+        if (busy) return
+        val tv = state?.tv ?: return room.hint("Find your TV first, in step 2.", 6000)
+        val first = state?.key == Found.Nothing
+        val text = room.page(20f)
+        text.keepScreenOn = true
+        // A tap closes such a page, which would end the installing. Only going back does that here.
+        (text.parent as View).isClickable = false
+        busy = true
+        room.away(true)
+        // The page is there for as long as the user wants this.
+        var stop = false
+        val gone = object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {}
+            override fun onViewDetachedFromWindow(v: View) { stop = true }
+        }
+        text.addOnAttachStateChangeListener(gone)
+        fun tell(s: String) { main.post { text.text = "$s\n\nStay on this page until it is done. Go back to stop." } }
+        thread(isDaemon = true) {
+            val said = try {
+                val authorities = listOf("author", "distributor").map { n -> activity.assets.open("samsung/$n.pem").use { Certificates.all(it.readBytes()).single() } }
+                val done = Installer(keys, Samsung(authorities)).install(tv.ip, file(::tell) { stop }, { signIn(text) { stop } }, { stop }, ::tell)
+                "IPanaTV ${done.version} is on ${done.name}.\n\nYour certificate lasts until ${date(done.ends)}. IPanaTV reminds you a month before." +
+                    (if (first) "\n\nNow go back and choose \"Save the TV key\". Without that key, updates delete the TV's watch history." else "")
+            } catch (e: Trouble) {
+                e.message!!
+            } catch (e: Exception) {
+                "Something unexpected went wrong: ${e.javaClass.simpleName}. Try again. If it stays so, report it on the project's page."
+            }
+            main.post {
+                busy = false
+                if (activity.isDestroyed) return@post
+                text.keepScreenOn = false
+                text.setOnClickListener(null)
+                text.isClickable = false
+                (text.parent as? View)?.isClickable = true
+                text.text = said
+                text.removeOnAttachStateChangeListener(gone)
+                room.away(false)
+                // The phone was turned meanwhile, which makes everything anew.
+                if (!stop && !text.isAttachedToWindow) room.hint(said, 12_000)
+                changed()
+            }
+        }
+    }
+
+    /** Called beside the screen. The browser opens over the app, which waits below it for the end of the sign-in. */
+    private fun signIn(text: TextView, stopped: () -> Boolean): Token? = SignIn().use { door ->
+        main.post {
+            text.text = "Sign in to Samsung on the page that opens now, then come back here.\n\nIf no page opens, tap here."
+            text.setOnClickListener { browser() }
+            browser()
+        }
+        val token = door.wait(stopped)
+        main.post {
+            text.setOnClickListener(null)
+            text.isClickable = false
+            // Back from the browser. Android may not allow it, and then the page there says what to do.
+            if (token != null) runCatching { activity.startActivity(Intent(activity, activity.javaClass).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)) }
+        }
+        token
+    }
+
+    /** As a tab of the browser above this app, where it can do that, so that Android keeps the app awake below it. */
+    private fun browser() {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(SignIn.ADDRESS)).putExtras(Bundle().apply { putBinder("android.support.customtabs.extra.SESSION", null) })
+        runCatching { activity.startActivity(intent) }.onFailure { room.hint("There is no browser on this phone. Install one, then try again.", 8000) }
+    }
+
+    // The key
+
+    private var held: ByteArray? = null
+
+    private fun save() = room.ask("Password for the TV key", "At least 8 characters. Write it down: it can't be recovered.", listOf("sPassword", "sThe same again")) { (one, two) ->
+        when {
+            one.length < 8 -> "The password needs at least 8 characters."
+            one != two -> "The two passwords are not the same."
+            else -> {
+                room.hint("Encrypting the key…", 20_000)
+                later({ keys.give()?.let { KeyFile.seal(one, it) } }) { file ->
+                    if (file == null) return@later room.hint("The key can't be opened right now. Nothing is lost. Restart this phone, then try again.", 8000)
+                    held = file
+                    choose(SAVE)
+                }
+                ""
+            }
+        }
+    }
+
+    private fun restore(file: ByteArray) {
+        if (!KeyFile.isOne(file)) return room.hint("This file has no TV key in it. Choose the one named ${KeyFile.NAME}.", 8000)
+        room.ask("Password of the TV key", "The one that you chose when you saved it.", listOf("sPassword")) { (password) ->
+            room.hint("Opening the key…", 20_000)
+            later({ KeyFile.open(password, file) }) { key ->
+                if (key == null) { room.hint("The password is wrong, or the file is damaged. Try again.", 8000); restore(file) } else take(key, false)
+            }
+            ""
+        }
+    }
+
+    private fun take(key: ByteArray, instead: Boolean): Unit = later({ keys.take(key, instead) }) { now ->
+        when (now) {
+            Keys.Taken.NEW -> room.hint("TV key restored.", 6000)
+            Keys.Taken.SAME -> room.hint("This phone has the same key already.", 6000)
+            Keys.Taken.OTHER -> room.menu("This phone has another key", listOf(
+                Entry("Keep the key on this phone") {},
+                Entry("Use the key from the file") { take(key, true) },
+            ))
+            Keys.Taken.WRONG -> room.hint("The key in this file is damaged. Try another copy of the file.", 8000)
+            Keys.Taken.FAILED -> room.hint("The key couldn't be saved. The old one is still there. Free up space on this phone, then try again.", 8000)
+        }
+        changed()
+    }
+
+    private fun anew() = room.menu("TVs with the old key take no updates from a new one", listOf(
+        Entry("Not now") {},
+        Entry("Make a new key") { later({ keys.giveUp() }) { room.hint(if (it) "Go on with step 3, which makes the new key." else "The old key is still there. Nothing has changed.", 8000); changed() } },
+    ))
+
+    // Files
+
+    private fun choose(code: Int) {
+        val intent = Intent(if (code == SAVE) Intent.ACTION_CREATE_DOCUMENT else Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(if (code == SAVE) "application/octet-stream" else "*/*")
+        if (code == SAVE) intent.putExtra(Intent.EXTRA_TITLE, KeyFile.NAME)
+        room.away(true)
+        @Suppress("DEPRECATION")
+        runCatching { activity.startActivityForResult(intent, code) }.onFailure { room.away(false); room.hint("This device has no app for choosing files. Install a file manager, then try again.", 8000) }
+    }
+
+    /** True if this answer of another app was meant for here. */
+    fun result(code: Int, file: Uri?): Boolean {
+        if (code !in SAVE..APP) return false
+        room.away(false)
+        val bytes = held
+        held = null
+        if (file == null) return true
+        if (code == SAVE) {
+            if (bytes == null) room.hint("The key wasn't saved. Try again.", 6000)
+            else later({ runCatching { activity.contentResolver.openOutputStream(file, "wt")!!.use { it.write(bytes) } }.isSuccess }) {
+                room.hint(if (it) "TV key saved. Keep the file outside this phone too." else "The key couldn't be saved there. Try another place.", 8000)
+            }
+            return true
+        }
+        later({ runCatching { read(file, if (code == APP) 100_000_000 else 1_000_000) }.getOrNull() }) { came ->
+            when {
+                came == null -> room.hint("The file couldn't be read. Try another one.", 6000)
+                code == APP -> install { _, _ -> came }
+                else -> restore(came)
+            }
+        }
+        return true
+    }
+
+    private fun read(file: Uri, most: Int): ByteArray = activity.contentResolver.openInputStream(file)!!.use { from ->
+        val out = ByteArrayOutputStream()
+        val part = ByteArray(1 shl 16)
+        while (true) {
+            val n = from.read(part)
+            if (n < 0) break
+            out.write(part, 0, n)
+            if (out.size() > most) throw IOException()
+        }
+        out.toByteArray()
+    }
+
+    private companion object {
+        const val SAVE = 41
+        const val RESTORE = 42
+        const val APP = 43
+    }
+}

@@ -29,6 +29,8 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import io.github.mattira_elkjop.ipanatv.samsung.Room
+import io.github.mattira_elkjop.ipanatv.samsung.SamsungPage
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -179,7 +181,7 @@ class MainActivity : Activity(), Around {
 
     /** Makes the lists anew if they no longer suit how the device is held. */
     private fun turned() {
-        if (!touch || !built || windowed || watching || narrow == upright) return
+        if (!touch || !built || windowed || watching || samsung.busy || narrow == upright) return
         val (view, open, at) = Triple(player, settings != null, here)
         arrange()
         if (view != null) place(view, true)
@@ -1102,6 +1104,7 @@ class MainActivity : Activity(), Around {
     @Deprecated("The newer way needs another library")
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         choosing = false
+        if (samsung.result(code, data?.data.takeIf { result == RESULT_OK })) return
         if (code == OUTSIDE) return back(data)
         val bytes = held
         val file = data?.data
@@ -1113,6 +1116,52 @@ class MainActivity : Activity(), Around {
         if (code == OPEN) later({ runCatching { contentResolver.openInputStream(file)!!.use { it.readBytes() } }.getOrNull() }) {
             if (it == null) hint("The file couldn't be read.", 6000) else restore(it)
         }
+    }
+
+    /** Puts the app on a Samsung TV, from a phone or tablet. */
+    private val samsung by lazy {
+        SamsungPage(this, object : Room {
+            override fun page(size: Float) = textPage(size)
+            override fun menu(name: String, all: List<Entry>) = showMenu(name, all, listOf())
+            override fun hint(text: String, time: Long) = this@MainActivity.hint(text, time)
+            override fun again() { if (settings != null) openSettings(here, false) }
+            override fun away(on: Boolean) { choosing = on; if (!on) turned() }
+            override fun ask(title: String, text: String, names: List<String>, then: (List<String>) -> String) = asked(title, text, names, then)
+        })
+    }
+
+    /** Asks for something that the core knows nothing of. `then` returns what is wrong with it, or nothing. */
+    private fun asked(title: String, text: String, names: List<String>, then: (List<String>) -> String) {
+        val before = earlier ?: currentFocus
+        closeMenu()
+        earlier = before
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(px(26), px(20), px(26), px(22))
+            background = box(look.panel, look.line)
+            fun add(view: View, above: Int, width: Int = MATCH_PARENT) = addView(view, LinearLayout.LayoutParams(width, WRAP_CONTENT).apply { topMargin = px(above) })
+            add(label(title, 21f), 0)
+            add(label(text, 15f, look.muted), 6)
+            val all = names.mapIndexed { n, name ->
+                field(name.drop(1), InputType.TYPE_CLASS_TEXT or if (name[0] == 's') InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_TEXT_VARIATION_URI).also { it.id = FIELD + n; add(it, 10) }
+            }
+            val wrong = label("", 15f, look.alert)
+            add(wrong, 8)
+            add(button("OK", true) {
+                getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(windowToken, 0)
+                val card = menu
+                wrong.text = then(all.map { it.text.toString() })
+                // Unless something else is asked by now.
+                if (wrong.text.isEmpty() && menu === card) closeMenu()
+            }, 12, WRAP_CONTENT)
+        }
+        menu = FrameLayout(this).apply {
+            setBackgroundColor(0xB0000000.toInt())
+            isClickable = true
+            addView(card, FrameLayout.LayoutParams(room(800), WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = px(20) })
+        }
+        root.addView(menu, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        type(card)
     }
 
     /** A page for a phone or PC, open as long as this one is. */
@@ -1152,6 +1201,7 @@ class MainActivity : Activity(), Around {
     private fun remind() {
         // It comes again in a minute, which is early enough: they are told of a minute before.
         if (!shows || menu != null || side.carry != null) return
+        if (touch && player == null) samsung.remind()
         later({ Core.reminder() }) { s ->
             if (s.isEmpty() || !built) return@later
             val (key, channel, title, start) = fields(s)
@@ -1777,6 +1827,8 @@ class MainActivity : Activity(), Around {
             val found = mutableListOf<Pair<String, MutableList<Line>>>()
             all.forEachIndexed { n, f -> if (f.size < 2) found.add(f[0] to mutableListOf()) else found.last().second.add(if (f[0].isEmpty()) Line("", f[1]) else Line(f[0], f[1], f[2] + if (f[3].isEmpty()) "" else " Hold OK for more.", f[3]) { change(n, f[0]) }) }
             pages = found.map { (name, lines) -> name to lines + (more[name] ?: listOf()) }
+            // Before the last one, which is about the app itself. A TV can't sign in in a browser.
+            if (touch) pages = pages.dropLast(1) + ("Samsung TV" to samsung.lines().map { Line(it.name, it.value, it.help + if (it.more.isEmpty()) "" else " Hold OK for more.", it.more, it.press) }) + pages.last()
             sides = pages.map { Side("${it.first}\u001f\u001f${if (it.first == "About" && new != null) "1" else ""}") }
             val first = settings == null
             for (v in listOf(details, search, guide, empty)) v.visibility = View.GONE
