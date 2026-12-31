@@ -446,8 +446,8 @@ def test_catchup():
     keys(BACK, wait=1.5)
     menu()
     see('from its beginning')
-    # After the star, Play, Record, the categories and what to follow.
-    keys(*[DOWN] * 5, OK)
+    # With a guide it is the first.
+    keys(OK)
     wait_for(lambda: any(r[1].startswith('/past/') for r in provider.seen), 15, 'the past was not asked for')
     bar('CATCH|Was on', UP)
     first = second()
