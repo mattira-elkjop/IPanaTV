@@ -86,6 +86,8 @@ jobs:
           echo no | "$tools/avdmanager" create avd -n tv -k "$image" -d tv_1080p
           # A remote has no letters, but the tests type. This keeps the keyboard off the screen.
           echo 'hw.keyboard=yes' >> "$ANDROID_AVD_HOME/tv.avd/config.ini"
+          # Pausing a channel wants more room than it has by itself.
+          echo 'disk.dataPartition.size=8G' >> "$ANDROID_AVD_HOME/tv.avd/config.ini"
           "$ANDROID_HOME/emulator/emulator" -accel-check
           # Makes the key that the emulator lets in.
           "$ANDROID_HOME/platform-tools/adb" start-server

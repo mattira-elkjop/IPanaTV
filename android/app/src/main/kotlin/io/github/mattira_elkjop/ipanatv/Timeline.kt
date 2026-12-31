@@ -5,7 +5,9 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.RectF
 import android.util.LruCache
+import android.view.GestureDetector
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -52,6 +54,9 @@ class Timeline(context: Context, private val look: Look, private val name: (Canv
         }
     }
 
+    /** The room for the names. A phone has less. */
+    private val names get() = minOf(NAMES * dp, width * 0.38f)
+
     private fun time() = System.currentTimeMillis() / 1000
     /** The last half hour of the clock on the wall, not of the world's. */
     private fun half(t: Long): Long {
@@ -59,10 +64,11 @@ class Timeline(context: Context, private val look: Look, private val name: (Canv
         return t - Math.floorMod(t + zone, HALF)
     }
     private val left get() = if (from > 0) maxOf(from, half(time())) else half(time())
-    private val span get() = ((width - NAMES * dp) / dp / MINUTE * 60).toLong()
+    private val span get() = ((width - names) / dp / MINUTE * 60).toLong()
 
     /** Fills it anew, at the same time and programme if `stay`. */
     fun fill(count: Int, at: Int, stay: Boolean) {
+        if (!stay) dragged = false
         this.count = count
         this.at = at.coerceIn(0, maxOf(count - 1, 0))
         cells.evictAll()
@@ -139,6 +145,7 @@ class Timeline(context: Context, private val look: Look, private val name: (Canv
     }
 
     override fun onKeyDown(code: Int, event: KeyEvent): Boolean {
+        dragged = false
         val fast = if (event.repeatCount > 15) 3 else 1
         when (code) {
             KeyEvent.KEYCODE_DPAD_UP -> up(-fast)
@@ -181,7 +188,6 @@ class Timeline(context: Context, private val look: Look, private val name: (Canv
     override fun onDraw(c: Canvas) {
         if (count == 0) return
         val (l, time) = left to time()
-        val names = NAMES * dp
         val end = l + span
         fun x(t: Long) = names + (t - l) / 60f * MINUTE * dp
         val today = day.format(Date(l * 1000)).let { if (it == day.format(Date(time * 1000))) "Today" else it }
@@ -194,7 +200,8 @@ class Timeline(context: Context, private val look: Look, private val name: (Canv
         // Whole rows only, with the chosen one always among them and one more in sight.
         val rows = ((height - HEAD * dp) / step).toInt().coerceAtLeast(1)
         val near = if (rows > 3) 1 else 0
-        top = top.coerceIn(at - rows + 1 + near, maxOf(at - near, 0)).coerceIn(0, maxOf(0, count - rows))
+        if (!dragged) top = top.coerceIn(at - rows + 1 + near, maxOf(at - near, 0))
+        top = top.coerceIn(0, maxOf(0, count - rows))
         for (row in top until minOf(count, top + rows)) {
             val y = HEAD * dp + (row - top) * step
             val on = row == at
@@ -228,6 +235,63 @@ class Timeline(context: Context, private val look: Look, private val name: (Canv
             }
         }
     }
+
+    // A finger: up and down through the channels, and sideways through the time.
+
+    private var dragged = false
+    private var moreX = 0f
+    private var moreY = 0f
+    private val finger = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+        override fun onDown(e: MotionEvent): Boolean {
+            moreX = 0f
+            moreY = 0f
+            return true
+        }
+
+        private fun take(e: MotionEvent): Boolean {
+            val row = top + ((e.y - HEAD * dp) / step).toInt()
+            if (e.y < HEAD * dp || row !in 0 until count) return false
+            at = row
+            choose()
+            if (e.x > names) {
+                val t = left + ((e.x - names) / dp / MINUTE * 60).toLong()
+                shows(row)?.firstOrNull { it.start <= t && t < it.stop }?.let { start = it.start; anchor = maxOf(it.start, time()) }
+            }
+            requestFocus()
+            moved()
+            invalidate()
+            return true
+        }
+
+        override fun onSingleTapUp(e: MotionEvent): Boolean {
+            if (take(e)) press(at)
+            return true
+        }
+
+        override fun onLongPress(e: MotionEvent) {
+            if (take(e)) { performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS); hold(at) }
+        }
+
+        override fun onScroll(from: MotionEvent?, e: MotionEvent, x: Float, y: Float): Boolean {
+            dragged = true
+            moreX += x
+            moreY += y
+            val rows = (moreY / step).toInt()
+            top += rows
+            moreY -= rows * step
+            // A quarter of an hour at a time, which is as fine as programmes begin.
+            val quarters = (moreX / (15 * MINUTE * dp)).toInt()
+            if (quarters != 0) {
+                moreX -= quarters * 15 * MINUTE * dp
+                shift(maxOf(left + quarters * HALF / 2, half(time())))
+            }
+            invalidate()
+            return true
+        }
+    })
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(event: MotionEvent) = finger.onTouchEvent(event)
 
     private val red = android.graphics.Paint().apply { color = look.alert }
 

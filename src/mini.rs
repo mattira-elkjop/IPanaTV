@@ -195,7 +195,7 @@ impl App {
         let jumps = !live || p.kept.is_some();
         let text = match &p.message {
             Some(m) => m.clone(),
-            None if let Some(late) = p.kept_now().and_then(|n| p.behind(&n)) => format!("{}  {}", crate::pause::behind_text(late), p.name()),
+            None if let Some(late) = p.kept_now().and_then(|n| p.behind(&n)) => format!("{}  {}", ipanatv_core::rewind::behind_text(late), p.name()),
             None if past => format!("CATCH-UP  {}", p.name()),
             None => p.name().to_string(),
         };

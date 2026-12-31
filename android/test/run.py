@@ -268,6 +268,80 @@ def test_update_keeps_the_place():
     assert back >= left - 15, f'left after second {left}, but back at {back}'
 
 
+def pausing(n):
+    """Sets how channels are paused: 0 is off, 1 pause only, 2 pause and rewind."""
+    to_channels()
+    keys(BACK, wait=1)
+    keys(*[LEFT] * 4, *[DOWN] * 6, OK, wait=0.5)
+    for _ in range(16):
+        if 'only writes' in look():
+            break
+        keys(DOWN, wait=1)
+    see('only writes')
+    keys(RIGHT, wait=0.8)
+    keys(OK, wait=1.5)
+    keys(*[UP] * 3, *[DOWN] * n, OK, wait=0.5)
+    see(('Off', 'Pause only', 'Pause and rewind')[n])
+
+
+def kept():
+    """The files of what is kept."""
+    return [f for f in sh(f'ls -aR /sdcard/Android/data/{APP}/files/Recordings').split() if re.fullmatch(r'\d+-\d+\.ts', f)]
+
+
+def paused(seconds):
+    """Pauses for so long with OK. Tells the second that was shown before and the one after."""
+    left = second()
+    # The first one brings the bar.
+    keys(OK, OK, wait=0.7)
+    say(see('Paused[^\n]*')[0])
+    time.sleep(seconds)
+    keys(OK, wait=1)
+    time.sleep(4)
+    return left, plays()
+
+
+def test_pause_and_rewind():
+    pausing(2)
+    before = len(requests(FIRST))
+    channel(1)
+    plays()
+    assert kept(), 'nothing is kept'
+    left, back = paused(25)
+    say(f'paused after second {left}, back at {back}')
+    assert left <= back < left + 25, 'it did not go on where it was'
+    keys(OK, *[LEFT] * 3, wait=0.3)
+    bar('behind live', UP)
+    time.sleep(4)
+    there = plays()
+    assert there < back + 5, f'the jump led from {back} to {there}'
+    keys(DOWN, OK, wait=1)
+    bar('LIVE', OK)
+    now = plays()
+    say(f'back to {there}, and live at {now}')
+    assert now > there + 25, 'it did not go to live'
+    assert len(requests(FIRST)) == before + 1, 'it connected again'
+    keys(BACK, wait=3)
+    keys(BACK, wait=3)
+    to_channels()
+    wait_for(lambda: not kept(), 15, 'what was kept is still there')
+
+
+def test_pause_only():
+    pausing(1)
+    before = len(requests(FIRST))
+    channel(1)
+    plays()
+    assert not kept(), 'it is kept without a pause'
+    left, back = paused(25)
+    say(f'paused after second {left}, back at {back}')
+    assert left <= back < left + 25, 'it did not go on where it was'
+    assert len(requests(FIRST)) == before + 2, 'it connected more than once'
+    late = provider.over[-1][0] - requests(FIRST)[-1][0]
+    assert late < 0.3, f'both were open for {late:.1f} s'
+    pausing(0)
+
+
 def device_time():
     return int(sh('date +%s'))
 
@@ -474,6 +548,7 @@ def test_catchup():
 TESTS = [
     test_playlist, test_channel, test_other_channel, test_broken_connection, test_silent_provider,
     test_larger_buffer_picture, test_larger_buffer_sound, test_lighter_version, test_film_resumes, test_update_keeps_the_place,
+    test_pause_and_rewind, test_pause_only,
 ]
 # These wait for a time to come, so they run beside the others on GitHub.
 PLANS = [test_planned_recording, test_recording_ends_what_plays, test_recording_of_what_plays, test_recordings]

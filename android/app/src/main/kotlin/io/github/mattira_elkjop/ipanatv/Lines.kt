@@ -58,18 +58,28 @@ class Lines(context: Context, private val height: Float, private val gap: Float 
     /** Fills it anew. `cell` is the height of an entry if it differs from the usual one. */
     fun fill(count: Int, at: Int, columns: Int = 1, cell: Float = height) {
         val same = this.columns == columns && this.cell == cell
+        // What a finger has moved to stays in sight when only the texts are new.
+        val stays = dragged && same && count == this.count && at == this.at
+        if (!stays) loosen()
         this.count = count
         this.columns = columns
         this.cell = cell
         this.at = free(at.coerceIn(0, maxOf(count - 1, 0)), 1)
-        if (!same || abs(goal() - top) > getHeight()) top = goal()
+        if (!stays && (!same || abs(goal() - top) > getHeight())) top = goal()
         tell()
         invalidate()
+    }
+
+    /** The chosen entry comes into sight again, wherever a finger has moved to. */
+    fun loosen() {
+        dragged = false
+        rolls.forceFinished(true)
     }
 
     /** Chooses an entry. `lead` brings it to the top of the list. */
     fun choose(n: Int, lead: Boolean = false) {
         if (n !in 0 until count || n == at && !lead) return
+        loosen()
         at = free(n, 1)
         if (lead) top = (at / columns - 1) * step
         if (abs(goal() - top) > 2 * getHeight()) top = goal()
@@ -121,6 +131,10 @@ class Lines(context: Context, private val height: Float, private val gap: Float 
 
     override fun onDraw(c: Canvas) {
         if (count == 0) return
+        if (rolls.computeScrollOffset()) {
+            top = rolls.currY.toFloat().coerceIn(0f, bottom())
+            postInvalidateOnAnimation()
+        }
         val goal = if (dragged) top else goal()
         val still = abs(goal - top) < 1
         top = if (still) goal else top + (goal - top) * 0.35f
@@ -154,7 +168,7 @@ class Lines(context: Context, private val height: Float, private val gap: Float 
     }
 
     override fun onKeyDown(code: Int, event: KeyEvent): Boolean {
-        dragged = false
+        loosen()
         carry?.let {
             when (code) {
                 KeyEvent.KEYCODE_DPAD_UP -> it(-1)
@@ -187,27 +201,44 @@ class Lines(context: Context, private val height: Float, private val gap: Float 
     // A finger, for phones and tablets.
 
     private var dragged = false
+    private val rolls = android.widget.OverScroller(context)
+    private fun bottom() = maxOf(0f, ((count + columns - 1) / columns) * step - gap * dp - getHeight())
     private val touch = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         private fun under(e: MotionEvent): Int {
             val n = ((e.y + top) / step).toInt() * columns + (e.x * columns / width).toInt().coerceIn(0, columns - 1)
             return if (n in 0 until count && !skip(n)) n else -1
         }
 
-        override fun onDown(e: MotionEvent) = true
+        override fun onDown(e: MotionEvent): Boolean {
+            rolls.forceFinished(true)
+            return true
+        }
+
+        override fun onFling(from: MotionEvent?, e: MotionEvent, x: Float, y: Float): Boolean {
+            dragged = true
+            rolls.fling(0, top.toInt(), 0, -y.toInt(), 0, 0, 0, bottom().toInt())
+            postInvalidateOnAnimation()
+            return true
+        }
 
         override fun onSingleTapUp(e: MotionEvent): Boolean {
-            under(e).let { if (it >= 0) { at = it; requestFocus(); invalidate(); press(it) } }
+            val n = under(e)
+            carry?.let { move ->
+                // It goes to where the finger is, and stays when it is touched itself.
+                if (n == at) move(0) else if (n >= 0) repeat(abs(n - at)) { move(if (n > at) 1 else -1) }
+                return true
+            }
+            if (n >= 0) { at = n; requestFocus(); invalidate(); press(n) }
             return true
         }
 
         override fun onLongPress(e: MotionEvent) {
-            under(e).let { if (it >= 0) { at = it; requestFocus(); invalidate(); hold(it) } }
+            if (carry == null) under(e).let { if (it >= 0) { performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS); at = it; requestFocus(); invalidate(); hold(it) } }
         }
 
         override fun onScroll(from: MotionEvent?, e: MotionEvent, x: Float, y: Float): Boolean {
             dragged = true
-            val end = maxOf(0f, ((count + columns - 1) / columns) * step - gap * dp - getHeight())
-            top = (top + y).coerceIn(0f, end)
+            top = (top + y).coerceIn(0f, bottom())
             invalidate()
             return true
         }

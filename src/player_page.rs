@@ -3,9 +3,9 @@ use crate::store::Watched;
 use crate::vlc::{Command, Player, Source, State, Status};
 use crate::icons::Icon;
 use crate::look::{self, bold, plain};
-use crate::{Act, App, Row, View, browse, data, media, net, now, overlay, pause};
+use crate::{Act, App, Row, View, browse, data, media, net, now, overlay};
 use ipanatv_core::recorder::Recorder;
-use ipanatv_core::rewind::{Place, Rewind};
+use ipanatv_core::rewind::{self, Place, Rewind};
 use eframe::egui::{self, Align, Key, Label, Layout, Margin, RichText, Slider, Ui, ViewportCommand, pos2, vec2};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -1173,7 +1173,7 @@ impl App {
             Some(m) => m.clone(),
             None if typed.is_some() => typed.unwrap(),
             None if sleep.is_some() => sleep.unwrap(),
-            None if let Some(n) = kept.as_ref().filter(|_| p.holding || s.state == State::Paused) => pause::paused_text(n),
+            None if let Some(n) = kept.as_ref().filter(|_| p.holding || s.state == State::Paused) => n.paused(),
             None if p.paused_live => "Paused. Play continues live.".into(),
             None if s.state == State::Paused => "Paused".into(),
             None if p.good_since.is_none() || p.target.is_some() || p.flow.waiting => "Buffering…".into(),
@@ -1215,7 +1215,7 @@ impl App {
         }
         // Nobody should take it for the live picture.
         if live || aired.is_some() {
-            let late = behind.map(pause::behind_text);
+            let late = behind.map(rewind::behind_text);
             let (word, color) = if let Some(late) = &late { (late.as_str(), look.accent_line) } else if live { ("LIVE", look.alert) } else { ("CATCH-UP", look.accent_line) };
             x += look::line(&painter, pos2(x, middle), end - x, word, bold(12.5), color) + 12.0;
         }

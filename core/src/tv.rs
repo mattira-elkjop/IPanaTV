@@ -12,7 +12,7 @@ use crate::names::{Names, Wanted};
 use crate::order::{self, Loved, Only, Order, Sort};
 use crate::ratings::{self, Ratings};
 use crate::recorder::{self, How, Order as Recorded};
-use crate::rewind::{self, Rewind};
+use crate::rewind::{self, Mode, Rewind};
 use crate::{place, share};
 use crate::schedule::{self, State, Word};
 use crate::skip::{Chapter, Part, Skip};
@@ -156,6 +156,8 @@ pub struct Setting {
 }
 
 /// How large everything can be drawn. A large TV that is far away needs more than a near one.
+/// Phones and tablets have other pages than TVs.
+const HANDS: [&str; 3] = ["As the app finds out", "Remote control", "Touch"];
 const SIZES: [(u32, &str); 6] = [(60, "Smallest"), (70, "Smaller"), (80, "Usual"), (90, "Larger"), (100, "Large"), (115, "Largest")];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -166,6 +168,7 @@ enum What {
     Note(&'static str),
     Colours,
     Size,
+    Hand,
     Covers,
     Images,
     Details,
@@ -206,8 +209,8 @@ enum What {
 }
 
 /// The settings in their order, by page.
-const SETTINGS: [What; 54] = [
-    What::Heading("Appearance"), What::Colours, What::Size, What::Covers, What::Details,
+const SETTINGS: [What; 55] = [
+    What::Heading("Appearance"), What::Colours, What::Size, What::Hand, What::Covers, What::Details,
     What::Heading("Playback"), What::StartLast, What::Next, What::Intro, What::Buffer, What::Rate,
     What::Heading("Channels and guide"), What::Tidy, What::Numbers, What::Recent, What::HideNew, What::Events, What::Shift,
     What::Heading("Covers and texts"), What::Images, What::Descriptions, What::Find, What::Ages, What::Region,
@@ -1317,9 +1320,26 @@ impl Tv {
     /// Where a player gets this from now. A channel that is being recorded comes from the recording,
     /// so ask each time before it connects.
     pub fn source(&self, key: &str, url: &str) -> String {
-        // The address may be the recording's from before.
-        let direct = if url.starts_with("http://127.0.0.1:") { self.lib.find(key).map(|n| self.lib.playlist.item(n).url.to_string()) } else { None };
-        self.lib.source_of(key, direct.as_deref().unwrap_or(url))
+        self.lib.source_of(key, &self.direct(key, url))
+    }
+
+    /// The provider's address: the one that played may be the recording's, or lead to what is kept.
+    fn direct(&self, key: &str, url: &str) -> String {
+        let own = if url.starts_with("http://127.0.0.1:") { self.lib.find(key).map(|n| self.lib.playlist.item(n).url.to_string()) } else { None };
+        own.unwrap_or_else(|| url.into())
+    }
+
+    /// Keeps a channel from now on, because it was paused and the player has let go of the connection.
+    pub fn hold(&self, key: &str, url: &str) -> Result<(), String> {
+        self.lib.hold(key, &self.direct(key, url))
+    }
+
+    /// From what was kept to what the channel shows now.
+    pub fn to_live(&self, key: &str, url: &str) -> String {
+        if self.lib.settings.rewind != Mode::Both {
+            Rewind::the().end();
+        }
+        self.source(key, url)
     }
 
     /// Whether there is more of this recording than when it was opened: how long it is now, or 0.
@@ -2594,6 +2614,7 @@ impl Tv {
                 What::Note(text) => return Setting { name: "", value: Some(text.into()) },
                 What::Colours => "Colours",
                 What::Size => "Size of everything",
+                What::Hand => "This device is used by",
                 What::Covers => "Movies and series as",
                 What::Images => "Covers and logos",
                 What::Details => "What a title is about, above the list",
@@ -2675,6 +2696,7 @@ impl Tv {
             What::Covers => either(["Covers", "List"], s.film_list),
             What::Images => on(s.images),
             What::Details => on(!s.compact),
+            What::Hand => (HANDS.map(String::from).to_vec(), Some(s.hand as usize)),
             What::Next => on(s.next_episode),
             What::Intro => on(s.skip_intro),
             What::Buffer => (LIVE_BUFFERS.iter().map(|b| format!("{b} s")).collect(), LIVE_BUFFERS.iter().position(|b| *b == s.live_buffer)),
@@ -2729,6 +2751,7 @@ impl Tv {
             Some(What::Covers) => s.film_list = on,
             Some(What::Images) => s.images = on,
             Some(What::Details) => s.compact = !on,
+            Some(What::Hand) if n < HANDS.len() => s.hand = n as u8,
             Some(What::Next) => s.next_episode = on,
             Some(What::Intro) => s.skip_intro = on,
             Some(What::Buffer) if n < LIVE_BUFFERS.len() => s.live_buffer = LIVE_BUFFERS[n],

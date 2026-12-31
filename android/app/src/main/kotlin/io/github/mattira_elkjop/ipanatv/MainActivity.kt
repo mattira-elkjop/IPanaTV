@@ -1792,6 +1792,14 @@ class MainActivity : Activity(), Around {
 
     override fun source(play: Play, link: String, then: (String) -> Unit) = later({ Core.source(play.key, link) }, then)
 
+    override fun pauses(then: (Int) -> Unit) = later({ Core.pauses() }, then)
+
+    override fun canHold(play: Play, then: (String) -> Unit) = later({ Core.canHold(play.key) }, then)
+
+    override fun hold(play: Play, link: String, then: (String) -> Unit) = later({ Core.hold(play.key, link) }, then)
+
+    override fun toLive(play: Play, link: String, then: (String) -> Unit) = later({ Core.toLive(play.key, link) }, then)
+
     override fun lighter(play: Play, then: (List<Pair<String, String>>) -> Unit) = later({ Core.lighter(play.key) }) { s -> then(if (s.isEmpty()) listOf() else fields(s).chunked(2).map { it[0] to it[1] }) }
 
     override fun replayed(play: Play, played: Boolean) = work.execute { Core.replayed(play.key, played) }

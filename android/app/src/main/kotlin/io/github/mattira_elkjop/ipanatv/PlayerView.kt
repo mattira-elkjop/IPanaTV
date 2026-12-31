@@ -50,6 +50,14 @@ interface Around {
     fun replayAt(play: Play, at: Long, to: Long, then: (String, Long) -> Unit)
     /** The address of a channel now, which is another one while it is being recorded. */
     fun source(play: Play, link: String, then: (String) -> Unit)
+    /** Whether channels can be paused: 0 no, 1 from the pause on, 2 they are always kept. */
+    fun pauses(then: (Int) -> Unit)
+    /** Why a channel can't be paused, or nothing. */
+    fun canHold(play: Play, then: (String) -> Unit)
+    /** Keeps it from now on, when the connection is free. */
+    fun hold(play: Play, link: String, then: (String) -> Unit)
+    /** The address of the live moment, after a pause. */
+    fun toLive(play: Play, link: String, then: (String) -> Unit)
     /** How long a recording is by now if there is more of it than was played, or else 0. */
     fun grown(play: Play, position: Long, then: (Long) -> Unit)
     /** Copies of a channel that need less: key and quality. */
@@ -97,7 +105,18 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
     private var surface: SurfaceView? = null
     private var vlc = false
     private var link = ""
-    /** Where in a programme of the past the address begins. */
+    /** Whether channels can be paused, as `Around.pauses` tells. */
+    private var pauses = 0
+    /** The address leads to what is kept of this channel, so that one can move in it. */
+    private var kept = false
+    /** It was paused by letting go of the connection, and is kept since then. `begun` once that works. */
+    private var holding = false
+    private var begun = false
+    /** The bar was asked for, so the arrows move in what is kept. */
+    private var steering = false
+    /** Since when it is paused, or the last key after that. */
+    private var still = 0L
+    /** Where in a programme of the past, or in what is kept, the address begins. */
     private var base = 0L
     private var volume = 100
     /** How much later the sound and the subtitles come. */
@@ -194,6 +213,9 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         Core.flow(0, 0, 0, 0)
         vlc = false
         paused = false
+        holding = false
+        steering = false
+        if (p.live) around.pauses { pauses = it }
         target = -1
         // Long enough to see that it is not live.
         until = now() + if (p.past) 10_000 else 6000
@@ -211,6 +233,12 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         stuck = 0
         Core.flow(2, 0, 0, 0)
         fitted = false
+        if (play?.live == true) {
+            val from = Core.begins(link)
+            kept = from >= 0
+            base = maxOf(from, 0)
+            position = base
+        } else kept = false
         then = start@{
             val p = play ?: return@start
             // Each has its own, because the earlier one can still hold on to its view.
@@ -236,10 +264,19 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         if (!p.past && !p.live) return begin()
         // Nothing else may begin it meanwhile.
         again = now() + 20_000
-        if (p.live) return around.source(p, link) {
-            if (play !== p) return@source
-            link = it
-            begin()
+        if (p.live) {
+            // One that is behind goes on where it was, also after something went wrong.
+            val place = if (kept && (to != position || paused || (keeps(p)?.behind ?: 0) > 0)) Core.keptAt(p.key, position, to) else ""
+            target = -1
+            if (place.isNotEmpty()) {
+                link = fields(place)[0]
+                return begin()
+            }
+            return around.source(p, link) {
+                if (play !== p) return@source
+                link = it
+                begin()
+            }
         }
         around.replayAt(p, position, to) { url, from ->
             if (play !== p) return@replayAt
@@ -343,6 +380,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         remember()
         turn++
         then = null
+        if (play?.live == true) Core.letGo()
         play = null
         main.removeCallbacks(tick)
         end()
@@ -389,6 +427,15 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
                 }
             }
         }
+        if (paused && p.live) {
+            val k = keeps(p)
+            if (holding && begun && k == null) {
+                goLive(p)
+                return tell("This channel can't be paused, so it goes on live")
+            }
+            // No more can be kept.
+            if (k != null && k.left <= 0) return pauseLive(p)
+        }
         val e = engine ?: return
         if (!fitted && !small && e.first > 0) e.parts?.frames?.takeIf { it > 0 }?.let {
             fitted = true
@@ -425,7 +472,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         if (e.length > 0 && !p.live && !p.past && !(p.recorded && length > 0)) length = e.length
         // Until a jump has taken effect the engine can still tell the earlier place.
         if (target >= 0 && jumped > 0 && (kotlin.math.abs(e.position - target) < 5000 || time - jumped > 20_000)) target = -1
-        if (target < 0 && !p.live && e.position > 0) position = base + e.position
+        if (target < 0 && (!p.live || kept) && e.position > 0) position = base + e.position
         stuck = if (e.waiting && !paused) (if (stuck == 0L) time else stuck) else 0
         if (time - saved > 10_000 && !paused) remember()
         if (p.live) help(p, e)
@@ -439,6 +486,76 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
                     skip = it
                 }
             }
+        }
+    }
+
+    // Pausing a channel
+
+    /** What is kept of this channel, at the moment that is watched. */
+    private fun keeps(p: Play) = if (p.live && (kept || holding)) Core.kept(p.key, position).ifEmpty { null }?.let(::Kept) else null
+
+    /** The keys move in what is kept, and do not lead to other channels. */
+    private fun aside(p: Play) = p.live && (kept || holding) && (paused || steering && until > now() || (keeps(p)?.behind ?: 0) > 0)
+
+    private fun tell(what: String) {
+        told = what
+        telling = now() + 8000
+        show()
+    }
+
+    private fun pauseLive(p: Play) {
+        still = now()
+        show()
+        if (holding) {
+            // It has not begun yet.
+            if (!begun) return
+            val place = Core.keptAt(p.key, position, position)
+            if (place.isEmpty()) return goLive(p)
+            holding = false
+            paused = false
+            link = fields(place)[0]
+            return begin()
+        }
+        if (engine == null || good == 0L) return
+        if (kept) {
+            paused = !paused
+            engine?.pause(paused)
+            return
+        }
+        around.canHold(p) { why ->
+            if (play !== p || holding || kept || engine == null) return@canHold
+            if (why.isNotEmpty()) return@canHold tell(why)
+            // The provider's connection is given to what keeps it.
+            holding = true
+            begun = false
+            paused = true
+            position = 0
+            pause {
+                around.hold(p, link) { wrong ->
+                    if (play !== p || !holding) return@hold
+                    begun = true
+                    if (wrong.isNotEmpty()) {
+                        goLive(p)
+                        tell(wrong)
+                    }
+                }
+            }
+        }
+    }
+
+    /** From what is kept to what the channel shows now. */
+    private fun goLive(p: Play) {
+        button = -1
+        paused = false
+        holding = false
+        steering = false
+        target = -1
+        main.removeCallbacks(go)
+        again = now() + 20_000
+        around.toLive(p, link) {
+            if (play !== p) return@toLive
+            link = it
+            begin()
         }
     }
 
@@ -520,6 +637,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         val down = event.action == KeyEvent.ACTION_DOWN
         val p = play ?: return super.dispatchKeyEvent(event)
         if (down) alone = 0
+        if (down && paused) still = now()
         // Among the buttons
         if (button >= 0 && after == 0L) when (event.keyCode) {
             KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
@@ -545,22 +663,29 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
                 !down && !held && event.eventTime - event.downTime < 2000 && isFocused -> press()
             }
             KeyEvent.KEYCODE_MENU -> if (!down) around.menu(p)
-            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> if (down) if (p.live) { if (event.repeatCount == 0) around.channels() } else jump(-1, event.repeatCount)
-            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> if (down) if (p.live) { if (event.repeatCount == 0) around.lastChannel() } else jump(1, event.repeatCount)
-            KeyEvent.KEYCODE_DPAD_DOWN -> if (down && event.repeatCount == 0) if (p.live) step(p, true) else toButtons()
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> if (down) if (p.live && !moves(p, event.keyCode == KeyEvent.KEYCODE_MEDIA_REWIND)) { if (event.repeatCount == 0) around.channels() } else jump(-1, event.repeatCount)
+            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> if (down) if (p.live && !moves(p, event.keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD)) { if (event.repeatCount == 0) around.lastChannel() } else jump(1, event.repeatCount)
+            KeyEvent.KEYCODE_DPAD_DOWN -> if (down && event.repeatCount == 0) if (p.live && !aside(p)) step(p, true) else toButtons()
             KeyEvent.KEYCODE_LAST_CHANNEL -> if (down && p.live && event.repeatCount == 0) around.lastChannel()
             KeyEvent.KEYCODE_GUIDE -> if (!down && p.live) around.channels()
-            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_MEDIA_PREVIOUS -> if (down && event.repeatCount == 0) step(p, false)
+            // One key too many must not lose what is paused.
+            KeyEvent.KEYCODE_DPAD_UP -> if (down && event.repeatCount == 0) if (aside(p)) show() else step(p, false)
+            KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_MEDIA_PREVIOUS -> if (down && event.repeatCount == 0) step(p, false)
             KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_MEDIA_NEXT -> if (down && event.repeatCount == 0) step(p, true)
-            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> if (down && event.repeatCount == 0) press()
-            KeyEvent.KEYCODE_MEDIA_PLAY -> if (down && paused) press()
-            KeyEvent.KEYCODE_MEDIA_PAUSE -> if (down && !paused) press()
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> if (down && event.repeatCount == 0) playPause(p)
+            KeyEvent.KEYCODE_MEDIA_PLAY -> if (down && paused) playPause(p)
+            KeyEvent.KEYCODE_MEDIA_PAUSE -> if (down && !paused) playPause(p)
             KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> if (!down && !event.isCanceled) around.back(after > 0)
             KeyEvent.KEYCODE_MEDIA_STOP -> if (!down && !event.isCanceled) around.close(after > 0)
             else -> return super.dispatchKeyEvent(event)
         }
         return true
     }
+
+    /** `own` is a key that is only for moving. */
+    private fun moves(p: Play, own: Boolean) = aside(p) || own && kept
+
+    private fun playPause(p: Play) = if (p.live && message.isEmpty()) pauseLive(p) else press()
 
     private fun show() {
         until = now() + if (button >= 0) 10_000 else 5000
@@ -581,6 +706,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         val e = engine
         buttons = listOfNotNull(
             if (p.past) "Go to live" to { toLive(p) } else null,
+            if (p.live && (paused || (keeps(p)?.behind ?: 0) > 0)) "Go to live" to { goLive(p) } else null,
             skip?.let { it.name to { skipIt() } },
             if (p.next.isNotEmpty()) "Next episode" to { around.beside(p, true) } else null,
             if (p.earlier) "Earlier episode" to { around.beside(p, false) } else null,
@@ -717,11 +843,12 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             return reopen()
         }
         if (p.live) {
-            if (shown) until = 0
+            if (pauses == 0) { if (shown) until = 0 } else if (paused || shown && steering) pauseLive(p) else steering = true
             return
         }
         if (engine == null || good == 0L) return
         paused = !paused
+        still = now()
         engine?.pause(paused)
         remember()
     }
@@ -732,21 +859,24 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         val p = play ?: return
         if (after > 0) return
         show()
-        if (p.live || good == 0L || length <= 0) return
+        val k = keeps(p)
+        if (good == 0L || (if (p.live) !kept || k == null else length <= 0)) return
+        // Already there.
+        if (k != null && way > 0 && target < 0 && k.behind == 0L) return
         // A held key repeats some 20 times a second, which is too fast to follow.
         if (repeat == 0) steps = 0 else if (now() - stepped < 200) return
         stepped = now()
         val by = if (steps++ < 5) 10_000 else if (steps < 20) 30_000 else 60_000
         val from = if (target >= 0) target else position
         // A programme of the past may still be on, and then ends at the live moment for now.
-        target = (from + way * by).coerceIn(0, maxOf(0, minOf(length - 5000, aired(p)?.most ?: length)))
+        target = if (k != null) (from + way * by).coerceIn(k.oldest, maxOf(k.oldest, k.length)) else (from + way * by).coerceIn(0, maxOf(0, minOf(length - 5000, aired(p)?.most ?: length)))
         jumped = 0
         main.removeCallbacks(go)
         main.postDelayed(go, 500)
     }
 
     private val go = Runnable {
-        if (target >= 0 && play?.past == true) {
+        if (target >= 0 && (play?.past == true || play?.live == true)) {
             reopen(target)
         } else if (target >= 0) {
             position = target
@@ -763,6 +893,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         return when {
             message.isNotEmpty() -> message
             told.isNotEmpty() && time < telling -> told
+            paused && play?.live == true -> play?.let(::keeps)?.paused ?: "Paused"
             (engine?.first ?: 0) == 0L -> {
                 val s = (engine?.waited ?: 0) / 1000
                 val slow = if (s >= 15) "The provider has not answered yet" else "Connecting…"
@@ -777,6 +908,12 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         private val box = RectF()
 
         override fun onDraw(c: Canvas) {
+            paint(c)
+            // A picture that stands still for long can stay in some screens.
+            if (paused && now() - still > 180_000) c.drawColor(0xB8000000.toInt())
+        }
+
+        private fun paint(c: Canvas) {
             val p = play ?: return
             val e = engine
             val time = now()
@@ -785,7 +922,10 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             if (until <= time) button = -1
             val shown = say.isNotEmpty() || paused || target >= 0 || time <= until
             val dozing = if (sleep > 0 && sleep - time < 60_000) "The sleep timer stops this in ${(sleep - time) / 1000 + 1} s" else ""
-            val on = now
+            val k = keeps(p)
+            val timed = k != null && aside(p)
+            // The guide tells what is on now, and that is not what is shown.
+            val on = now.takeIf { !timed }
             val choosing = button >= 0
             val aired = aired(p)
             // What a channel shows is told here, too, so that nobody has to look for it.
@@ -809,7 +949,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             box.set(0f, height - high, width.toFloat(), height.toFloat())
             look.fill(c, box, 0xE6121214.toInt(), 0f)
             var y = height - high + 30 * dp
-            val end = if (p.live) "" else if (length > 0) "${clock(if (target >= 0) target else position)} / ${clock(length)}" else clock(position)
+            val end = if (p.live) (if (k != null && timed) "−${clock(maxOf(0, k.length - (if (target >= 0) target else position)))}" else "") else if (length > 0) "${clock(if (target >= 0) target else position)} / ${clock(length)}" else clock(position)
             val taken = look.textEnd(c, width - side, y, end, 18f, WHITE)
             var x = side
             if (paused || say.isEmpty() && !p.live) {
@@ -818,11 +958,12 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             }
             // Nobody should take it for the live picture.
             if (p.live || aired != null) {
-                val word = if (p.live) "LIVE" else "CATCH-UP"
+                val late = k != null && k.late.isNotEmpty()
+                val word = if (late) k!!.late else if (p.live) "LIVE" else "CATCH-UP"
                 val wide = look.width(word, 14f, true) + 16 * dp
                 box.set(x, y - 12 * dp, x + wide, y + 12 * dp)
-                look.fill(c, box, if (p.live) look.alert else look.accent, 5f)
-                look.textMiddle(c, box.centerX(), y, word, 14f, if (p.live) WHITE else look.ink, true)
+                look.fill(c, box, if (p.live && !late) look.alert else look.accent, 5f)
+                look.textMiddle(c, box.centerX(), y, word, 14f, if (p.live && !late) WHITE else look.ink, true)
                 x += wide + 12 * dp
             }
             look.text(c, x, y, width - side - x - taken - 20 * dp, if (p.live && on != null) on.title else p.title, 21f, WHITE, true)
@@ -832,6 +973,8 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
                 look.progress(c, side, y + 20 * dp, width - side, on.part, look.glow, 0xFF4A4A4E.toInt(), 4f)
                 if (told > 0) look.lines(c, side, y + 34 * dp, width - 2 * side, on.text, 15f, WHITE, 3)
                 y += told
+            } else if (k != null && timed) {
+                look.progress(c, side, y + 24 * dp, width - side, ((if (target >= 0) target else position) - k.oldest) / maxOf(1, k.length - k.oldest).toFloat(), look.glow, 0xFF4A4A4E.toInt(), 4f)
             } else if (!p.live && length > 0) {
                 val at = (if (target >= 0) target else position) / length.toFloat()
                 val back = 0xFF4A4A4E.toInt()
@@ -855,7 +998,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             }
             val about = e?.about() ?: ""
             val state = listOf(e?.name ?: "", about, if (first > 0) "first picture after ${first / 100 / 10.0} s" else "", memory).filter { it.isNotEmpty() }.joinToString("  ·  ")
-            val tell = say.ifEmpty { dozing }.ifEmpty { aired?.let { "${it.note}.  ◀ ▶ skip,  ▼ more" } ?: "" }
+            val tell = say.ifEmpty { dozing }.ifEmpty { aired?.let { "${it.note}.  ◀ ▶ skip,  ▼ more" } ?: if (timed) "◀ ▶ skip,  OK pause,  ▼ more" else if (p.live && steering && pauses > 0) "OK pauses it" else "" }
             val said = if (tell.isEmpty()) 0f else look.text(c, side, y, width - 2 * side, tell, 16f, look.glow) + 24 * dp
             look.text(c, side + said, y, width - 2 * side - said, state, 13f, 0xFF85868A.toInt())
         }

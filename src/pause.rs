@@ -3,15 +3,12 @@ use crate::look;
 use crate::player_page::Playing;
 use crate::settings::{note, title};
 use crate::vlc::{Command, State, Status};
-use crate::{App, media};
+use crate::App;
 use eframe::egui::{Label, Ui};
 use ipanatv_core::rewind::{self, Mode, Now, Rewind};
 use ipanatv_core::{place, share};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
-
-/// So far behind it still counts as live, in milliseconds: every player is some seconds late.
-const LIVE: i64 = 20_000;
 
 impl Playing {
     /// What is kept of this channel, for the moment that is shown.
@@ -21,25 +18,8 @@ impl Playing {
 
     /// How far behind the live moment it is, in milliseconds, if that is worth telling.
     pub(crate) fn behind(&self, now: &Now) -> Option<i64> {
-        Some(now.length - self.target.map_or(self.position, |t| t.0)).filter(|b| *b >= LIVE)
+        now.behind(self.target.map_or(self.position, |t| t.0))
     }
-}
-
-/// "3 min behind live"
-pub(crate) fn behind_text(ms: i64) -> String {
-    if ms < 60_000 { format!("{} s behind live", ms / 1000) } else { format!("{} behind live", media::minutes(ms as f64 / 1000.0)) }
-}
-
-/// What a paused channel tells.
-pub(crate) fn paused_text(now: &Now) -> String {
-    if !now.lost.is_empty() {
-        return format!("Paused. Nothing more can be kept: {}", now.lost);
-    }
-    if now.left <= rewind::WARNING {
-        return format!("Paused. It plays on in {} s, because no more can be kept", now.left / 1000);
-    }
-    let problem = if now.problem.is_empty() { String::new() } else { format!(". {}", now.problem) };
-    format!("Paused, for up to another {}{problem}", media::minutes(now.left as f64 / 1000.0))
 }
 
 impl App {
@@ -113,7 +93,7 @@ impl App {
         let Some(now) = p.kept_now().filter(|_| p.kept.is_some() && p.good_since.is_some()) else { return };
         let ms = ms.clamp(now.oldest, now.length.max(now.oldest));
         // At the live moment already.
-        if ms > p.position && now.length - p.position < LIVE {
+        if ms > p.position && now.behind(p.position).is_none() {
             return;
         }
         let Some(place) = Rewind::the().jump(&p.key, p.position, ms) else { return };

@@ -90,6 +90,16 @@ object Core {
     external fun planned(playing: String): String
     external fun madeWay(id: Long)
     external fun source(key: String, url: String): String
+    // Pausing a channel. `kept`, `keptAt`, `begins` and `letGo` may be asked at any time.
+    /** 0 off, 1 it is kept from the pause on, 2 always. */
+    external fun pauses(): Int
+    external fun canHold(key: String): String
+    external fun hold(key: String, url: String): String
+    external fun toLive(key: String, url: String): String
+    external fun kept(key: String, position: Long): String
+    external fun keptAt(key: String, at: Long, to: Long): String
+    external fun begins(url: String): Long
+    external fun letGo()
     /** Follows a channel: 0 another begins, 1 it plays, 2 a wait is not its fault, 3 the connection was lost.
      *  `empty` is that of the engine.
      *  Returns 0, the milliseconds to fetch ahead from now on, or -1 if only a lighter one is a help. */
@@ -229,6 +239,20 @@ class Aired(s: String) {
     val note = f[0]
     val most = f[1].toLong()
     val channel = f[2]
+}
+
+/** What is kept of a channel, in milliseconds since that began. */
+class Kept(s: String) {
+    private val f = fields(s)
+    /** The live moment, and the first that is still there. */
+    val length = f[0].toLong()
+    val oldest = f[1].toLong()
+    /** How long it can be paused from now on. */
+    val left = f[2].toLong()
+    val paused = f[3]
+    /** How far behind the live moment it is, or 0, and that in words. */
+    val behind = f[4].toLong()
+    val late = f[5]
 }
 
 /** Where a skip leads: -1 is the next episode. */

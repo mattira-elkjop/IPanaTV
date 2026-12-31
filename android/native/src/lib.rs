@@ -1,6 +1,6 @@
 //! The core for the Android app: what `Core.kt` calls, and Android's safe for the key.
 #![cfg(target_os = "android")]
-use ipanatv_core::{accounts::{Account, Kind}, data::{self, Playlist}, drive::Step, finder, media::{Details, Flow, Help}, names::{self, Names}, net, phone::{Kind as Field, Phone}, portal, rates, recorder::Recorder, schedule::Schedule, secret::{self, Closed, Keeper}, store, tv::{self, About, Deed, Offer, Place, Play, Soon, Then, Tv}, now};
+use ipanatv_core::{accounts::{Account, Kind}, data::{self, Playlist}, drive::Step, finder, media::{Details, Flow, Help}, names::{self, Names}, net, phone::{Kind as Field, Phone}, portal, rates, recorder::Recorder, rewind::{self, Mode, Rewind}, schedule::Schedule, secret::{self, Closed, Keeper}, store, tv::{self, About, Deed, Offer, Place, Play, Soon, Then, Tv}, now};
 use jni::objects::{GlobalRef, JByteArray, JClass, JFloatArray, JLongArray, JObject, JObjectArray, JString, JValue};
 use jni::sys::{jboolean, jbyteArray, jfloat, jint, jintArray, jlong, jobjectArray, jstring};
 use jni::{JNIEnv, JavaVM};
@@ -382,10 +382,10 @@ export! {
 export! {
     /// The colours: background, panel, raised, line, text, muted, accent, accent as a line, on the accent, alert, accent over the picture. Then the size of everything in percent.
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_colours(env) -> jintArray, or NOTHING, {
-        let (c, size) = with(|tv| (tv.colours(), tv.size()));
+        let (c, size, hand) = with(|tv| (tv.colours(), tv.size(), tv.lib.settings.hand));
         let all = [c.bg, c.panel, c.raised, c.line, c.text, c.muted, c.accent, c.accent_line, c.ink, c.alert, c.on_picture()];
         let all = all.map(|[r, g, b]| i32::from_be_bytes([255, r, g, b]));
-        numbers(&env, &all.into_iter().chain([(size * 100.0).round() as i32]).collect::<Vec<_>>())
+        numbers(&env, &all.into_iter().chain([(size * 100.0).round() as i32, hand as i32]).collect::<Vec<_>>())
     }
 }
 
@@ -670,6 +670,11 @@ export! {
         with(|tv| {
             tv.places = places;
             tv.settle_plans();
+            // What is paused is kept there too, if nothing else was chosen.
+            tv.lib.pause_place = tv.places.first().map(|p| p.1.clone()).unwrap_or_default();
+            // Something is left from before if the app was ended while it kept a channel.
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            ONCE.call_once(|| tv.lib.clean_pause());
         })
     }
 }
@@ -752,6 +757,74 @@ export! {
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_source(env, key: JString, url: JString) -> jstring, or NOTHING, {
         let [key, url] = [key, url].map(|s| text(&mut env, &s));
         give(&env, &with(|tv| tv.source(&key, &url)))
+    }
+}
+
+export! {
+    /// Whether channels can be paused: 0 no, 1 from the pause on, 2 they are always kept.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_pauses(_env) -> jint, or 0, {
+        with(|tv| match tv.lib.settings.rewind { Mode::Off => 0, Mode::Pause => 1, Mode::Both => 2 })
+    }
+}
+
+export! {
+    /// Why this channel can't be paused, or nothing.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_canHold(env, key: JString) -> jstring, or NOTHING, {
+        let key = text(&mut env, &key);
+        give(&env, &with(|tv| tv.lib.can_hold(&key).err().unwrap_or_default()))
+    }
+}
+
+export! {
+    /// Keeps a paused channel from now on. The player must have let go of the connection. Returns what is wrong.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_hold(env, key: JString, url: JString) -> jstring, or NOTHING, {
+        let [key, url] = [key, url].map(|s| text(&mut env, &s));
+        give(&env, &with(|tv| tv.hold(&key, &url).err().unwrap_or_default()))
+    }
+}
+
+export! {
+    /// The address of a channel at the live moment, after it was paused.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_toLive(env, key: JString, url: JString) -> jstring, or NOTHING, {
+        let [key, url] = [key, url].map(|s| text(&mut env, &s));
+        give(&env, &with(|tv| tv.to_live(&key, &url)))
+    }
+}
+
+export! {
+    /// What is kept of a channel while this moment of it is watched: the live moment, the first that is
+    /// there, how long it can be paused, all in milliseconds, what to tell when it is paused, how far
+    /// behind it is, or 0, and that in words. Nothing if it is not kept. It never waits for the lists.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_kept(env, key: JString, position: jlong) -> jstring, or NOTHING, {
+        let key = text(&mut env, &key);
+        let now = Rewind::the().now(&key, position);
+        give(&env, &now.map_or(String::new(), |n| {
+            let behind = n.behind(position);
+            fields([&n.length.to_string(), &n.oldest.to_string(), &n.left.to_string(), &n.paused(), &behind.unwrap_or(0).to_string(), &behind.map_or(String::new(), rewind::behind_text)])
+        }))
+    }
+}
+
+export! {
+    /// The address for another moment of what is kept, and which one that is. Or nothing.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_keptAt(env, key: JString, at: jlong, to: jlong) -> jstring, or NOTHING, {
+        let key = text(&mut env, &key);
+        give(&env, &Rewind::the().jump(&key, at, to).map_or(String::new(), |p| fields([&p.url, &p.from.to_string()])))
+    }
+}
+
+export! {
+    /// The moment that an address begins with, or -1 if it does not lead to what is kept.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_begins(env, url: JString) -> jlong, or -1, {
+        let url = text(&mut env, &url);
+        Rewind::the().begins(&url).unwrap_or(-1)
+    }
+}
+
+export! {
+    /// The channel was left: nothing of it is kept.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_letGo(_env) -> (), or (), {
+        Rewind::the().end()
     }
 }
 
@@ -1122,6 +1195,7 @@ export! {
 export! {
     /// Shares what was done last, before Android may end the app. This waits a moment for it.
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_lastCall(_env) -> (), or (), {
+        Rewind::the().end_now(Duration::from_secs(1));
         with(|tv| if tv.sync.on() { tv.sync.last_call(&mut tv.lib, Duration::from_secs(3)) });
     }
 }

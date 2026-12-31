@@ -166,6 +166,13 @@ private const val GREEN = 0xFF2F9E5B.toInt()
 /** How large everything is, from the settings. Views take it when they are made. */
 var size = 1f
 
+/** The device is used by touch, as phones and tablets are, and not with a remote control. */
+var touch = false
+
+/** The core and the pages speak of a remote control. */
+fun worded(s: String) = if (!touch) s else s.replace("Hold OK on", "Press and hold").replace("Holding OK on", "Pressing and holding").replace("holding OK on", "pressing and holding")
+    .replace("Hold OK", "Press and hold").replace("Press OK on its name", "Tap its name").replace("Press OK", "Tap").replace("press OK", "tap here").replace("Press Back", "Go back")
+
 /** The PC app's own icons, `src/icons.rs`, on a field of 24 by 24: lines, closed and full shapes, and
  *  boxes with the radius of their corners. */
 enum class Icon(shape: String) {
@@ -184,7 +191,13 @@ enum class Icon(shape: String) {
     TICK("L 7.5 12.3 10.7 15.6 16.6 8.8"),
     /** What was on can be watched again. */
     AGAIN("L 4 12 4.4 9.5 5.5 7.3 7.3 5.5 9.5 4.4 12 4 14.5 4.4 16.7 5.5 18.5 7.3 19.6 9.5 20 12 19.6 14.5 18.5 16.7 16.7 18.5 14.5 19.6 12 20 9.5 19.6 7.3 18.5 5.5 16.7; L 1.5 9.5 4 12.5 6.8 9.8; L 12 7.5 12 12 15 14"),
-    RIGHT("L 10 7 15 12 10 17");
+    RIGHT("L 10 7 15 12 10 17"),
+    BACK("L 15 5 8 12 15 19"),
+    MORE("O 12 5 0.8; O 12 12 0.8; O 12 19 0.8"),
+    PREVIOUS("L 18 6 9 12 18 18 18 6; L 6 6 6 18"),
+    NEXT("L 6 6 15 12 6 18 6 6; L 18 6 18 18"),
+    /** The picture in a small window over other apps. */
+    WINDOW("B 3 5 18 14 2; B 12 11.5 6.5 5 1");
 
     val full = shape.startsWith("F")
     val path = Path().apply {

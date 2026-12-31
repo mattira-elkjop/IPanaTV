@@ -3,6 +3,7 @@
 //! allows, in small files at a place of the user's choice. The player gets it from there, so there is
 //! still one connection only. It is deleted when the channel is left.
 use crate::accounts::escape;
+use crate::media::minutes;
 use crate::place::{self, Eye, Pen};
 use crate::recorder::{self, AT_ONCE, Awake, Recorder, Source, Stop, Taker, disk, lock};
 use crate::stream::{PACKET, Stream};
@@ -61,6 +62,33 @@ pub struct Now {
     pub problem: String,
     /// Why nothing can be kept any more, or nothing.
     pub lost: String,
+}
+
+/// So far behind it still counts as live, in milliseconds: every player is some seconds late.
+const LIVE: i64 = 20_000;
+
+impl Now {
+    /// How far behind the live moment this is, in milliseconds, if that is worth telling.
+    pub fn behind(&self, at: i64) -> Option<i64> {
+        Some(self.length - at).filter(|b| *b >= LIVE)
+    }
+
+    /// What a paused channel tells.
+    pub fn paused(&self) -> String {
+        if !self.lost.is_empty() {
+            return format!("Paused. Nothing more can be kept: {}", self.lost);
+        }
+        if self.left <= WARNING {
+            return format!("Paused. It plays on in {} s, because no more can be kept", self.left / 1000);
+        }
+        let problem = if self.problem.is_empty() { String::new() } else { format!(". {}", self.problem) };
+        format!("Paused, for up to another {}{problem}", minutes(self.left as f64 / 1000.0))
+    }
+}
+
+/// "3 minutes behind live"
+pub fn behind_text(ms: i64) -> String {
+    if ms < 60_000 { format!("{} s behind live", ms / 1000) } else { format!("{} behind live", minutes(ms as f64 / 1000.0)) }
 }
 
 /// What a player is to open, and which moment that begins with.
