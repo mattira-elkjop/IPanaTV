@@ -281,7 +281,11 @@ def pausing(n):
     keys(RIGHT, wait=0.8)
     keys(OK, wait=1.5)
     keys(*[UP] * 3, *[DOWN] * n, OK, wait=0.5)
-    see(('Off', 'Pause only', 'Pause and rewind')[n])
+    # The value of the chosen line is hard to read, so another one is chosen.
+    keys(DOWN, wait=0.8)
+    see(('Off', r'Pause only(?! writes)', 'Pause and rewind')[n])
+    keys(BACK, wait=1)
+    to_channels()
 
 
 def kept():
