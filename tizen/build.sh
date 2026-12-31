@@ -7,7 +7,7 @@ out=${1:-tizen/out}
 mkdir -p "$out/app"
 # The names of the folders of whoever builds it are not in the file.
 export RUSTFLAGS="--remap-path-prefix=$PWD=. --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo"
-cargo build -p ipanatv-tizen --target wasm32-wasip1 --profile tizen
+cargo build --locked -p ipanatv-tizen --target wasm32-wasip1 --profile tizen
 raw=target/wasm32-wasip1/tizen/ipanatv_tizen.wasm
 # TVs from 2020 have an engine from 2018, which knows only the first form of WebAssembly.
 tools=${BINARYEN:-$out/tools}
@@ -22,6 +22,7 @@ version=$(sed -n '/^name = "ipanatv"/{n;s/version = "\(.*\)"/\1/p}' Cargo.toml)
 rm -rf "$out/app"
 cp -r tizen/app "$out/app"
 cp "$out/core.wasm" "$out/app/"
+cargo run -q --locked -p ipanatv-core --example licences -- wasm32-wasip1 ipanatv-tizen "$out/app/licences.txt"
 sed -i "s/VERSION/$version/" "$out/app/config.xml"
 echo "{\"version\": \"$version\"}" > "$out/app/version.json"
 file=$PWD/$out/IPanaTV-Samsung-$version.wgt

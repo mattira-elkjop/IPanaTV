@@ -15,9 +15,17 @@ Everything must keep to the rules in `CLAUDE.md`: private, light, and with nothi
   - An address short enough to type with a remote control, or a QR code, for the TV versions
   - Samsung: with a free installer for a phone or a computer, see [the findings](#getting-it-to-people)
   - LG: its developer mode ends after a while and the app is then removed, unless it is renewed in time. How long is told differently, from 50 to 1000 hours. This would have to be said plainly
+- **Install on an Android TV from the phone or the PC**, in the same Wi-Fi, the way it is done for Samsung TVs. Then everyone begins with the app on a phone, tablet or PC, and needs no downloader and no typed address on the TV
+  - Android's own way (ADB) is what Samsung's comes from, so the connection in the Samsung installer can be used again. No account, no certificate, nothing to renew. It is needed once: later versions install themselves
+  - The user turns on developer mode and debugging on the TV once. Older Android TVs and Fire TV sticks listen on port 5555 and ask on the screen. Newer ones, such as Google TV devices, want a pairing code of six digits over an encrypted connection (SPAKE2 and TLS, found by mDNS), which is more work
+  - Afterwards the app reminds to turn debugging off again
+  - To check first: which devices still listen on 5555, and Amazon's newest sticks, which do not run Android and take no APK
+  - It comes after the Samsung installer has worked on a real TV: first in the phone app, then in the one for Windows
+  - With only an iPhone it stays with the short address or QR code on the project's page, because a web page can't connect to a TV like this
 - **A page of the project, built together with the README**, for people who aren't used to GitHub. On GitHub Pages: free, and nothing else to run or trust
   - One part for each device: Windows, Android TV, phones and tablets, Samsung TV. Each has one download button, which always leads to the newest version, and a few steps with pictures. The page puts the device that opens it first
   - A short address and a QR code, because a TV has no comfortable browser
+  - The part for Android TV, here and in the README, lists every way to get the app onto the TV, the easiest first: from the app on a phone, tablet or PC in the same Wi-Fi (once that is built), then the short address or QR code for those who have only an iPhone, then a USB stick. Each says which devices it works for
   - It states that IPanaTV is only a player without any content, and has no cookies, no counting of visitors and nothing from other servers
   - The files come from the releases, so there is one place to publish. It needs files with a name that stays the same, or a small file that tells the newest one
   - The owner has to turn Pages on once in the repository's settings

@@ -444,6 +444,8 @@ const FOLDERS: &str = "Add to my categories";
 const OFF: &str = "+  ";
 const ON: &str = "✓  ";
 const RECORD: &str = "Record";
+/// An app in the web engine of a TV can't: it has no disk for it, and does nothing while it is closed.
+const RECORDS: bool = !cfg!(target_family = "wasm");
 const KEPT: [&str; 7] = [BEGIN, RECORD, PAST, VOLUME, GUIDE, TIMES, FOLDERS];
 
 /// All that the guide can be moved by, in minutes.
@@ -1452,6 +1454,9 @@ impl Tv {
     }
 
     fn record_offers(&self, item: usize) -> Vec<Offer> {
+        if !RECORDS {
+            return vec![];
+        }
         let ends = self.lib.record_ends(&self.guide, item);
         if self.lib.recorder.records(&self.lib.key_of(Row::Item(item))) {
             let more = ends.into_iter().map(|(name, until, _)| Offer { name, what: Deed::RecordUntil(until) }).collect();
@@ -1916,6 +1921,7 @@ impl Tv {
             offer(if on { "Cancel reminder" } else { "Remind me when it starts" }, Deed::Remind(item, title.into(), start));
             match self.lib.schedule.of(&self.lib.key_of(Row::Item(item)), start) {
                 Some(id) => offer("Don't record", Deed::Unplan(id)),
+                None if !RECORDS => {}
                 None => offer("Record", Deed::Plan { item, title: title.into(), start, stop, sure: false }),
             }
         } else if self.lib.can_replay(item, start, time) {
@@ -2052,8 +2058,11 @@ impl Tv {
                 all.push(more(PAST, list));
             }
         }
-        let loud = self.lib.volume_of(&key);
-        all.push(more(VOLUME, LOUD.iter().map(|v| Offer { name: format!("{}{v} %", if *v == loud { "✓  " } else { "" }), what: Deed::Volume(key.clone(), *v) }).collect()));
+        // The player of such a TV has no volume of its own.
+        if !cfg!(target_family = "wasm") {
+            let loud = self.lib.volume_of(&key);
+            all.push(more(VOLUME, LOUD.iter().map(|v| Offer { name: format!("{}{v} %", if *v == loud { "✓  " } else { "" }), what: Deed::Volume(key.clone(), *v) }).collect()));
+        }
         let mut names = vec![Offer { name: "Same as playlist".into(), what: Deed::GuideName(key.clone(), None) }, ask("Search by name…", Asked::Channel(n))];
         names.extend(self.guide_offers(n, "").into_iter().take(20));
         all.push(more(GUIDE, names));

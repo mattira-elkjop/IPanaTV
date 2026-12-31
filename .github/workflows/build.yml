@@ -33,7 +33,7 @@ jobs:
           retention-days: 1
   # A version that has no release yet gets one.
   release:
-    needs: [windows, cloud, android]
+    needs: [windows, cloud, android, samsung]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
@@ -50,6 +50,10 @@ jobs:
         with:
           name: IPanaTV-Android
           path: tv
+      - uses: actions/download-artifact@v8
+        with:
+          name: IPanaTV-Samsung
+          path: samsung
       # An ID that Google does not know would leave everyone without the sync. This begins a sign-in, which
       # nobody finishes: waiting for the user is the right answer, and only a good ID and secret get it.
       - env:
@@ -72,7 +76,7 @@ jobs:
           printf '\n**"Windows protected your PC"?** The app has no paid signature, so Windows warns the first time. Choose **More info**, then **Run anyway**. To avoid the message, right-click the zip file before unpacking it, choose **Properties** and tick **Unblock**.\n' >> notes.md
           tv="IPanaTV-TV-$version.apk"
           mv tv/app-universal-release.apk "$tv"
-          gh release create "v$version" "dist/IPanaTV-$version.zip" "$tv" --target "$GITHUB_SHA" --title "IPanaTV $version" --notes-file notes.md
+          gh release create "v$version" "dist/IPanaTV-$version.zip" "$tv" "samsung/IPanaTV-Samsung-$version.wgt" --target "$GITHUB_SHA" --title "IPanaTV $version" --notes-file notes.md
   # The same steps as a Claude Code cloud session, so that those keep working.
   cloud:
     runs-on: ubuntu-latest
@@ -84,6 +88,33 @@ jobs:
       - run: cargo build --locked --target x86_64-pc-windows-gnu
       # The part that every system shares, as Android will use it.
       - run: cargo test --locked -p ipanatv-core
+  # The app for Samsung TVs. It has no signature: whoever installs it signs it with a certificate of their own.
+  samsung:
+    runs-on: ubuntu-latest
+    env:
+      IPANATV_GOOGLE_ID: ${{ github.event_name != 'pull_request' && secrets.GOOGLE_ID || '' }}
+      IPANATV_GOOGLE_SECRET: ${{ github.event_name != 'pull_request' && secrets.GOOGLE_SECRET || '' }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          rustup target add wasm32-wasip1
+          ./tizen/build.sh
+      - run: |
+          npm install --silent --no-save --prefix "$RUNNER_TEMP/browser" playwright
+          export NODE_PATH="$RUNNER_TEMP/browser/node_modules" CHANNEL=chrome
+          node tizen/test/player.test.js
+          node tizen/test/app.test.js --shots=pictures
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: samsung-pictures
+          path: pictures/*.png
+          retention-days: 7
+      - uses: actions/upload-artifact@v7
+        with:
+          name: IPanaTV-Samsung
+          path: tizen/out/*.wgt
+          retention-days: 14
   # The app for Android TV. It is signed with the permanent key when the repository has that as secrets
   # (ANDROID_KEY: the PKCS12 file in base64, ANDROID_KEY_PASSWORD), and with a passing one otherwise,
   # which does not install over a released version.

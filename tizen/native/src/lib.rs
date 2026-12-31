@@ -94,7 +94,9 @@ fn play(tv: &Tv, p: Option<Play>) -> String {
 }
 
 /// What a web app can't do is left out of the settings, by its heading.
-const NOT_HERE: [&str; 3] = ["Pause live TV", "Recordings", "Backup file"];
+const NOT_HERE: [&str; 2] = ["Pause live TV", "Recordings"];
+/// The same for single settings: the remote control is all there is, and the TV's player decides the rest.
+const NOR: [&str; 3] = ["Controls", "Skip intro button", "Match TV refresh rate to video"];
 
 fn answer(app: &mut App, what: &str, with: &[&str]) -> String {
     let word = |n: usize| with.get(n).copied().unwrap_or("");
@@ -242,7 +244,7 @@ fn answer(app: &mut App, what: &str, with: &[&str]) -> String {
                 if s.value.is_none() {
                     left_out = NOT_HERE.contains(&s.name);
                 }
-                if left_out { "\u{1f}".into() } else { s.value.as_ref().map_or(s.name.to_string(), |v| fields([s.name, v, s.help, s.more()])) }
+                if left_out || NOR.contains(&s.name) { "\u{1f}".into() } else { s.value.as_ref().map_or(s.name.to_string(), |v| fields([s.name, v, s.help, s.more()])) }
             }).collect::<Vec<String>>().join(NEXT)
         }
         "change" => then(Some(tv.change(row(0)))),
@@ -260,6 +262,12 @@ fn answer(app: &mut App, what: &str, with: &[&str]) -> String {
                 Err(e) => fields([&e, ""]),
             }
         }
+        // The address of a missing cover, "0" if there surely is none, or nothing if it could not be asked.
+        "find" => match ipanatv_core::finder::About::from_text(word(0)).zip(tv.finds()).map(|(a, key)| ipanatv_core::finder::find(&a, &key)) {
+            Some(Ok(Some(link))) => link,
+            Some(Ok(None)) => "0".into(),
+            _ => String::new(),
+        },
         "askPin" => { tv.ask_pin(); String::new() }
         "question" => {
             let q = tv.question();

@@ -63,7 +63,7 @@
   // The core
 
   var Core = (function () {
-    var worker, waits = {}, next = 1, wasm = null, here = false, tries = 0;
+    var worker, waits = {}, next = 1, wasm = null, here = false, tries = 0, begun = false, instead = false;
     var core = { ask: ask, start: start, ready: function () {}, news: function () {}, broken: function () {}, lost: '' };
     function post(m) { if (worker) worker.postMessage(m); }
 
@@ -78,7 +78,11 @@
 
     function heard(m) {
       if (m.keep) return Safe.keep(m.keep);
-      if (m.ready) return core.ready(m.restored);
+      if (m.ready) {
+        begun = true;
+        if (instead) localStorage.setItem('engine', 'here');
+        return core.ready(m.restored);
+      }
       if (m.news) return core.news();
       if (m.unsaved) return core.unsaved(m.unsaved);
       if (m.lost) core.lost = m.lost;
@@ -92,18 +96,20 @@
         waits = {};
         if (worker && worker.terminate) worker.terminate();
         worker = null;
+        // A TV whose workers can't run it at all, or have no database.
+        if (!begun && !here) { instead = true; return start(); }
         core.broken(m.broken, ++tries < 3 && !m.files);
       }
     }
 
     function run(key) {
-      here = localStorage.getItem('engine') === 'here';
+      here = instead || localStorage.getItem('engine') === 'here';
       if (here) {
         // Some TVs may not let a worker ask other servers. Then the core runs beside the screen, which waits for it.
         var engine = Engine(function (m) { setTimeout(function () { heard(m); }, 0); });
         worker = { postMessage: function (m) { setTimeout(function () { engine.take(m); }, 0); } };
       } else {
-        worker = new Worker('core.js');
+        try { worker = new Worker('core.js'); } catch (e) { return heard({ broken: String(e) }); }
         worker.onmessage = function (e) { heard(e.data); };
         worker.onerror = function (e) { heard({ broken: String(e.message || 'The worker ended') }); };
       }
@@ -290,7 +296,24 @@
   // Drawing
 
   var images = {};
+  var sought = {}, wants = [], seeking = false;
+  // Covers that the playlist lacks are looked for one at a time, those on the screen first.
+  function seek() {
+    if (seeking || playing()) return;
+    var what = wants.pop();
+    if (!what) return;
+    seeking = true;
+    if (wants.length > 40) wants.splice(0, wants.length - 40);
+    Core.ask('find', what).then(function (link) {
+      sought[what] = link || '0';
+      if (/^https:/.test(link) && !settings) list.draw();
+      setTimeout(function () { seeking = false; seek(); }, 150);
+    });
+  }
   function picture(r) {
+    if (r.logo && !/^https?:/i.test(r.logo)) {
+      if (!sought[r.logo]) { sought[r.logo] = '0'; wants.push(r.logo); setTimeout(seek, 300); } else if (sought[r.logo] !== '0') r.logo = sought[r.logo];
+    }
     var e = el('div', 'picture'), letter = (r.title.match(/[A-Za-z0-9\u00c0-\uffff]/) || [''])[0].toUpperCase();
     e.appendChild(el('span', '', letter));
     if (/^https?:/i.test(r.logo) && images[r.logo] !== 'no') {
@@ -523,8 +546,9 @@
       name === 'Watch next' ? 'Nothing here yet. Hold OK on a movie or an episode to add it.' : 'Nothing here.';
     if (!count) empty(by('about')); else if (!by('about').firstChild) by('about').appendChild(el('h1', '', '\u00a0'));
     by('purpose').textContent = '';
-    rail.fill(PLACES.length, places[0], 1, 106 + 8, 8);
-    side.fill(sides.length, beside, 1, Math.round(80 * size), 4);
+    // Whoever is on the way to another place or category goes on from there.
+    rail.fill(PLACES.length, waiting && focused === rail ? rail.at : places[0], 1, 106 + 8, 8);
+    side.fill(sides.length, waiting && focused === side ? side.at : beside, 1, Math.round(80 * size), 4);
     fillList(count, at);
     status();
     about(0);
@@ -692,6 +716,13 @@
     focus(p);
     return p;
   }
+  function licences() {
+    var p = textPage(), x = new XMLHttpRequest();
+    p.el.style.fontSize = '27px';
+    x.open('GET', 'licences.txt');
+    x.onload = function () { if (menu === p) p.el.textContent = x.responseText.replace(/\f/g, '\n\n'); };
+    x.send();
+  }
   function openAbout(at, key, times, p) {
     p = p || textPage();
     Core.ask('about', at, key).then(function (s) {
@@ -814,7 +845,7 @@
       add(all, can);
     }
     parts.forEach(function (p) { e.appendChild(p.el); });
-    e.appendChild(el('p', 'wrong', problem));
+    e.appendChild(el('p', 'wrong', problem ? problem[0].toUpperCase() + problem.slice(1) + (/[.!?]$/.test(problem) ? '' : '.') : ''));
     page_(e);
     if (problem) f.go(2);
     focus(f);
@@ -834,7 +865,7 @@
   // the last part of its address, and four digits that only it knows.
   function fromPhone() {
     var card = el('div', 'card', '', el('h1', '', 'Get it from your phone'),
-      el('p', '', '1. In IPanaTV on your phone, open Settings, Backup and sync, and save a backup with your playlist logins.\n2. Choose “Send it to a Samsung TV”.\n3. Enter the number that the phone shows. Both must be in the same Wi-Fi.'));
+      el('p', '', 'In IPanaTV on your phone, open Settings, Samsung TV, and choose “Send playlists and history”. Then enter the number that the phone shows. Both must be in the same Wi-Fi.'));
     var wrong = el('p', 'wrong'), f;
     var parts = [typed('Number from the phone', '', false, true, get), button('OK', true, get)];
     function get() {
@@ -917,8 +948,9 @@
           s[3] ? { name: 'Use the next playlist', press: function () { message('Opening the playlist…'); Core.ask('other').then(function (e) { if (e) login(e, null, true); else build(); }); } } : null,
           { name: 'Remove this playlist', press: function () { Core.ask('removal').then(function (m) { showMenu('Remove this playlist?', offerEntries(m, 0), []); }); } },
         ],
-        'Backup and sync': [{ name: 'Restore a backup from your phone', help: 'Takes a backup that IPanaTV on your phone holds ready.', press: fromPhone }],
+        'Backup and sync': [{ name: 'Get playlists and history from your phone', help: 'Adds what IPanaTV on your phone has. Nothing on the TV is lost.', press: fromPhone }],
         'About': [
+          { name: 'Open source licences', press: licences },
           newer ? { name: 'IPanaTV ' + newer + ' is here', help: 'Install it with IPanaTV on your phone: Settings, Samsung TV.', press: function () {} } : null,
           until ? { name: '', value: 'This installation works until ' + new Date(until * 1000).toLocaleDateString() + (ending() ? '. Renew it with IPanaTV on your phone: Settings, Samsung TV.' : '') } : null,
           { name: '', value: ['IPanaTV ' + version, model(), 'engine ' + (navigator.userAgent.match(/Chrom\w*\/(\d+)/) || ['', '?'])[1] + ' ' + Core.where(), Safe.trouble()].filter(Boolean).join('  ·  ') },
