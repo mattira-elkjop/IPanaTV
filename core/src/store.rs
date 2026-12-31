@@ -200,6 +200,8 @@ pub struct Settings {
     pub recent: bool,
     /// Channels have their place in the list as a number in the TV guide. It can be typed.
     pub numbers: bool,
+    /// Tell when the playlist has something new that is followed. On this device.
+    pub tell_events: bool,
     /// The app begins with the channel that was watched last.
     pub start_last: bool,
     /// The screen takes the video's rate, on this device.
@@ -229,7 +231,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { accounts: vec![], active: String::new(), volume: 100, background: THEMES[0].1, accent: THEMES[0].2, size: 80, zoom: 100, compact: false, film_list: false, guide_view: false, subtitle: None, images: true, section: Section::Live, side: 0.42, live_buffer: 2.0, film_buffer: 10.0, refresh_hours: 12, next_episode: false, skip_intro: true, audio: None, sort: Sort::Playlist, descending: false, loved: Default::default(), find_covers: false, descriptions: true, tmdb_key: String::new(), ages: false, scores: false, omdb_key: String::new(), region: String::new(), update_check: true, update_auto: false, tidy_names: false, hide_new: false, recent: false, numbers: false, start_last: false, match_rate: false, other_player: String::new(), guide_shift: 0, record_folder: String::new(), share_folder: String::new(), shares: vec![], record_more: 5, record_before: 2, record_awake: false, pin: String::new(), lock_app: false, shared: false }
+        Self { accounts: vec![], active: String::new(), volume: 100, background: THEMES[0].1, accent: THEMES[0].2, size: 80, zoom: 100, compact: false, film_list: false, guide_view: false, subtitle: None, images: true, section: Section::Live, side: 0.42, live_buffer: 2.0, film_buffer: 10.0, refresh_hours: 12, next_episode: false, skip_intro: true, audio: None, sort: Sort::Playlist, descending: false, loved: Default::default(), find_covers: false, descriptions: true, tmdb_key: String::new(), ages: false, scores: false, omdb_key: String::new(), region: String::new(), update_check: true, update_auto: false, tidy_names: false, hide_new: false, recent: false, numbers: false, tell_events: false, start_last: false, match_rate: false, other_player: String::new(), guide_shift: 0, record_folder: String::new(), share_folder: String::new(), shares: vec![], record_more: 5, record_before: 2, record_awake: false, pin: String::new(), lock_app: false, shared: false }
     }
 }
 

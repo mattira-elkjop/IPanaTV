@@ -591,9 +591,10 @@ impl App {
         }
         let Some((Reminder { key, channel, title, start }, since)) = self.reminder.clone() else { return };
         let (look, mut done) = (self.look, since.elapsed() > Duration::from_secs(300));
-        egui::Area::new(egui::Id::unique("reminder")).anchor(egui::Align2::LEFT_BOTTOM, [84.0, -140.0]).order(egui::Order::Foreground).show(ctx, |ui| {
+        let (corner, off, wide) = if self.is_mini() { (egui::Align2::LEFT_TOP, [6.0, 6.0], 210.0) } else { (egui::Align2::LEFT_BOTTOM, [84.0, -140.0], 330.0) };
+        egui::Area::new(egui::Id::unique("reminder")).anchor(corner, off).order(egui::Order::Foreground).show(ctx, |ui| {
             egui::Frame::popup(ui.style()).inner_margin(12).show(ui, |ui| {
-                ui.set_max_width(330.0);
+                ui.set_max_width(wide);
                 ui.add(Label::new(RichText::new(&title).font(bold(15.0)).color(look.text)).wrap());
                 ui.label(format!("{} on {channel}", if start <= now() { "Has begun".to_string() } else { format!("Begins {}", when(start, "%H:%M")) }));
                 ui.horizontal(|ui| {
@@ -609,6 +610,29 @@ impl App {
         });
         if done {
             self.reminder = None;
+        }
+    }
+
+    /// Tells of new events that are followed, beside the lists only, where it is in nobody's way.
+    pub(crate) fn events_toast(&mut self, ctx: &egui::Context) {
+        let Some((text, since)) = self.events.clone().filter(|_| self.reminder.is_none()) else { return };
+        let (look, mut done, mut show) = (self.look, since.elapsed() > Duration::from_secs(120), false);
+        egui::Area::new(egui::Id::unique("events")).anchor(egui::Align2::LEFT_BOTTOM, [84.0, -140.0]).order(egui::Order::Foreground).show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).inner_margin(12).show(ui, |ui| {
+                ui.set_max_width(330.0);
+                ui.add(Label::new(RichText::new(&text).color(look.text)).wrap());
+                ui.horizontal(|ui| {
+                    show = look::button(ui, &look, None, "Show", true).clicked();
+                    done |= show | look::button(ui, &look, None, "Dismiss", false).clicked();
+                });
+            });
+        });
+        if done {
+            self.events = None;
+        }
+        if show {
+            self.act(Act::Section(crate::data::Section::Live));
+            self.act(Act::Show(crate::View::Favourites));
         }
     }
 
@@ -661,6 +685,8 @@ impl App {
         crate::settings::note(ui, "Leaves out what stands around a name, such as the country before it and HD after it.");
         ui.checkbox(&mut self.settings.hide_new, "Hide new categories");
         crate::settings::note(ui, "A category that your provider adds later stays hidden until you show it, with Edit above the categories.");
+        ui.checkbox(&mut self.settings.tell_events, "Tell about new events that you follow");
+        crate::settings::note(ui, "A small note beside the lists when the playlist has been refreshed and has something new. Never over the video.");
         ui.checkbox(&mut self.settings.numbers, "Channel numbers in the TV guide");
         crate::settings::note(ui, "Small, below the name: the channel's place in the list. Typing the number goes to the channel.");
         ui.checkbox(&mut self.settings.recent, "Recent channels above the categories");

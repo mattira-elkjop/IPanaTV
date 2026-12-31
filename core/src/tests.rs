@@ -2245,6 +2245,17 @@ fn events_are_followed() {
     // It is saved. When the provider takes an event away it goes, and a new one comes by itself.
     tv.lib.picks = crate::store::AllPicks::load();
     let later = always.replace("Tennis 18:30", "Golf") + &live(5, "Events", "League: Greens - Reds (Sport 1)");
+    // It is told only if the user wants that, and once.
+    let more = |n: u32| data::parse_playlist(later.clone() + &(6..n).map(|n| live(n, "Events", &format!("Sport League extra{n}"))).collect::<String>());
+    tv.lib.take(Some(more(7)));
+    assert_eq!(tv.lib.take_events(), "");
+    tv.lib.settings.tell_events = true;
+    tv.take(more(8), "");
+    assert_eq!(tv.status()[1], "New in what you follow: Sport League extra7. See the favourites of Live");
+    tv.lib.take(Some(more(8)));
+    assert_eq!(tv.lib.take_events(), "");
+    tv.lib.settings.tell_events = false;
+    let _ = std::fs::remove_file(tv.lib.account.events_file());
     tv.lib.take(Some(data::parse_playlist(later)));
     assert_eq!(shown(&mut tv), ["4", "1", "2", "5"]);
     // Nothing on now: the entry stays, so that the words can still be changed.
@@ -3369,6 +3380,37 @@ fn details_of_a_stream() {
     assert_eq!(d.text(750_000.0), "1920 × 1080, 50 fps, H.264  ·  Dolby Digital 5.1  ·  6.0 Mbit/s");
     let d = media::Details { video: "video/hevc".into(), frames: 23.976, audio: "audio/new".into(), channels: 2, ..Default::default() };
     assert_eq!((d.text(0.0).as_str(), media::Details::default().text(0.0)), ("23.98 fps, HEVC  ·  NEW stereo", String::new()));
+}
+
+#[test]
+fn new_events_are_told_once() {
+    use crate::events::{Met, news};
+    use crate::store::Follow;
+    use crate::{now, when};
+    let (reds, golf) = (Follow::new("reds", ""), Follow::new("golf", ""));
+    let found = |all: &[(&str, &Follow)]| all.iter().map(|(n, f)| (n.to_string(), vec![(*f).clone()])).collect::<Vec<_>>();
+    let (mut met, t) = (Met::default(), now());
+    let at = |s: i64| when(t + s, "%Y-%m-%d %H:%M");
+    let none: Vec<String> = vec![];
+    // What is there when it is followed is no news, and neither is the same list again.
+    let first = found(&[("Reds v Blues", &reds)]);
+    assert_eq!((met.meet(&[reds.clone()], &first, t), met.meet(&[reds.clone()], &first, t + 60)), (none.clone(), none.clone()));
+    let kept = met.clone();
+    met.meet(&[reds.clone()], &first, t + 120);
+    assert_eq!(met, kept, "it would be written each time for nothing");
+    // The same channel under another name is a new event. One that is long over is not.
+    let (next, over) = (format!("Reds v Greens {}", at(7200)), format!("Reds v Old {}", at(-9 * 3600)));
+    assert_eq!(met.meet(&[reds.clone()], &found(&[(&next, &reds), (&over, &reds)]), t + 200), [next.clone()]);
+    // It goes for a moment and comes back, and something else is followed too.
+    assert_eq!(met.meet(&[reds.clone()], &[], t + 300), none);
+    let both = [reds.clone(), golf.clone()];
+    assert_eq!(met.meet(&both, &found(&[(&next, &reds), ("Golf Open", &golf)]), t + 400), none);
+    assert_eq!(met.meet(&both, &found(&[("Golf Masters", &golf), ("Reds v Pinks", &reds)]), t + 500), ["Golf Masters", "Reds v Pinks"]);
+    // Forgotten after two weeks.
+    met.meet(&both, &[], t + 15 * 86_400);
+    assert!(met.names.is_empty());
+    let names = |n: usize| ["A", "B", "C", "D"][..n].iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!([0, 1, 2, 4].map(|n| news(&names(n))), ["", "New in what you follow: A", "2 new in what you follow: A, and B", "4 new in what you follow: A, B, and 2 more"]);
 }
 
 #[test]

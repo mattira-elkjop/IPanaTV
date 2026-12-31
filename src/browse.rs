@@ -146,6 +146,7 @@ impl App {
         if !modal {
             self.update_toast(ui.ctx());
             self.reminder_toast(ui.ctx());
+            self.events_toast(ui.ctx());
             self.number_toast(ui.ctx());
         }
         if self.confirm_clear {

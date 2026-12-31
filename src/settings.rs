@@ -396,7 +396,7 @@ impl App {
         for (key, what) in [
             ("Enter", "Plays the chosen title, or opens a series"), ("Arrows", "Move in the lists"), ("Ctrl+K", "Search"), ("S", "Favourite"), ("W", "Watch next"),
             ("Backspace", "Back from a series"), ("F", "Full screen"), ("Space", "Pause"), ("← →", "10 seconds back, 30 forward"),
-            ("Page Up, Page Down", "Previous and next channel"), ("L", "The last channel"), ("1 2 3 …", "The channel with that number in the list"), ("I", "Skips the intro, recap or credits"), ("Esc", "Leaves full screen, or stops"),
+            ("M", "Mini player, above all other windows"), ("Page Up, Page Down", "Previous and next channel"), ("L", "The last channel"), ("1 2 3 …", "The channel with that number in the list"), ("I", "Skips the intro, recap or credits"), ("Esc", "Leaves full screen, or stops"),
             ("In full screen: Enter", "The list over the picture"), ("In full screen: ↑ ↓", "Volume"),
         ] {
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());

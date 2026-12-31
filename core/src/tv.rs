@@ -178,6 +178,7 @@ enum What {
     HideNew,
     Recent,
     Numbers,
+    Events,
     StartLast,
     /// What the app calls itself at the provider.
     Agent,
@@ -201,10 +202,10 @@ enum What {
 }
 
 /// The settings in their order, by page.
-const SETTINGS: [What; 47] = [
+const SETTINGS: [What; 48] = [
     What::Heading("Appearance"), What::Colours, What::Size, What::Covers, What::Details,
     What::Heading("Playback"), What::StartLast, What::Next, What::Intro, What::Buffer, What::Rate,
-    What::Heading("Channels and guide"), What::Tidy, What::Numbers, What::Recent, What::HideNew, What::Shift,
+    What::Heading("Channels and guide"), What::Tidy, What::Numbers, What::Recent, What::HideNew, What::Events, What::Shift,
     What::Heading("Covers and texts"), What::Images, What::Descriptions, What::Find, What::Ages, What::Region,
     What::Note("These need no account and no key. TVmaze, Wikipedia and Wikidata"), What::Note("are sent the names of titles that you look at, and nothing else."),
     What::Tmdb, What::Scores, What::Omdb,
@@ -549,6 +550,10 @@ impl Tv {
         // They name titles by their numbers in the earlier playlist.
         self.offers.clear();
         self.lib.take(Some(list));
+        let events = self.lib.take_events();
+        if !events.is_empty() {
+            self.note = format!("{events}. See the favourites of Live");
+        }
         if !matches!(self.lib.view, View::Show(_)) {
             self.back = None;
         }
@@ -2582,6 +2587,7 @@ impl Tv {
                 What::Tidy => "Short channel names",
                 What::HideNew => "Hide new categories",
                 What::Numbers => "Channel numbers, which can be typed",
+                What::Events => "Tell about new events that you follow",
                 What::Recent => "Recent channels above the categories",
                 What::StartLast => "Begin with the last channel",
                 What::Agent => "At the provider, the app calls itself",
@@ -2651,6 +2657,7 @@ impl Tv {
             What::Tidy => on(s.tidy_names),
             What::HideNew => on(s.hide_new),
             What::Numbers => on(s.numbers),
+            What::Events => on(s.tell_events),
             What::Recent => on(s.recent),
             What::StartLast => on(s.start_last),
             What::Agent => {
@@ -2701,6 +2708,7 @@ impl Tv {
             Some(What::Tidy) => (s.tidy_names, self.news) = (on, self.news + 1),
             Some(What::HideNew) => s.hide_new = on,
             Some(What::Numbers) => s.numbers = on,
+            Some(What::Events) => s.tell_events = on,
             Some(What::Recent) => s.recent = on,
             Some(What::StartLast) => s.start_last = on,
             Some(What::Rate) => s.match_rate = on,

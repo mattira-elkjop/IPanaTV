@@ -1,5 +1,15 @@
 # Changes
 
+## 1.20.0
+
+- **Mini player**: a small window with only the video, which stays above all others while you do something else. Its button is beside the one for full screen, or press **M**
+  - Drag it where you like and pull an edge or a corner to make it larger. It remembers that until you close the app. The buttons come when the mouse is over it
+  - **Esc** or a double-click brings the lists back, and **F** goes to full screen
+- **A notice about new events that you follow**, if you want it: Settings, **Channels and guide**, **Tell about new events that you follow**. When your provider has added something with the words that you follow, such as a new match, a small note says so after the playlist has been refreshed. Each event is told once, and never over the video. Off until you turn it on
+
+On Android TV also:
+- The notice about new events is here too, on the bottom line
+
 ## 1.19.0
 
 - **Record to a shared folder in your network**, such as one on a NAS, a router with a drive or another computer. Recordings, **Where they go…**, then **A folder in your network…**

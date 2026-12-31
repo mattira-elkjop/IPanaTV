@@ -5,18 +5,14 @@ Everything must keep to the rules in `CLAUDE.md`: private, light, and with nothi
 
 ## Everyday use
 - **Reminders while the app is closed**: now they come only while it is open
-- **A notice when a followed event appears** (following and sorting by time are built): it can only come when the playlist is refreshed. The owner is not sure that it would not annoy, so it would be off at first
-- **More from portals** (Stalker, Ministra; built in `core/src/portal.rs`, tried only with a made-up one): descriptions of films, programmes that have been on already, series of portals that list each episode by itself, and logins on top of the MAC address
-- **Mini player**: a small video window that stays on top
 - **Recording to cloud drives, and every episode of a series**: see [the plan](#plan-for-recording). Recording at once and planned, to a folder, USB drive or network share, is built
-- **Pause and rewind live TV** from a buffer on disk, as a choice. Normally a channel goes on at the live moment after a pause. Not decided, because of devices with little room:
-  - On pausing, the app says how long that can last ("You can pause for about 15 minutes") and counts down
-  - What has been watched is deleted first. Before the room runs out, it plays on by itself with a warning, and nothing unseen is thrown away
-  - A USB drive or a network share gives the room: HD takes about 2.3 GB an hour
-
-## Only if asked for
-These would send something to an outside service, or fit a TV better than a computer:
-- Watch history in Trakt (sends everything that is watched)
+- **Pause and rewind live TV** from a buffer on disk. Wanted by the owner, but only with limits that the user can set, so that a small USB stick or a Chromecast is not filled. Proposed, to be agreed on first:
+  - Off until it is turned on. The choices are how long it may reach back (15, 30, 60 or 120 minutes) and where: this device, a USB drive or a network share
+  - Whatever is chosen, some room is always left free: 1 GB or a tenth of the drive, whichever is more. If less than about ten minutes would fit, it is not offered, and the app says why
+  - What has been watched is deleted first. On pausing, the app says how long that can last ("You can pause for about 15 minutes") and counts down. Before the room runs out it plays on by itself with a warning, and nothing unseen is thrown away
+  - Deleted when the channel is left, and at the next start if the app was closed by force
+  - HD takes about 2.3 GB an hour. To write only from the moment of a pause spares the memory of a Chromecast, which wears out by writing; to rewind needs writing all the time, so that is a choice of its own
+  - One connection: the player reads what is written, as it does already while a channel is being recorded
 
 ## When the app is more or less finished
 - **Easy to install on every device, from here alone**. No app stores to begin with: their tests and reviews are a lot of work. The README is rewritten for people who have never installed an app by hand:
@@ -24,8 +20,8 @@ These would send something to an outside service, or fit a TV better than a comp
   - Below, step by step for each device, with pictures: how to get the file onto it, what to allow, what the warnings mean, and how it is updated. Without a keyboard or a computer wherever that is possible
   - GitHub's `releases/latest/download/<name>` always leads to the newest release, but only if the file has the same name in each. Now the version is in the names. Names such as `IPanaTV-Windows.zip` would do, and the installed Windows versions still find their updates by them
   - An address short enough to type with a remote control, or a QR code, for the TV versions
-  - Samsung: packages are `.wgt` for web apps and `.tpk` for others. A TV takes one only with a certificate that names that TV, in developer mode and from a computer, see [the findings](#findings-on-tizen). So everybody has to sign it for their own TV: to find out is whether a small guided tool can do that. Tizen Studio is large and has a licence of its own, so it is linked to, not kept here
-  - LG: to find out. Its developer mode is known to switch itself off after a while, which would have to be said plainly
+  - Samsung: with a free installer for a phone or a computer, see [the findings](#getting-it-to-people)
+  - LG: its developer mode ends after a while and the app is then removed, unless it is renewed in time. How long is told differently, from 50 to 1000 hours. This would have to be said plainly
 
 ## Plan for recording
 Asked for by the owner: a recording that has been started or scheduled must happen, whatever the device's own settings for sleep, automatic switching off and saving power are.
@@ -61,6 +57,7 @@ In this order: 1. recording at once to a folder or USB drive (**built**, in `cor
 ## Other devices
 Possible ports, not decided. Android has a plan. Tizen has been looked into, and comes after Android if at all:
 - **Android**: first of all what plugs into a TV and can install an Android app: Chromecast with Google TV, Google TV Streamer, Nvidia Shield, and boxes and sticks with Android. Then phones and tablets
+- **Phones and tablets**: the same APK as for the TV. The app looks at the device when it opens, and a setting can overrule that. The core, the player and the updates stay the same, and the TV keeps its screens. The phone gets its own: sections at the bottom, one column, gestures over the picture, turning, and picture-in-picture. Touch, holding and scrolling work in the lists already (`Lines.kt`). Most of the work is in `MainActivity.kt` and `PlayerView.kt`
 - **Tizen**: Samsung TVs. An Android stick in the TV gives the whole app without this work
 
 ### Plan for Android
@@ -85,7 +82,7 @@ Keeping the two apps in step:
 - The core owns the list of actions (`Act` in `main.rs` today), so that a new action stops both apps from building until each one handles it. UniFFI makes the Kotlin side of the core
 - A list of features marks each as both, PC only or Android only, with the reason. Add a rule about it to `CLAUDE.md` when the work begins
 - GitHub Actions builds both from the same commit, and makes a release only when both succeed
-- Probably PC only: video beside the lists, the mini player as a window, updates without a question. Probably Android only: moving by remote control, picture-in-picture, "Continue watching" on the TV's home screen (gives titles to the system's launcher, so off by default or not at all)
+- Probably PC only: video beside the lists, the mini player as a window (built), updates without a question. Probably Android only: moving by remote control, picture-in-picture, "Continue watching" on the TV's home screen (gives titles to the system's launcher, so off by default or not at all)
 
 What a trial showed:
 - About a third of the code has neither Windows nor window parts: `accounts.rs`, `data.rs`, `finder.rs`, `guide.rs`, `info.rs`, `media.rs`, `net.rs`, `order.rs`, `shows.rs` and `store.rs`. With `look.rs`, `icons.rs`, `images.rs` and the first half of `series.rs` it compiles for 64-bit and 32-bit Android. Not yet run on a device
@@ -129,10 +126,18 @@ What AVPlay can and cannot do:
 - Ways out, if AVPlay is not enough: read the subtitles from the file beside it, which may need a second connection that many providers do not allow. Or Samsung's WASM Player, where the app takes the stream apart itself: one connection and every kind of subtitle, but far more work
 - The trial: SRT, ASS and PGS in MKV, text in MP4, and a live channel with DVB subtitles, all made up for it. Also on, off, change of track, seeking and pause, on an old and a new TV
 
-Getting it to people, which is the hardest part:
-- Samsung's store: a new seller can publish only in the United States. Other countries need a partnership, approved by a content manager at Samsung
-- Outside the store: developer mode, a computer in the same network, a Samsung account, and a certificate that names each TV by its ID. The app's package cannot be installed from a USB stick
-- As on Android, an update needs the same author certificate as the first version
+#### Getting it to people
+Easier than thought at first, by what others do (December 2026, read and not tried):
+- **Without the store**: free installers do the hard part. The user turns on developer mode on the TV (Apps, type 12345), enters the address of the phone or computer, restarts the TV, and presses Install on the phone or computer. The installer finds the TV and makes its certificate, which mostly takes a free Samsung account
+  - [Apps2Samsung](https://github.com/Apps2Samsung/Apps2Samsung): Windows, macOS, Linux and Android phones, for TVs from 2015 on. It installs from a catalogue, a file, or a GitHub repository given as a source. Its [catalogue](https://github.com/Apps2Samsung/tizen-community-packages) takes open source apps by a pull request
+  - [TV Installer](https://github.com/sunic007/tvinstaller): an Android phone alone, and a reminder before the certificate ends. Small and new
+  - [TizenBrew](https://github.com/reisxd/TizenBrew): a host on the TV that loads web apps from the network, which then update by themselves. But the code is fetched anew, outside our control, and updates of the host have broken it. Not the first choice
+- So: a `.wgt` in each release, which these installers sign for the TV. Both the catalogue and our own repository as a source would do
+- An update needs the same author certificate as the first version, or the app and its data have to go first. The certificate also ends after a time. So sync or a backup matters more there than elsewhere
+- On some newer TVs developer mode does not open at first. Resetting Smart Hub, or unplugging the TV for a minute, has helped some
+- The app cannot be installed from a USB stick any more
+- **Samsung's store**: a new seller can publish only in the United States. Other countries need a partnership, approved by a content manager at Samsung, and each version is reviewed. Not the simplest way
+- In this order: 1. a small trial on a real TV, for subtitles, sound and speed, 2. the screens, 3. the installers
 
 ### To think through first
 - The window, `vlc.rs`, `secret.rs`, `overlay.rs` and `update.rs` are made anew for each system. Android has its Keystore in place of Windows' DPAPI

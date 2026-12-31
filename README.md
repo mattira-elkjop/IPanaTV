@@ -22,8 +22,8 @@ A light IPTV player for Windows 10 and 11 (64-bit). The VLC engine is included, 
 - The refresh rate of the screen matched to the video in full screen, if you turn it on
 - For providers that need it: what the app calls itself there (the User-Agent). And another player for what you would rather watch in one
 - Sorting by name, what was added last, year and what you watched last
-- The video plays beside the lists, or in full screen with the list over it
-- Follow events, such as the matches of your team, by the words in their names: they are among the favourites for as long as your provider lists them, the next one first
+- The video plays beside the lists, in full screen with the list over it, or in a small window that stays above all others
+- Follow events, such as the matches of your team, by the words in their names: they are among the favourites for as long as your provider lists them, the next one first. If you want, the app tells when there is a new one
 - Watch next: a mark for single films and episodes, which goes by itself when you have watched them to the end
 - Record a channel to a folder, a USB drive or a shared folder in your network, and watch it meanwhile with the same connection
 - Plan recordings from the TV guide or by time. The device may sleep: it is woken for them
@@ -82,6 +82,7 @@ You can check that the file is the one published here: its SHA-256 checksum is s
 | I | Skip the intro, recap or credits, while the button for it is there |
 | ← → elsewhere | Back 10 s, forward 30 s |
 | F or double-click | Full screen |
+| M | Mini player: a small window that stays above all others |
 | ↑ ↓ in full screen | Volume |
 | Enter in full screen | The list over the picture |
 | Page Up, Page Down | Previous and next channel |

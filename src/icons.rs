@@ -4,7 +4,7 @@ use eframe::egui::{Color32, CornerRadius, Mesh, Painter, Pos2, Rect, Shape, Stro
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[rustfmt::skip]
-pub enum Icon { Live, Movies, Series, Star, StarFull, Download, Settings, Search, Pause, Play, Stop, Previous, Next, Full, FullEnd, Volume, Mute, Subtitles, Guide, List, Covers, Down, Up, Left, Right, Sort, Back, Forward, Close, NextEpisode, Record, RecordOn, Again }
+pub enum Icon { Live, Movies, Series, Star, StarFull, Download, Settings, Search, Pause, Play, Stop, Previous, Next, Full, FullEnd, Volume, Mute, Subtitles, Guide, List, Covers, Down, Up, Left, Right, Sort, Back, Forward, Close, NextEpisode, Record, RecordOn, Again, Mini }
 
 enum Part {
     Line(&'static [(f32, f32)]),
@@ -54,6 +54,7 @@ fn parts(icon: Icon) -> &'static [Part] {
         Icon::Record => &[Circle(12.0, 12.0, 7.5), Dot(12.0, 12.0, 3.5)],
         Icon::RecordOn => &[Circle(12.0, 12.0, 8.5), Dot(12.0, 12.0, 6.0)],
         Icon::Again => &[Line(&[(4.0, 12.0), (4.4, 9.5), (5.5, 7.3), (7.3, 5.5), (9.5, 4.4), (12.0, 4.0), (14.5, 4.4), (16.7, 5.5), (18.5, 7.3), (19.6, 9.5), (20.0, 12.0), (19.6, 14.5), (18.5, 16.7), (16.7, 18.5), (14.5, 19.6), (12.0, 20.0), (9.5, 19.6), (7.3, 18.5), (5.5, 16.7)]), Line(&[(1.5, 9.5), (4.0, 12.5), (6.8, 9.8)]), Line(&[(12.0, 7.5), (12.0, 12.0), (15.0, 14.0)])],
+        Icon::Mini => &[Line(&[(11.0, 19.0), (4.0, 19.0), (4.0, 5.0), (20.0, 5.0), (20.0, 10.0)]), Box(13.5, 13.0, 7.5, 6.0, 1.0)],
         Icon::Close => &[Line(&[(6.5, 6.5), (17.5, 17.5)]), Line(&[(17.5, 6.5), (6.5, 17.5)])],
     }
 }

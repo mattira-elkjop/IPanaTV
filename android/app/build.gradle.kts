@@ -13,8 +13,8 @@ android {
         applicationId = "io.github.mattira_elkjop.ipanatv"
         minSdk = 26
         targetSdk = 36
-        versionCode = 17
-        versionName = "trial 17"
+        versionCode = 18
+        versionName = "trial 18"
         // Tells the newest version: `Updates.kt`. Another address can be given for trying it.
         manifestPlaceholders["updates"] = System.getenv("IPANATV_UPDATES") ?: "https://raw.githubusercontent.com/mattira-elkjop/IPanaTV/main/android/latest.json"
     }

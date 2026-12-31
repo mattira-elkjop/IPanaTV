@@ -1,6 +1,9 @@
 //! When an event is, read from the name of its channel. Every provider writes that in its own way, such as
 //! "20:45 One v Two", "14/08 20.45", "Aug 14 8:45 PM ET" or "(2026-08-14 20:45:00)".
 use chrono::{Datelike, Duration, FixedOffset, Local, NaiveDate, NaiveTime, TimeZone, Weekday};
+use crate::store::Follow;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 const MONTHS: [&str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 /// An event that began this long ago is over, in seconds.
@@ -216,5 +219,49 @@ mod tests {
         let mut all = ["Reds 24/7", "Reds 13/08 20:45", "Reds 21:00", "Reds studio", "Reds 12/08 20:45", "Reds 15/08 12:00", "Reds 17:00"];
         sort(&mut all, |n| n.to_string(), now);
         assert_eq!(all, ["Reds 17:00", "Reds 21:00", "Reds 15/08 12:00", "Reds 24/7", "Reds studio", "Reds 13/08 20:45", "Reds 12/08 20:45"]);
+    }
+}
+
+/// Names are kept for so long after the provider has taken them away, in case they come back.
+const GONE: i64 = 14 * 86_400;
+
+/// The events that were found by what the user follows, to tell when one is new.
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct Met {
+    pub follows: Vec<Follow>,
+    /// By name, since the provider often gives the same channel to one event after the other, and when it
+    /// was last there.
+    pub names: BTreeMap<String, i64>,
+}
+
+impl Met {
+    /// Takes in what is there now: each name, and which of `follows` have found it. Returns those that are
+    /// new, but not what something finds that is itself new here.
+    pub fn meet(&mut self, follows: &[Follow], found: &[(String, Vec<Follow>)], now: i64) -> Vec<String> {
+        let mut new = vec![];
+        for (name, by) in found {
+            let known = self.names.contains_key(name);
+            if !known && by.iter().any(|f| self.follows.contains(f)) && moment(name, now).is_none_or(|t| t > now - OVER) {
+                new.push(name.clone());
+            }
+            // Not each time, so that the file need not be written each time.
+            if self.names.get(name).is_none_or(|t| now - t > 86_400) {
+                self.names.insert(name.clone(), now);
+            }
+        }
+        self.names.retain(|_, t| now - *t < GONE);
+        self.follows = follows.to_vec();
+        new
+    }
+}
+
+/// What to tell about them, in a line.
+pub fn news(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => format!("New in what you follow: {one}"),
+        [one, two] => format!("2 new in what you follow: {one}, and {two}"),
+        [one, two, rest @ ..] => format!("{} new in what you follow: {one}, {two}, and {} more", names.len(), rest.len()),
     }
 }

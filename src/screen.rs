@@ -47,7 +47,7 @@ fn change(window: isize, video: f32) -> Option<[u16; 32]> {
 impl App {
     /// Call it once per frame, with how many pictures a second the video has if it is known.
     pub(crate) fn match_screen(&mut self, video: f32) {
-        if !self.fullscreen() || !self.settings.match_rate {
+        if !self.fullscreen() || self.is_mini() || !self.settings.match_rate {
             self.screen.asked = 0.0;
             if let Some(name) = self.screen.changed.take() {
                 unsafe { ChangeDisplaySettingsExW(name.as_ptr(), std::ptr::null(), std::ptr::null_mut(), 0, std::ptr::null()) };

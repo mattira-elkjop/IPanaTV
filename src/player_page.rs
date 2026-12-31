@@ -33,6 +33,14 @@ impl Playing {
         self.replay.and_then(|_| ipanatv_core::past::aired(&self.key, self.target.map_or(self.position, |t| t.0), now()))
     }
 
+    pub(crate) fn name(&self) -> &str {
+        &self.title
+    }
+
+    pub(crate) fn is_past(&self) -> bool {
+        self.replay.is_some()
+    }
+
     pub(crate) fn is_from_provider(&self) -> bool {
         matches!(self.origin, Origin::Link(_)) && !self.relayed && !ipanatv_core::recorder::is_key(&self.key)
     }
@@ -143,10 +151,10 @@ pub struct Playing {
     ahead: Option<(f32, Instant)>,
     /// Copies that need less: key, quality, and full name. Looked up when the stream proves too slow.
     lighter: Option<Vec<(String, String, String)>>,
-    paused_live: bool,
-    tracks: bool,
+    pub(crate) paused_live: bool,
+    pub(crate) tracks: bool,
     /// The list is open over the picture in full screen.
-    list: bool,
+    pub(crate) list: bool,
     /// The remembered subtitle choice has been applied to this stream.
     subtitle_set: bool,
     subtitle_delay: i64,
@@ -155,8 +163,8 @@ pub struct Playing {
     shaped: (String, String),
     /// The same for the remembered audio language.
     audio_set: bool,
-    fullscreen: bool,
-    mouse: Instant,
+    pub(crate) fullscreen: bool,
+    pub(crate) mouse: Instant,
     placed: [i32; 4],
 }
 
@@ -358,6 +366,13 @@ impl App {
         };
     }
 
+    pub(crate) fn toggle_sound(&mut self) {
+        let to = if self.settings.volume == 0 { self.loud.max(20) } else { 0 };
+        self.loud = self.settings.volume;
+        self.settings.volume = to;
+        self.change_volume(0);
+    }
+
     pub(crate) fn fullscreen(&self) -> bool {
         self.playing.as_ref().is_some_and(|p| p.fullscreen)
     }
@@ -369,6 +384,7 @@ impl App {
         self.cut_video(vec![]);
         self.send(Command::Stop);
         if self.playing.take().is_some_and(|p| p.fullscreen) {
+            self.end_mini();
             self.ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
         }
         unsafe { ShowWindow(self.video as _, SW_HIDE) };
@@ -445,7 +461,7 @@ impl App {
         }
     }
 
-    fn toggle_pause(&mut self, s: &Status) {
+    pub(crate) fn toggle_pause(&mut self, s: &Status) {
         let Some(p) = &mut self.playing else { return };
         if p.live {
             // Pausing a live channel closes it, so that playing again shows what is on now.
@@ -475,7 +491,7 @@ impl App {
     }
 
     /// Changes to the next or previous channel: in the list on screen, or else in the playlist.
-    fn step(&mut self, forward: bool) {
+    pub(crate) fn step(&mut self, forward: bool) {
         let Some(p) = &self.playing else { return };
         let list = &self.playlist;
         let current = |n: usize| data::key(&self.account.id, list.item(n).url) == p.key;
@@ -658,6 +674,9 @@ impl App {
 
     /// The whole window is video. The controls go away while the mouse is still.
     pub(crate) fn player_full(&mut self, ui: &mut Ui, s: &Status) {
+        if self.is_mini() {
+            return self.player_mini(ui, s);
+        }
         let ctx = ui.ctx().clone();
         let Some(p) = &mut self.playing else { return };
         if ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO || i.pointer.any_down()) {
@@ -732,7 +751,7 @@ impl App {
 
     /// Puts what the app has drawn at these places over the picture: the controls, the list and the
     /// button for the intro.
-    fn on_top(&mut self, ctx: &egui::Context, rects: [Option<egui::Rect>; 3]) {
+    pub(crate) fn on_top(&mut self, ctx: &egui::Context, rects: [Option<egui::Rect>; 3]) {
         let window = self.window;
         let overlays = [(&mut self.overlay, overlay::SOLID), (&mut self.list_overlay, overlay::SOLID_LIST), (&mut self.skip_overlay, overlay::SOLID)]
             .map(|(o, solid)| o.get_or_insert_with(|| overlay::Overlay::new(window, solid)).clone());
@@ -896,7 +915,7 @@ impl App {
     }
 
     /// Full screen without controls, or no full screen.
-    fn controls_gone(&mut self) {
+    pub(crate) fn controls_gone(&mut self) {
         for o in [&self.overlay, &self.list_overlay, &self.skip_overlay].into_iter().flatten() {
             o.hide();
         }
@@ -924,7 +943,7 @@ impl App {
     }
 
     /// Moves the subtitles up by this many pixels.
-    fn lift_subtitles(&mut self, by: i32) {
+    pub(crate) fn lift_subtitles(&mut self, by: i32) {
         if std::mem::replace(&mut self.lifted, by) != by {
             self.send(Command::Lift(by));
         }
@@ -964,7 +983,7 @@ impl App {
         });
     }
 
-    fn video(&mut self, ui: &mut Ui, size: egui::Vec2, s: &Status, visible: bool) {
+    pub(crate) fn video(&mut self, ui: &mut Ui, size: egui::Vec2, s: &Status, visible: bool) {
         let area = ui.allocate_response(size, egui::Sense::click());
         ui.painter().rect_filled(area.rect, 0.0, egui::Color32::BLACK);
         // Without a picture VLC leaves its window blank, and it would also cover a dialog.
@@ -990,11 +1009,15 @@ impl App {
         if full && self.playing.as_ref().is_some_and(|p| p.list) {
             return self.list_keys_on_top(ctx);
         }
-        if full && press(Key::Enter) {
+        if full && !self.is_mini() && press(Key::Enter) {
             self.toggle_list();
         }
+        if press(Key::M) {
+            return if self.is_mini() { self.set_fullscreen(false) } else { self.begin_mini() };
+        }
         if press(Key::F) || press(Key::F11) {
-            self.set_fullscreen(!full);
+            // From the mini player it goes to the whole screen.
+            self.set_fullscreen(!full || self.is_mini());
         }
         if press(Key::Space) {
             self.toggle_pause(s);
@@ -1058,6 +1081,7 @@ impl App {
     }
 
     pub(crate) fn set_fullscreen(&mut self, on: bool) {
+        self.end_mini();
         if let Some(p) = &mut self.playing {
             p.list = false;
             (p.fullscreen, p.mouse) = (on, Instant::now());
@@ -1250,6 +1274,9 @@ impl App {
                 if button(ui, if fullscreen { Icon::FullEnd } else { Icon::Full }, if fullscreen { "Exit full screen (F)" } else { "Full screen (F, or double-click the video)" }, false) {
                     self.set_fullscreen(!fullscreen);
                 }
+                if button(ui, Icon::Mini, "Mini player that stays above other windows (M)", false) {
+                    self.begin_mini();
+                }
                 if s.state != State::Opening && button(ui, Icon::Subtitles, "Subtitles, audio and sleep timer", tracks)
                     && let Some(p) = &mut self.playing
                 {
@@ -1278,10 +1305,7 @@ impl App {
                 }
                 let quiet = self.settings.volume == 0;
                 if room > size && button(ui, if quiet { Icon::Mute } else { Icon::Volume }, if quiet { "Sound on" } else { "Sound off" }, false) {
-                    let to = if quiet { self.loud.max(20) } else { 0 };
-                    self.loud = self.settings.volume;
-                    self.settings.volume = to;
-                    self.change_volume(0);
+                    self.toggle_sound();
                 }
             });
         });

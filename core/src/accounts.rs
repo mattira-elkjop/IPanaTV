@@ -85,6 +85,10 @@ impl Account {
     pub fn kept_file(&self) -> PathBuf {
         crate::store::file(&format!("kept-{}.dat", self.id))
     }
+    /// The events that were found by what is followed.
+    pub fn events_file(&self) -> PathBuf {
+        crate::store::file(&format!("events-{}.dat", self.id))
+    }
     /// As versions before 1.5.0 kept it.
     pub fn old_guide_file(&self, n: usize) -> PathBuf {
         crate::store::file(&format!("guide-{}-{n}.xml.gz", self.id))
@@ -234,6 +238,7 @@ impl Account {
         let _ = std::fs::remove_file(self.episodes_file());
         let _ = std::fs::remove_file(self.intros_file());
         let _ = std::fs::remove_file(self.kept_file());
+        let _ = std::fs::remove_file(self.events_file());
         for n in 0.. {
             let gone = [self.guide_file(n), self.old_guide_file(n)].map(|f| std::fs::remove_file(f).is_ok());
             if gone == [false; 2] {

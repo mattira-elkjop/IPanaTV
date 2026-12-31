@@ -2,6 +2,7 @@
 //! series and their new episodes. Every app shows this and passes on what was chosen.
 use crate::accounts::Account;
 use crate::data::{self, Playlist, Section};
+use crate::events::{self, Met};
 use crate::finder::About;
 use crate::info::{self, Ask, What};
 use crate::names::{self, Names, Own, Wanted};
@@ -154,6 +155,8 @@ pub struct Library {
     pub places: BTreeMap<String, (View, String)>,
     /// The code of the country that the device is set to, as far as the app knows it.
     pub country: String,
+    /// The names of new events that are followed, until `take_events`.
+    pub new_events: Vec<String>,
     /// The playlist whose place was taken up again.
     pub placed: String,
     /// Nothing is written into the history. Never on by itself, so that nothing is lost by mistake.
@@ -215,6 +218,9 @@ impl Library {
         self.find_new_episodes(regrouped);
         self.settle_folders();
         self.arrange();
+        if !regrouped {
+            self.meet_events();
+        }
         if let Some(key) = show {
             // The series may have another number now, or be gone.
             self.view = self.find_show(&key).map_or(View::All, View::Show);
@@ -1566,6 +1572,30 @@ impl Library {
         }).map(|(n, _)| n).collect()
     }
 
+    /// Notices which events are new. Call it when the playlist or what is followed has changed.
+    fn meet_events(&mut self) {
+        let file = self.account.events_file();
+        if self.follows().is_empty() || self.playlist.len() == 0 {
+            return;
+        }
+        let before: Met = crate::info::load(&file).unwrap_or_default();
+        let found: Vec<(String, Vec<Follow>)> = self.found_by_any(self.follows()).into_iter()
+            .map(|n| (self.playlist.item(n).title.to_string(), self.follows_of(n).into_iter().cloned().collect())).collect();
+        let mut met = before.clone();
+        let new = met.meet(self.follows(), &found, crate::now());
+        if met != before {
+            crate::info::save(&file, &met);
+        }
+        if self.settings.tell_events {
+            self.new_events.extend(new);
+        }
+    }
+
+    /// What to tell about new events that are followed, once, or nothing.
+    pub fn take_events(&mut self) -> String {
+        events::news(&std::mem::take(&mut self.new_events))
+    }
+
     /// What is followed that has found this channel.
     pub fn follows_of(&self, item: usize) -> Vec<&Follow> {
         let i = self.playlist.item(item);
@@ -1596,6 +1626,8 @@ impl Library {
         all.sort();
         self.save_picks();
         self.arrange();
+        // What it finds at once is no news.
+        self.meet_events();
         Ok(())
     }
 

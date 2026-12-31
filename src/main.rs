@@ -7,6 +7,7 @@ mod icons;
 mod images;
 mod look;
 mod mine;
+mod mini;
 mod network;
 mod overlay;
 mod plan;
@@ -248,6 +249,9 @@ struct App {
     /// The search for the names of series without one.
     naming: series::Naming,
     skip: skip::Skip,
+    mini: mini::Mini,
+    /// What is new among the followed events, and since when that is told.
+    events: Option<(String, Instant)>,
     download: Option<net::Download>,
     /// Play the download as soon as it can be watched without stops.
     play_when_ready: bool,
@@ -400,6 +404,8 @@ impl App {
             shape: Default::default(),
             naming: Default::default(),
             skip: Default::default(),
+            mini: Default::default(),
+            events: None,
             download: None,
             play_when_ready: false,
             updates: Default::default(),
@@ -702,6 +708,10 @@ impl App {
             self.naming.again();
         }
         self.lib.take(list);
+        let events = self.lib.take_events();
+        if !events.is_empty() {
+            self.events = Some((events, Instant::now()));
+        }
         self.lib.update_plans(&self.guide);
         self.arrange();
         if show && !matches!(self.view, View::Show(_)) {
@@ -1197,6 +1207,7 @@ impl eframe::App for App {
                 self.window = h.hwnd.get();
             }
         }
+        self.settle_window();
         self.receive();
         if std::mem::take(&mut self.not_saved) {
             self.status = NOT_SAVED.into();
@@ -1332,7 +1343,7 @@ fn main() -> eframe::Result {
     }
     std::thread::spawn(update::tidy);
     let icon = egui::IconData { rgba: include_bytes!("../icon.rgba").to_vec(), width: 64, height: 64 };
-    let viewport = egui::ViewportBuilder::default().with_title("IPanaTV").with_inner_size([1360.0, 800.0]).with_min_inner_size([900.0, 560.0]).with_icon(icon).with_active(!quiet);
+    let viewport = egui::ViewportBuilder::default().with_title("IPanaTV").with_inner_size([1360.0, 800.0]).with_min_inner_size(mini::SMALLEST).with_icon(icon).with_active(!quiet);
     let options = eframe::NativeOptions { viewport, ..Default::default() };
     eframe::run_native("IPanaTV", options, Box::new(move |cc| {
         let mut app = App::new(cc);
