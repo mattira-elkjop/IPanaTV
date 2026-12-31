@@ -551,8 +551,8 @@ def test_catchup():
 
 # A phone, by touch
 
-def tap(pattern, seconds=20, held=False):
-    """Touches the words on the screen that match, the lowest ones if there are several."""
+def tap(pattern, seconds=20, held=False, before=0):
+    """Touches the words on the screen that match, the lowest ones if there are several. Or so far before them."""
     end = time.monotonic() + seconds
     while True:
         look()
@@ -573,7 +573,7 @@ def tap(pattern, seconds=20, held=False):
                 for m in re.finditer(pattern, text):
                     hit = [w for at, w in places if at < m.end() and at + len(w[0]) > m.start()]
                     left, right = min(w[1] for w in hit), max(w[1] + w[3] for w in hit)
-                    spots.append((hit[0][2] + hit[0][4] // 2, (left + right) // 2))
+                    spots.append((hit[0][2] + hit[0][4] // 2, left - before if before else (left + right) // 2))
         if spots:
             y, x = max(spots)
             return touch(x, y, held)
@@ -614,7 +614,8 @@ def test_touch_playlist():
     # The field for the link has been chosen already, and its hint is too faint to read.
     sh(f"input text '{provider.HOST}/list.m3u'")
     time.sleep(1)
-    tap('Open')
+    # The words on the yellow button can't be read, but those of the one after it.
+    tap('Restore', before=size()[0] // 8)
     see('Steady One')
     # The places stand at the bottom.
     see('Movies')
@@ -630,7 +631,7 @@ def test_touch_channel():
     lying()
     plays()
     part(0.5, 0.15)
-    see('10|More|Audio')
+    see('Steady One')
     # Up at the right is the sound, at the left the light.
     swipe(0.8, 0.7, 0.8, 0.4, 1500)
     # Back: the picture goes on above the channels.
