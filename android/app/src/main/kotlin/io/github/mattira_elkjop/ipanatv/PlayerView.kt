@@ -99,6 +99,8 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             field = on
             // Otherwise the arrows could lead to what can't be seen.
             isFocusable = !on
+            // Android forgets this one with the other, and then keys go to the lists after a touch.
+            isFocusableInTouchMode = !on
             button = -1
             bar.visibility = if (on) View.GONE else View.VISIBLE
             words.visibility = bar.visibility

@@ -644,7 +644,8 @@ def test_touch_channel():
 def test_touch_lists():
     keys(BACK, wait=1.5)
     tap('All channels|Channels')
-    see('Favourites|Everything')
+    # The only category of the test.
+    see('Tests')
     keys(BACK, wait=1)
     tap('Steady One', held=True)
     see('favourite|Record')
@@ -669,6 +670,14 @@ def test_touch_film():
     time.sleep(4)
     left = plays()
     assert left > first + 25, f'the swipe led from {first} to {left}'
+    # The button of a headset reaches the picture after a touch too.
+    keys(127, wait=2)
+    a = second()
+    time.sleep(4)
+    b = second()
+    assert a == b, f'it went on from {a} to {b} while it was paused'
+    keys(126, wait=1)
+    plays()
 
 
 def test_touch_window():
