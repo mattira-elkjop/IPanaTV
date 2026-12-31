@@ -127,13 +127,21 @@ Easier than thought at first, by what others do (December 2026, read and not tri
   - [TizenBrew](https://github.com/reisxd/TizenBrew): a host on the TV that loads web apps from the network, which then update by themselves. But the code is fetched anew, outside our control, and updates of the host have broken it. Not the first choice
 - So: a `.wgt` in each release, which these installers sign for the TV. Both the catalogue and our own repository as a source would do
 - There are two certificates. The **author's** says whose app it is: an update needs the same one as the first version, or the app and its data have to go first. The **distributor's** names the TVs that may install it, and ends after about a year. A new one of these can be made with the author's kept, and then updates install over the old version and the history stays. What an installed app does when it ends is not certain, only that nothing can be installed or updated then
-- **Our own installer in the phone app** is possible (asked about by the owner, not decided): the user signs in to Samsung in the phone's browser, the app asks Samsung for both certificates, signs the `.wgt` and sends it to the TV in the home network. Apps2Samsung was under the MIT licence up to 3.2.1 and shows every step; later versions are under the GPL and can't be copied from here
+- **Our own installer in the phone app** (decided by the owner): the user signs in to Samsung in the phone's browser, the app asks Samsung for both certificates, signs the `.wgt` and sends it to the TV in the home network. Apps2Samsung was under the MIT licence up to 3.2.1 and shows every step; later versions are under the GPL and can't be copied from here
   - The author's key has to be kept encrypted on the phone and in the encrypted sync, because without it the history on the TV is lost with the next update. A reminder a month before the end, and a new certificate with one tap
+  - Each user has a certificate of their own, made by their own phone app. The project has none, and none is ever in the repository
   - It uses a sign-in that Samsung made for its own developer tools, so it can stop working at any time
 - On some newer TVs developer mode does not open at first. Resetting Smart Hub, or unplugging the TV for a minute, has helped some
 - The app cannot be installed from a USB stick any more
 - **Samsung's store**: a new seller can publish only in the United States. Other countries need a partnership, approved by a content manager at Samsung, and each version is reviewed, also a small one. By others' reports 5 to 20 working days each, and an open source player needed about two and a half years to get in. Not the simplest way, and at most a few versions a year
-- In this order: 1. a small trial on a real TV, for subtitles, sound and speed, 2. the screens, 3. the installers
+- In this order: 1. a small first version on a real TV, for subtitles, sound and speed, 2. the screens, 3. the installer in the phone app. For the first one a free installer will do
+
+#### Decided by the owner
+- The first version already has the final name, IPanaTV, and the final package and app ID, with no "trial" anywhere. They never change, because the TV takes an app with another ID for another app, with other data
+- Both apps remind of the certificate a month before it ends: the phone app and the one on the TV. The TV app therefore has to know the date, which the installer writes into it
+- It is renewed like the first install: with the phone app as the companion, in the same Wi-Fi, and over the old version
+- **The same sync and backups as on Windows and Android**: the same encrypted file in Google Drive, with the same password, for those who turn it on. So the history is on all devices, and comes back even if the TV app had to be removed. The code of `sync.rs` and `secret.rs` has to run there too, or be made again with tests that both read each other's files
+- To mind: a version from Samsung's store would be signed by us and not by the user's certificate. Going from one to the other means removing the app once, so the sync has to be on before that
 
 ### To think through first
 - The window, `vlc.rs`, `secret.rs`, `overlay.rs` and `update.rs` are made anew for each system. Android has its Keystore in place of Windows' DPAPI

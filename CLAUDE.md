@@ -14,11 +14,22 @@ A light Windows IPTV player in Rust: egui for the window, libVLC (loaded from `v
 - Never name another IPTV app anywhere in the repository: not in code, notes, commits, the changelog or release notes. Describe a feature by what it does.
 - Update checks and downloads must never delay opening the app or a stream. Updates are installed only after the app has closed.
 - What one app can do, the others get too where it is possible.
+- Every version of the app, on every kind of device, can share the same encrypted sync through Google Drive and open the same backups, for those who turn it on. Someone who uses several kinds of devices has one watch history on all of them. A new version (such as the one for Samsung TVs) is not finished without it, and the format stays readable for all.
 - Most people have only a remote control for their TV. Wherever the TV app asks for text, it must also offer the phone (`core/src/phone.rs`, a QR code on the screen), and never need a keyboard.
 - As few outside sources as possible, and no account or key where it can be avoided. If one is needed, say in the settings what it is for and that the rest works without it.
 - A recording is never ended without a question, and never takes a second connection.
 - The video plays beside the lists, and can go full screen.
 - Everything needed for playback is bundled, so nothing has to be installed on another PC.
+
+## Texts in the apps
+For people who have never heard of the project. New texts and changed ones follow this, in every app:
+1. Name what the setting does, using the usual term if there is one, and say in the help text what the user gets.
+2. Everyday words, with the most important word first.
+3. A name has about five words at most, and a help text is one short sentence, or two if needed.
+4. The same word for the same thing everywhere.
+5. An error says what happened and what to do next.
+6. Longer explanations go behind "More", and nothing essential is only in a tooltip.
+7. It has to be true on every device. Don't name hardware that the user may not have.
 
 ## Versions
 - Ideas are kept in `BACKLOG.md`. Move them to `CHANGELOG.md` when they are built.
