@@ -5,7 +5,9 @@ set -e
 cd "$(dirname "$0")"
 mkdir -p app/src/main/assets
 cargo run -q --locked -p ipanatv-core --example licences -- aarch64-linux-android ipanatv-android app/src/main/assets/licences.txt \
-  "libVLC 3.7.8 of the VLC media player, https://code.videolan.org/videolan/libvlc-android" ../tools/LGPL-2.1.txt "Media3, AndroidX, Kotlin and Guava" Apache-2.0
+  "libVLC 3.7.8 of the VLC media player, https://code.videolan.org/videolan/libvlc-android" ../tools/LGPL-2.1.txt "Media3, AndroidX, Kotlin and Guava" Apache-2.0 \
+  "Apps2Samsung 3.2.1 and TizenSdb, from which the installer for Samsung TVs learned its steps, https://github.com/Apps2Samsung/Apps2Samsung" ../tools/MIT-Apps2Samsung.txt \
+  "samsung-tv-cert, the same, https://github.com/titlog/samsung-tv-cert" ../tools/MIT-samsung-tv-cert.txt
 bin="$(ls -d "$ANDROID_HOME"/ndk/29.*/toolchains/llvm/prebuilt/*/bin | tail -1)"
 for abi in ${@:-armeabi-v7a arm64-v8a}; do
   case $abi in
