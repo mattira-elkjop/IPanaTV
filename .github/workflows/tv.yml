@@ -20,8 +20,17 @@ concurrency:
 jobs:
   app:
     runs-on: ubuntu-latest
+    outputs:
+      groups: ${{ steps.groups.outputs.groups }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      # Compared with what was on main before.
+      - id: groups
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: echo "groups=$(python3 android/test/needed.py "${BEFORE:-origin/main}")" >> "$GITHUB_OUTPUT"
       # When only the tests have changed, the app is still there from before.
       - uses: actions/cache@v5
         id: done
@@ -65,7 +74,7 @@ jobs:
       matrix:
         # The oldest Android that the app is for, and a newer one.
         android: [26, 34]
-        tests: ${{ fromJSON(inputs.tests && '["named"]' || '["play", "plans"]') }}
+        tests: ${{ fromJSON(inputs.tests && '["named"]' || needs.app.outputs.groups) }}
         kind: [android-tv]
         include: ${{ fromJSON((!inputs.tests || inputs.tests == 'touch') && '[{"android":30,"tests":"touch","kind":"google_apis"}]' || '[]') }}
         # Only the phone, when it is asked for alone.

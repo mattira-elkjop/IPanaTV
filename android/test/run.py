@@ -352,6 +352,20 @@ def device_time():
     return int(sh('date +%s'))
 
 
+def sooner():
+    """Puts the clock forward to shortly before the next time that can be chosen. Without that a test waits
+    for up to eight minutes, and with it for three. Real time passes from then on."""
+    adb('root')
+    adb('wait-for-device')
+    now = device_time()
+    if 'uid=0' not in sh('id') or now % 86_400 > 85_000:
+        return
+    sh('settings put global auto_time 0')
+    # Finding the way through the menus takes half a minute more.
+    then = time.strftime('%m%d%H%M%Y.%S', time.gmtime(now + (85 - now) % 300 + 1))
+    say(f'the clock goes on by {(85 - now) % 300} s: {sh(f"TZ=GMT date {then}").strip()}')
+
+
 def to_channels():
     """The list of channels, from its top, wherever the test before has left the app."""
     sh(f'am force-stop {APP}')
@@ -374,6 +388,7 @@ def plan():
     if (left := 86_400 - device_time() % 86_400) < 900:
         say(f'waits {left} s for the next day')
         time.sleep(left + 5)
+    sooner()
     to_channels()
     menu()
     see('Record')
@@ -703,12 +718,13 @@ TOUCH = [test_touch_playlist, test_touch_channel, test_touch_lists, test_touch_f
 TESTS = [
     test_playlist, test_channel, test_other_channel, test_broken_connection, test_silent_provider,
     test_larger_buffer_picture, test_larger_buffer_sound, test_lighter_version, test_film_resumes, test_update_keeps_the_place,
-    test_pause_and_rewind, test_pause_only,
 ]
+# These play for the longest.
+PAUSE = [test_pause_and_rewind, test_pause_only]
 # These wait for a time to come, so they run beside the others on GitHub.
 PLANS = [test_planned_recording, test_recording_ends_what_plays, test_recording_of_what_plays, test_recordings]
 # These begin with an empty app, so they come last.
-TESTS += PLANS + [test_catchup, test_portal]
+TESTS += PAUSE + PLANS + [test_catchup, test_portal]
 
 if __name__ == '__main__':
     provider.serve(folder)
@@ -721,7 +737,7 @@ if __name__ == '__main__':
     if names == ['touch']:
         TESTS, test_playlist = TOUCH, test_touch_playlist
         names = []
-    some = [t for t in TESTS if not names or t is test_playlist or t.__name__ in names or ('plans' if t in PLANS else 'play') in names]
+    some = [t for t in TESTS if not names or t is test_playlist or t.__name__ in names or ('plans' if t in PLANS else 'pause' if t in PAUSE else 'play') in names]
     for test in some:
         try:
             if why := test():

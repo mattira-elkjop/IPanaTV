@@ -15,6 +15,12 @@ Everything must keep to the rules in `CLAUDE.md`: private, light, and with nothi
   - An address short enough to type with a remote control, or a QR code, for the TV versions
   - Samsung: with a free installer for a phone or a computer, see [the findings](#getting-it-to-people)
   - LG: its developer mode ends after a while and the app is then removed, unless it is renewed in time. How long is told differently, from 50 to 1000 hours. This would have to be said plainly
+- **A page of the project, built together with the README**, for people who aren't used to GitHub. On GitHub Pages: free, and nothing else to run or trust
+  - One part for each device: Windows, Android TV, phones and tablets, Samsung TV. Each has one download button, which always leads to the newest version, and a few steps with pictures. The page puts the device that opens it first
+  - A short address and a QR code, because a TV has no comfortable browser
+  - It states that IPanaTV is only a player without any content, and has no cookies, no counting of visitors and nothing from other servers
+  - The files come from the releases, so there is one place to publish. It needs files with a name that stays the same, or a small file that tells the newest one
+  - The owner has to turn Pages on once in the repository's settings
 
 ## Plan for recording
 Asked for by the owner: a recording that has been started or scheduled must happen, whatever the device's own settings for sleep, automatic switching off and saving power are.
@@ -134,7 +140,7 @@ Easier than thought at first, by what others do (December 2026, read and not tri
 - On some newer TVs developer mode does not open at first. Resetting Smart Hub, or unplugging the TV for a minute, has helped some
 - The app cannot be installed from a USB stick any more
 - **Samsung's store**: a new seller can publish only in the United States. Other countries need a partnership, approved by a content manager at Samsung, and each version is reviewed, also a small one. By others' reports 5 to 20 working days each, and an open source player needed about two and a half years to get in. Not the simplest way, and at most a few versions a year
-- In this order: 1. a small first version on a real TV, for subtitles, sound and speed, 2. the screens, 3. the installer in the phone app. For the first one a free installer will do
+- In this order: 1. a small first version on a real TV, for subtitles, sound and speed, 2. the screens, 3. the installer in the phone app. The installer comes together with the first version, because a TV takes updates only with the certificate of the first install: made by a stranger's installer, it would have to be removed once, with its history
 
 #### Decided by the owner
 - The first version already has the final name, IPanaTV, and the final package and app ID, with no "trial" anywhere. They never change, because the TV takes an app with another ID for another app, with other data

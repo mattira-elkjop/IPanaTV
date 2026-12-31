@@ -14,7 +14,8 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = 20
-        versionName = "trial 20"
+        // The same as on Windows.
+        versionName = Regex("version = \"(.+)\"").find(rootDir.resolve("../Cargo.toml").readText())!!.groupValues[1]
         // Tells the newest version: `Updates.kt`. Another address can be given for trying it.
         manifestPlaceholders["updates"] = System.getenv("IPANATV_UPDATES") ?: "https://raw.githubusercontent.com/mattira-elkjop/IPanaTV/main/android/latest.json"
     }

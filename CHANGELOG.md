@@ -8,6 +8,7 @@
   - Some settings have new names. For example "Fetched ahead for channels" is now **Buffer for live TV**, "Pausing channels" is **Pause live TV**, and "Move its times" is **Fix wrong guide times**. What you have chosen stays as it was
 
 On Android also:
+- **The app has the same version number as the one for Windows** and is no longer called a trial. It installs over the earlier one, and keeps your history and settings
 - **Every setting explains itself**: on a TV below the list, for the setting that you are on, and on a phone or tablet under each of them. Hold OK on **Skip intro button** and **Pause live TV** for more
 
 ## 1.21.0
