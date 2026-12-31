@@ -752,9 +752,10 @@ def test_touch_film():
     assert left > first + 25, f'the swipe led from {first} to {left}'
     # The button of a headset reaches the picture after a touch too.
     keys(127, wait=2)
-    a = second()
+    # The time on the bar: the buttons lie over the squares.
+    a = see(r'(\d+:\d\d) / 1')[1]
     time.sleep(4)
-    b = second()
+    b = see(r'(\d+:\d\d) / 1')[1]
     keys(126, wait=1)
     assert a == b, f'it went on from {a} to {b} while it was paused'
     plays()
