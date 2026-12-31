@@ -62,7 +62,14 @@ pub fn same(about: &About, names: [&Value; 2], date: &Value) -> bool {
         (Some(a), Some(b)) => a.abs_diff(b) <= 1,
         _ => true,
     };
-    near && names.iter().filter_map(|n| n.as_str()).any(|n| shows::plain(n) == shows::plain(&about.name))
+    near && names.iter().filter_map(|n| n.as_str()).any(|n| shows::plain(n) == shows::plain(&about.name) || is_sequel(about, n))
+}
+
+/// "Home Alone 2" is the film with the full name "Home Alone 2: Lost in New York".
+pub fn is_sequel(about: &About, full: &str) -> bool {
+    let name = shows::plain(&about.name);
+    let numbered = name.rsplit_once(' ').is_some_and(|(_, n)| n.len() <= 2 && n.bytes().all(|b| b.is_ascii_digit()));
+    !about.series && numbered && [": ", " - ", " – "].iter().any(|m| full.split_once(m).is_some_and(|(first, _)| shows::plain(first) == name))
 }
 
 /// What a service knows about a title.

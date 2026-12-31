@@ -2739,7 +2739,7 @@ impl Tv {
                 What::Agent => ("App name your provider sees", "Change only if your provider asks for it."),
                 What::Rate => ("Match TV refresh rate to video", "Makes motion smoother. The screen may go black for a moment."),
                 What::Find => ("Find missing covers and descriptions", "Searches TVmaze, Wikipedia and Wikidata by title. No account needed."),
-                What::Ages => ("Show age ratings", "Searches Wikipedia and Wikidata by title. No account needed."),
+                What::Ages => ("Show age ratings", "Searches Wikipedia, Wikidata and, for Finland, KAVI by title. No account needed."),
                 What::Region => ("Country for age ratings", "If a title has no rating in this country, another country's rating is shown."),
                 What::Tmdb => ("TMDB key (optional)", "Finds more covers, descriptions and age ratings."),
                 What::Scores => ("IMDb and Rotten Tomatoes scores", "Needs a free OMDb key."),

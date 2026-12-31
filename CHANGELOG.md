@@ -10,6 +10,9 @@ On phones and tablets:
 - The phone tells once when a Samsung TV has an older version than the phone
 
 For everyone:
+- **Age ratings are found far more often**. Wikipedia lets apps that don't say who made them ask only a few times a minute. The app now says it, and tries again by itself a minute later
+- **Finnish age ratings from Finland's own register**, also for single episodes, when the country for age ratings is Finland. The names of titles you stay on then go to KAVI, which keeps the register
+- "Home Alone 2" is now recognised as "Home Alone 2: Lost in New York", for covers and descriptions too
 - **A page for installing, step by step for each device**: <https://mattira-elkjop.github.io/IPanaTV/>
 - The files of a release have the same names from now on: `IPanaTV-Windows.zip`, `IPanaTV-Android.apk` and `IPanaTV-Samsung.wgt`
 

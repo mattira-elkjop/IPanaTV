@@ -89,6 +89,10 @@ pub fn call_itself_too(url: &str, name: String) {
     all[2].insert(data::host(url).to_lowercase(), name);
 }
 
+/// How the app introduces itself to public databases. Wikipedia lets a program that doesn't say where its
+/// makers can be reached ask only a few times a minute.
+pub const PROJECT: &str = "IPanaTV/1.0 (https://github.com/mattira-elkjop/IPanaTV)";
+
 /// An answer to a question with headers of its own.
 pub fn fetch_with(url: &str, name: &str, headers: &[(&str, &str)]) -> Result<Vec<u8>, String> {
     let request = headers.iter().fold(Request::new("GET", &encode(url)).header("User-Agent", name), |r, (k, v)| r.header(k, v));

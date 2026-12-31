@@ -368,7 +368,7 @@ pub fn ages_and_scores_are_asked_for() {
     });
     unsafe { std::env::set_var("IPANATV_FINDER", &server) };
     let ask = |tmdb: u64, place| Ask { about: About::show("Alex").unwrap(), tmdb, place };
-    let look = |ages: &str, scores: &str| Look { ages: true, scores: true, tmdb: ages.into(), omdb: scores.into() };
+    let look = |ages: &str, scores: &str| Look { ages: true, scores: true, tmdb: ages.into(), omdb: scores.into(), finnish: false };
     let mut r = Ratings::new(|| ());
     let get = |r: &mut Ratings, ask: &Ask, look: &Look, may: bool| {
         for _ in 0..500 {
@@ -439,7 +439,13 @@ pub fn ages_and_scores_are_asked_for() {
     assert_eq!(tv.change(line + 1), Then::Menu);
     tv.choose(ratings::COUNTRIES.iter().position(|c| c.0 == "DE").unwrap() + 1, 0);
     assert_eq!(tv.lib.region(), "DE");
-    let facts = tv.about(0, false).facts;
+    let facts = loop {
+        let a = tv.about(0, false);
+        if !a.waiting {
+            break a.facts;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
     assert!(facts.starts_with("Rated 12 in Finland"), "{facts}");
     unsafe { std::env::remove_var("IPANATV_FINDER") };
     // Each key has one place, and taking it away leaves what works without it.
@@ -449,6 +455,78 @@ pub fn ages_and_scores_are_asked_for() {
     assert_eq!((tv.change(key), tv.answer("one", 0), on(&tv)), (Then::Ask, Ok(Then::Settings), (true, true, false)));
     let omdb = tv.settings().iter().position(|s| s.name.starts_with("OMDb key")).unwrap();
     assert_eq!((tv.change(omdb), tv.answer("three", 0), on(&tv)), (Then::Ask, Ok(Then::Settings), (true, true, true)));
+}
+
+#[test]
+fn finnish_ages_are_read() {
+    let read = |json: &str, about: Option<About>| crate::kavi::read(&serde_json::from_str::<Vec<serde_json::Value>>(json).unwrap(), &about.unwrap());
+    let films = r#"[{"type":"movie","name":"A Girl Walks to the Lake 2","year":2014,"registrationDate":"2015-01-01","agelimit":16},
+        {"type":"movie","name":"The Lake","nameFi":"Järvi","year":1990,"registrationDate":"1991-01-01","agelimit":12},
+        {"type":"movie","name":"THE LAKE","nameFi":"Järvi","year":1990,"registrationDate":"2018-01-31","agelimit":7},
+        {"type":"movie","name":"The Lake (director's cut)","year":1990,"registrationDate":"2019-01-31","agelimit":18},
+        {"type":"movie","name":"The Lake 2 - Lost in the Fog","year":1992,"registrationDate":"1992-11-26","agelimit":7},
+        {"type":"movie","name":"The Lake","year":2017,"registrationDate":"2017-09-01","agelimit":16},
+        {"type":"movie","name":"The Pond","year":2020,"registrationDate":"2020-09-01"},
+        {"type":"movie","name":"The Old Pond","year":1980,"registrationDate":"1980-09-01"}]"#;
+    // Rated again, the newest counts. Without a year, the strictest of those with the same name.
+    for (title, age) in [("The Lake (1990)", Some("7")), ("Järvi (1991)", Some("7")), ("The Lake (2017)", Some("16")), ("The Lake", Some("16")), ("The Lake (2005)", None), ("The Lake 2 (1992)", Some("7")),
+        ("The Lake 2: Lost in the Fog", Some("7")), ("The Lake 2 (2014)", None), ("The Lake 3", None), ("The Pond", Some("for all ages")), ("The Old Pond", None)] {
+        assert_eq!(read(films, About::film(title)).as_deref(), age, "{title}");
+    }
+    let shows = r#"[{"type":"series","name":"Alex","agelimit":16},{"type":"series","name":"Alex and Friends"}]"#;
+    assert_eq!((read(shows, About::show("Alex (2019)")), read(shows, About::show("Alex and Friends"))), (Some("16".into()), Some("for all ages".into())));
+    let episodes = r#"[{"type":"episode","name":"Ep. 1","series":"Alex","season":1,"episode":1,"agelimit":12},{"type":"episode","name":"Ep. 2","series":"Alex","season":1,"episode":2},
+        {"type":"episode","name":"Alex","series":"Another","season":1,"episode":1,"agelimit":18},{"type":"episode","name":"Ep. x","series":"Alex","agelimit":18}]"#;
+    let found = crate::kavi::read_episodes(&serde_json::from_str::<Vec<_>>(episodes).unwrap(), &About::show("Alex").unwrap());
+    assert_eq!(found, [(1, [(1, "12".to_string()), (2, "for all ages".to_string())].into())].into());
+    // They count before those of other countries, and only in Finland.
+    let mut rated = Rated::default();
+    rated.finnish = found;
+    rated.ages.insert("FI".into(), "16".into());
+    let look = Look { ages: true, finnish: true, ..Default::default() };
+    assert_eq!(rated.facts(&look, "FI", Some((1, 1)), ""), ["Rated 12", "Rated 16 for the series"]);
+    assert_eq!(rated.facts(&look, "FI", Some((2, 1)), ""), ["Rated 16 for the series"]);
+    assert_eq!(rated.facts(&look, "DE", Some((1, 1)), ""), ["Rated 16 in Finland for the series"]);
+}
+
+pub fn finnish_ages_are_asked_for() {
+    afresh();
+    let (server, asked) = answers(|line| {
+        Ok(match line {
+            l if l.starts_with("/agelimit/alex?type=episode") => r#"[{"type":"episode","series":"Alex","season":1,"episode":2,"agelimit":12}]"#.into(),
+            l if l.starts_with("/agelimit/%22alex%22?type=series") => r#"[{"type":"series","name":"Alex","agelimit":16}]"#.into(),
+            l if l.starts_with("/agelimit/%22busy") => return Err(503),
+            l if l.starts_with("/agelimit/") => "[]".into(),
+            _ => return Err(429),
+        })
+    });
+    unsafe { std::env::set_var("IPANATV_FINDER", &server) };
+    let look = Look { ages: true, finnish: true, ..Default::default() };
+    let get = |r: &mut Ratings, about: Option<About>, place| {
+        let ask = Ask { about: about.unwrap(), tmdb: 0, place };
+        for _ in 0..500 {
+            r.update();
+            let (found, waits) = r.get(&ask, &look, true);
+            if !waits && !r.get(&ask, &look, true).1 {
+                return found.unwrap_or_default();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("no end");
+    };
+    let mut r = Ratings::new(|| ());
+    // One question for the series and one for all its episodes, and nobody else is asked.
+    assert_eq!(get(&mut r, About::show("Alex"), Some((1, 2))).facts(&look, "FI", Some((1, 2)), ""), ["Rated 12", "Rated 16 for the series"]);
+    get(&mut r, About::show("Alex"), Some((1, 3)));
+    assert_eq!(asked.lock().unwrap().len(), 2, "{:?}", asked.lock().unwrap());
+    // What the register does not have is looked for elsewhere. If they are busy, that is no answer, and they
+    // are left alone for a while.
+    for name in ["Nothing Here", "Nothing There", "Busy"] {
+        assert_eq!(get(&mut r, About::film(name), None).sought(&look, None, "", false), ["Couldn't look up age rating"]);
+    }
+    assert_eq!(asked.lock().unwrap().iter().filter(|a| a.contains("generator=search")).count(), 1);
+    crate::wiki::rested();
+    unsafe { std::env::remove_var("IPANATV_FINDER") };
 }
 
 pub fn covers_and_ages_without_a_key() {

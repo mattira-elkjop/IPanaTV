@@ -289,7 +289,7 @@ impl App {
             self.status = "Saved descriptions deleted.".into();
         }
         title(ui, &look, "Missing information");
-        note(ui, "Searches TVmaze, Wikipedia and Wikidata by title. No account needed.");
+        note(ui, "Searches TVmaze, Wikipedia, Wikidata and, for Finnish age ratings, KAVI by title. No account needed.");
         more(ui, "Only the names and years of titles you look at are sent, never your playlist, links, login or watch history.");
         ui.checkbox(&mut self.settings.find_covers, "Find missing covers and descriptions");
         ui.checkbox(&mut self.settings.ages, "Show age ratings");

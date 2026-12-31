@@ -4,15 +4,18 @@
 //! age ratings of single episodes.
 use crate::accounts::escape;
 use crate::finder::{self, About};
-use crate::wiki;
+use crate::{kavi, wiki};
 use crate::{aside, info, net, now, shows};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, mpsc};
 
 /// An answer is asked for again after this, when somebody looks at the title. Scores change.
 const OLD: i64 = 14 * 86_400;
+
+/// What could not be asked is tried again after this, in seconds.
+const AGAIN: i64 = 70;
 
 /// TMDB gives two codes, and only the short one is meant.
 pub const TOKEN: &str = "That is the long “API Read Access Token”. Use the short “API Key” next to it";
@@ -46,6 +49,8 @@ pub struct Look {
     pub scores: bool,
     pub tmdb: String,
     pub omdb: String,
+    /// Finland's own register is asked first.
+    pub finnish: bool,
 }
 
 impl Look {
@@ -78,6 +83,9 @@ pub struct Rated {
     /// The age rating of an episode in the United States, by season and number, and when it was asked for.
     /// Empty if it has none. Other countries rate whole series only.
     pub episodes: BTreeMap<u16, BTreeMap<u16, (String, i64)>>,
+    /// The ratings of episodes in Finland, by season and number, and when they were asked for.
+    pub finnish: BTreeMap<u16, BTreeMap<u16, String>>,
+    listed: i64,
     /// What IMDb calls it.
     id: String,
     /// When each was asked for.
@@ -93,7 +101,9 @@ impl Rated {
         let whole = if place.is_some() { " for the series" } else { "" };
         let abroad = |c: &str| if c == region { String::new() } else { format!(" in {}", country(c)) };
         if look.ages {
-            if let Some((age, _)) = place.and_then(|p| self.episode(p)).filter(|e| !e.0.is_empty()) {
+            if let Some(age) = place.filter(|_| region == "FI").and_then(|p| self.finnish(p)) {
+                out.push(format!("Rated {age}"));
+            } else if let Some((age, _)) = place.and_then(|p| self.episode(p)).filter(|e| !e.0.is_empty()) {
                 out.push(format!("Rated {age}{}", abroad("US")));
             }
             let any = self.ages.get_key_value(region).or_else(|| OTHERS.iter().find_map(|c| self.ages.get_key_value(*c))).or_else(|| self.ages.iter().next());
@@ -117,6 +127,10 @@ impl Rated {
         out
     }
 
+    fn finnish(&self, (season, number): (u16, u16)) -> Option<&String> {
+        self.finnish.get(&season)?.get(&number)
+    }
+
     fn episode(&self, (season, number): (u16, u16)) -> Option<&(String, i64)> {
         self.episodes.get(&season)?.get(&number)
     }
@@ -124,7 +138,7 @@ impl Rated {
     /// What is still looked for or was not found, for whoever wonders why `facts` doesn't tell it.
     pub fn sought(&self, look: &Look, place: Option<(u16, u16)>, own: &str, waits: bool) -> Vec<String> {
         let mut gone = vec![];
-        if look.wants_ages() && self.ages.is_empty() && !is_rating(own) && place.and_then(|p| self.episode(p)).is_none_or(|e| e.0.is_empty()) {
+        if look.wants_ages() && self.ages.is_empty() && !is_rating(own) && place.and_then(|p| self.episode(p)).is_none_or(|e| e.0.is_empty()) && place.and_then(|p| self.finnish(p)).is_none() {
             gone.push(("age rating", self.aged));
         }
         let score = place.and_then(|(s, n)| self.seasons.get(&s)?.get(&n)).is_some() || !self.imdb.is_empty() || place.is_none() && !self.tomatoes.is_empty();
@@ -138,7 +152,10 @@ impl Rated {
 
     fn lacks(&self, look: &Look, place: Option<(u16, u16)>) -> bool {
         let old = |at: i64| now() - at > OLD;
-        look.wants_ages() && old(self.aged) || look.wants_scores() && (old(self.scored) || self.lacks_season(place)) || look.wants_episodes() && self.lacks_episode(place)
+        look.wants_ages() && old(self.aged) || look.wants_scores() && (old(self.scored) || self.lacks_season(place)) || look.wants_episodes() && self.lacks_episode(place) || self.lacks_finnish(look, place)
+    }
+    fn lacks_finnish(&self, look: &Look, place: Option<(u16, u16)>) -> bool {
+        look.ages && look.finnish && place.is_some() && now() - self.listed > OLD
     }
     fn lacks_episode(&self, place: Option<(u16, u16)>) -> bool {
         place.is_some_and(|p| !self.id.is_empty() && self.episode(p).is_none_or(|e| e.0.is_empty() && now() - e.1 > OLD))
@@ -214,7 +231,7 @@ impl Ask {
     /// All copies of a film share an answer.
     fn id(&self, look: &Look) -> String {
         // The two sources differ, so another key is another question.
-        format!("rated{}:{}:{}:{}", if look.tmdb.is_empty() { "-free" } else { "" }, if self.about.series { "tv" } else { "film" }, shows::plain(&self.about.name), self.about.year.unwrap_or(0))
+        format!("rated{}{}:{}:{}:{}", if look.tmdb.is_empty() { "-free" } else { "" }, if look.finnish { "-fi" } else { "" }, if self.about.series { "tv" } else { "film" }, shows::plain(&self.about.name), self.about.year.unwrap_or(0))
     }
 }
 
@@ -236,15 +253,34 @@ fn server(real: &str) -> String {
 fn fetch(ask: &Ask, look: &Look, had: &mut Rated) -> Problem {
     let mut problem = None;
     if look.wants_ages() && now() - had.aged > OLD {
-        match ages(ask, &look.tmdb) {
+        let own = if look.finnish { kavi::find(&ask.about) } else { Ok(None) };
+        // The others are not needed then, except that TMDB tells which title the scores are for.
+        let enough = matches!(own, Ok(Some(_))) && (look.tmdb.is_empty() || !look.wants_scores());
+        let others = if enough { Ok(Default::default()) } else { ages(ask, &look.tmdb) };
+        // What the register says counts, also when the others can't be reached.
+        let others = if matches!(own, Ok(Some(_))) { Ok(others.unwrap_or_default()) } else { others };
+        match others {
             Ok((ages, id)) => {
-                (had.ages, had.aged) = (ages, now());
+                had.ages = ages;
+                match own {
+                    Ok(age) => {
+                        had.ages.extend(age.map(|a| ("FI".to_string(), a)));
+                        had.aged = now();
+                    }
+                    // Another country's will do until the register can be reached.
+                    Err(_) => had.aged = 0,
+                }
                 if !id.is_empty() {
                     had.id = id;
                 }
             }
             Err(e) => problem = refused(e, NO_TMDB),
         }
+    }
+    if had.lacks_finnish(look, ask.place)
+        && let Ok(all) = kavi::episodes(&ask.about)
+    {
+        (had.finnish, had.listed) = (all, now());
     }
     let link = |rest: String| format!("{}/?apikey={}&{rest}", server("https://www.omdbapi.com"), escape(&look.omdb));
     if look.wants_scores() {
@@ -331,8 +367,8 @@ struct Job {
 struct State {
     had: Option<Arc<Rated>>,
     waits: bool,
-    /// The episodes it was asked for, so that a failure is not repeated at once.
-    tried: HashSet<Option<(u16, u16)>>,
+    /// The episodes it was asked for and when, so that a failure is not repeated at once.
+    tried: HashMap<Option<(u16, u16)>, i64>,
 }
 
 pub struct Ratings {
@@ -404,9 +440,9 @@ impl Ratings {
         let state = self.known.entry(what.id(look)).or_default();
         let first = state.had.is_none();
         let lacks = || state.had.as_ref().is_some_and(|h| h.lacks(look, what.place));
-        if !state.waits && (first || ask && !state.tried.contains(&what.place) && lacks()) {
+        if !state.waits && (first || ask && state.tried.get(&what.place).is_none_or(|at| now() - at > AGAIN) && lacks()) {
             if !first {
-                state.tried.insert(what.place);
+                state.tried.insert(what.place, now());
             }
             state.waits = self.jobs.send(Job { ask: what.clone(), look: look.clone(), saved: first }).is_ok();
         }

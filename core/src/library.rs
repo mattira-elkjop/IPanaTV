@@ -746,7 +746,7 @@ impl Library {
     }
     pub fn look(&self) -> crate::ratings::Look {
         let s = &self.settings;
-        crate::ratings::Look { ages: s.ages, scores: s.scores, tmdb: s.tmdb_key.trim().into(), omdb: s.omdb_key.trim().into() }
+        crate::ratings::Look { ages: s.ages, scores: s.scores, tmdb: s.tmdb_key.trim().into(), omdb: s.omdb_key.trim().into(), finnish: self.region() == "FI" }
     }
     /// What to ask about a film, a series or an episode, and the place of that. `info` is what the
     /// provider tells of it.
