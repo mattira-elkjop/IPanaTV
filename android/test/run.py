@@ -294,15 +294,19 @@ def kept():
 
 
 def paused(seconds):
-    """Pauses for so long with OK. Tells the second that was shown before and the one after."""
-    left = second()
+    """Pauses for so long with OK, and checks that it goes on where it was. The second that is shown then."""
+    left, t = second(), shot
     # The first one brings the bar.
     keys(OK, OK, wait=0.7)
     say(see('Paused[^\n]*')[0])
     time.sleep(seconds)
     keys(OK, wait=1)
     time.sleep(4)
-    return left, plays()
+    back = plays()
+    say(f'paused after second {left}, back at {back} after {shot - t:.0f} s')
+    # Reading the screen takes its time too, and meanwhile it plays.
+    assert left <= back <= left + shot - t - seconds + 8, 'it did not go on where it was'
+    return back
 
 
 def test_pause_and_rewind():
@@ -311,19 +315,17 @@ def test_pause_and_rewind():
     channel(1)
     plays()
     assert kept(), 'nothing is kept'
-    left, back = paused(25)
-    say(f'paused after second {left}, back at {back}')
-    assert left <= back < left + 25, 'it did not go on where it was'
+    paused(25)
     keys(OK, *[LEFT] * 3, wait=0.3)
-    bar('behind live', UP)
+    # How far behind live it is stands at the end of the bar.
+    bar(r'[-−–—][1-9]:\d\d', UP)
     time.sleep(4)
-    there = plays()
-    assert there < back + 5, f'the jump led from {back} to {there}'
+    there, t = plays(), shot
     keys(DOWN, OK, wait=1)
     bar('LIVE', OK)
     now = plays()
     say(f'back to {there}, and live at {now}')
-    assert now > there + 25, 'it did not go to live'
+    assert now > there + shot - t + 40, 'it did not go to live'
     assert len(requests(FIRST)) == before + 1, 'it connected again'
     keys(BACK, wait=3)
     keys(BACK, wait=3)
@@ -337,9 +339,7 @@ def test_pause_only():
     channel(1)
     plays()
     assert not kept(), 'it is kept without a pause'
-    left, back = paused(25)
-    say(f'paused after second {left}, back at {back}')
-    assert left <= back < left + 25, 'it did not go on where it was'
+    paused(25)
     assert len(requests(FIRST)) == before + 2, 'it connected more than once'
     late = provider.over[-1][0] - requests(FIRST)[-1][0]
     assert late < 0.3, f'both were open for {late:.1f} s'
