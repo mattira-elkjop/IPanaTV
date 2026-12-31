@@ -66,7 +66,9 @@ def see(pattern, seconds=20):
 
 def second(seconds=30):
     """The second of the video that is shown."""
-    return int(see(r'\b(1[0-6]\d\d)\b', seconds)[1]) - 1000
+    # The clock of the device is a number like it, when its colon is not read.
+    clocks = {sh('date +%H%M').strip(), time.strftime('%H%M', time.gmtime(device_time() + 60))}
+    return int(see(rf'\b(?!{"|".join(clocks)})(1[0-6]\d\d)\b', seconds)[1]) - 1000
 
 
 def plays(seconds=40):
