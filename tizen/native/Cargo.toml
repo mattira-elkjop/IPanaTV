@@ -1,0 +1,11 @@
+[package]
+name = "ipanatv-tizen"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+ipanatv-core = { path = "../../core" }

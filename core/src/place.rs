@@ -88,7 +88,7 @@ fn known(path: &Path, room: bool) -> Option<Option<u64>> {
     let good = secs(if k.answer == Some(None) { 8 } else { 30 });
     if !k.asking && k.asked.is_none_or(|t| t.elapsed() > good) {
         k.asking = true;
-        std::thread::spawn(move || {
+        crate::aside::aside(move || {
             let answer = if room { recorder::free_now(&key.0) } else { size(&key.0).ok() };
             if let Some(k) = lock(&KNOWN).get_mut(&key) {
                 (k.asked, k.asking, k.answer) = (Some(Instant::now()), false, Some(answer));

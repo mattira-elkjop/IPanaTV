@@ -157,18 +157,14 @@ impl Portal {
         let last = total.div_ceil(each).min(50_000);
         let (next, failed) = (AtomicUsize::new(2), AtomicBool::new(false));
         let rest: Mutex<Vec<(usize, Vec<Value>)>> = Default::default();
-        std::thread::scope(|s| {
-            for _ in 0..4 {
-                s.spawn(|| loop {
-                    let n = next.fetch_add(1, Ordering::Relaxed);
-                    if n > last || failed.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    match page(n) {
-                        Ok(v) => lock(&rest).push((n, list(&v).to_vec())),
-                        Err(_) => failed.store(true, Ordering::Relaxed),
-                    }
-                });
+        crate::aside::together(4, || loop {
+            let n = next.fetch_add(1, Ordering::Relaxed);
+            if n > last || failed.load(Ordering::Relaxed) {
+                return;
+            }
+            match page(n) {
+                Ok(v) => lock(&rest).push((n, list(&v).to_vec())),
+                Err(_) => failed.store(true, Ordering::Relaxed),
             }
         });
         if failed.into_inner() {

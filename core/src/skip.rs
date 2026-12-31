@@ -125,7 +125,7 @@ impl Skip {
         }
         let (send, learned) = mpsc::channel();
         self.learned = Some(learned);
-        std::thread::spawn(move || {
+        crate::aside::aside(move || {
             if known.learn() {
                 let _ = send.send((series, known));
                 wake();

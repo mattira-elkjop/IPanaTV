@@ -4,7 +4,7 @@
 use crate::accounts::escape;
 use crate::finder::{self, About};
 use crate::wiki;
-use crate::{info, net, now, shows};
+use crate::{aside, info, net, now, shows};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -305,25 +305,24 @@ impl Ratings {
     pub fn new(wake: impl Fn() + Send + 'static) -> Self {
         let (jobs, todo) = mpsc::channel::<Job>();
         let (out, inbox) = mpsc::channel();
-        std::thread::spawn(move || {
-            while let Ok(job) = todo.recv() {
-                let id = job.ask.id(&job.look);
-                let path = info::file(&id);
-                let mut rated: Rated = info::load(&path).unwrap_or_default();
-                let ask = !job.saved && rated.lacks(&job.look, job.ask.season);
-                let mut problem = None;
-                if ask {
-                    let before = rated.clone();
-                    problem = fetch(&job.ask, &job.look, &mut rated);
-                    if rated != before {
-                        info::save(&path, &rated);
-                    }
+        aside::work_through(todo, move |job: Job| {
+            let id = job.ask.id(&job.look);
+            let path = info::file(&id);
+            let mut rated: Rated = info::load(&path).unwrap_or_default();
+            let ask = !job.saved && rated.lacks(&job.look, job.ask.season);
+            let mut problem = None;
+            if ask {
+                let before = rated.clone();
+                problem = fetch(&job.ask, &job.look, &mut rated);
+                if rated != before {
+                    info::save(&path, &rated);
                 }
-                if out.send((id, rated, ask, problem)).is_err() {
-                    return;
-                }
-                wake();
             }
+            if out.send((id, rated, ask, problem)).is_err() {
+                return false;
+            }
+            wake();
+            true
         });
         Self { known: HashMap::new(), jobs, inbox, look: Look::default(), problem: None }
     }

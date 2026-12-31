@@ -1,5 +1,6 @@
 //! Fetching the playlist and guide, and resumable downloads.
 use crate::accounts::{Account, GUIDE, Kind};
+use crate::ask::{Request, Response};
 use crate::{data, episodes, guide::{self, Guide}, media, past::Kept, portal, secret, store};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
@@ -9,23 +10,6 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, atomic::{AtomicBool, Ordering}};
 use std::time::{Duration, Instant};
-use ureq::http::Response;
-use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
-
-static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
-    #[cfg(windows)]
-    let tls = TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build();
-    #[cfg(not(windows))]
-    let tls = TlsConfig::builder().provider(TlsProvider::Rustls).root_certs(RootCerts::WebPki).build();
-    ureq::Agent::config_builder()
-        .tls_config(tls)
-        .http_status_as_error(false)
-        .timeout_connect(Some(Duration::from_secs(15)))
-        .timeout_per_read(Some(Duration::from_secs(60)))
-        .user_agent("IPanaTV/1.0")
-        .build()
-        .into()
-});
 
 /// What an app can call itself, and what it then sends with each request. Some providers let in only the
 /// kinds that they know.
@@ -107,40 +91,40 @@ pub fn call_itself_too(url: &str, name: String) {
 
 /// An answer to a question with headers of its own.
 pub fn fetch_with(url: &str, name: &str, headers: &[(&str, &str)]) -> Result<Vec<u8>, String> {
-    let request = headers.iter().fold(AGENT.get(encode(url)).header("User-Agent", name), |r, (k, v)| r.header(*k, *v));
-    let response = request.config().timeout_global(Some(Duration::from_secs(60))).build().call().map_err(|e| reason(&e))?;
-    if !response.status().is_success() {
-        return Err(format!("the server refused the link ({}). Check the link and your subscription", response.status().as_u16()));
+    let request = headers.iter().fold(Request::new("GET", &encode(url)).header("User-Agent", name), |r, (k, v)| r.header(k, v));
+    let response = request.within(Duration::from_secs(60)).send(&[])?;
+    if !response.is_good() {
+        return Err(format!("the server refused the link ({}). Check the link and your subscription", response.status));
     }
     let mut bytes = vec![];
-    response.into_body().into_reader().take(300_000_000).read_to_end(&mut bytes).map_err(|_| LOST)?;
+    response.into_reader().take(300_000_000).read_to_end(&mut bytes).map_err(|_| LOST)?;
     Ok(bytes)
 }
 
-fn ask(url: &str) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
-    let request = AGENT.get(encode(url));
+fn ask(url: &str) -> Request {
+    let request = Request::new("GET", &encode(url));
     match called_at(url) {
-        Some(name) => request.header("User-Agent", name),
+        Some(name) => request.header("User-Agent", &name),
         None => request,
     }
 }
 
-fn get(url: &str, from: u64) -> Result<Response<ureq::Body>, String> {
+fn get(url: &str, from: u64) -> Result<Response, String> {
     let mut request = ask(&portal::real(url)?);
     if from > 0 {
-        request = request.header("Range", format!("bytes={from}-"));
+        request = request.header("Range", &format!("bytes={from}-"));
     }
-    request.call().map_err(|e| reason(&e))
+    request.send(&[])
 }
 
 /// A cover or logo, if it can be had quickly and is not unreasonably large.
 pub fn image(url: &str) -> Option<Vec<u8>> {
-    let response = ask(url).config().timeout_global(Some(Duration::from_secs(12))).build().call().ok()?;
-    if !response.status().is_success() {
+    let response = ask(url).within(Duration::from_secs(12)).send(&[]).ok()?;
+    if !response.is_good() {
         return None;
     }
     let mut bytes = vec![];
-    response.into_body().into_reader().take(8_000_000).read_to_end(&mut bytes).ok()?;
+    response.into_reader().take(8_000_000).read_to_end(&mut bytes).ok()?;
     Some(bytes)
 }
 
@@ -153,32 +137,15 @@ fn encode(url: &str) -> String {
     out
 }
 
-/// Never includes the address, because it usually contains the login.
-fn reason(e: &ureq::Error) -> String {
-    match e {
-        ureq::Error::Timeout(_) => "the server didn't answer in time",
-        ureq::Error::HostNotFound => "the server wasn't found. Check the address",
-        ureq::Error::ConnectionFailed | ureq::Error::Io(_) => "couldn't connect to the server",
-        ureq::Error::BadUri(_) | ureq::Error::Http(_) => "the link isn't valid",
-        #[cfg(windows)]
-        ureq::Error::NativeTls(_) => "a secure connection failed",
-        #[cfg(not(windows))]
-        ureq::Error::Rustls(_) => "a secure connection failed",
-        ureq::Error::Tls(_) => "a secure connection failed",
-        _ => "network error",
-    }
-    .to_string()
-}
-
 pub fn source(link: &str) -> Result<Box<dyn Read>, String> {
     if !data::is_web_link(link) {
         return Ok(Box::new(File::open(link).map_err(|e| e.to_string())?));
     }
     let response = get(link, 0)?;
-    if !response.status().is_success() {
-        return Err(format!("the server refused the link ({}). Check the link and your subscription", response.status().as_u16()));
+    if !response.is_good() {
+        return Err(format!("the server refused the link ({}). Check the link and your subscription", response.status));
     }
-    Ok(Box::new(response.into_body().into_reader()))
+    Ok(Box::new(response.into_reader()))
 }
 
 /// Whether the server of this address answers at all. Nothing is asked of it.
@@ -193,12 +160,11 @@ pub fn reaches(link: &str) -> bool {
 
 /// A stream that may go on for hours, and the address that it really came from.
 pub fn stream(link: &str, silence: Duration) -> Result<(String, Box<dyn Read + Send>), String> {
-    let response = ask(&portal::real(link)?).config().timeout_per_read(Some(silence)).timeout_recv_response(Some(silence)).build().call().map_err(|e| reason(&e))?;
-    if !response.status().is_success() {
-        return Err(format!("the provider refused the stream ({})", response.status().as_u16()));
+    let response = ask(&portal::real(link)?).silence(silence).send(&[])?;
+    if !response.is_good() {
+        return Err(format!("the provider refused the stream ({})", response.status));
     }
-    let from = ureq::ResponseExt::get_uri(&response).to_string();
-    Ok((from, Box::new(response.into_body().into_reader())))
+    Ok((response.url.clone(), Box::new(response.into_reader())))
 }
 
 const LOST: &str = "the connection was lost";
@@ -238,12 +204,12 @@ pub fn filled(account: &Account, mut list: data::Playlist) -> data::Playlist {
 
 /// An answer about one title, if it comes soon.
 pub fn fetch_small(link: &str) -> Option<Vec<u8>> {
-    let response = ask(link).config().timeout_global(Some(Duration::from_secs(20))).build().call().ok()?;
-    if !response.status().is_success() {
+    let response = ask(link).within(Duration::from_secs(20)).send(&[]).ok()?;
+    if !response.is_good() {
         return None;
     }
     let mut bytes = vec![];
-    response.into_body().into_reader().take(16_000_000).read_to_end(&mut bytes).ok()?;
+    response.into_reader().take(16_000_000).read_to_end(&mut bytes).ok()?;
     Some(bytes)
 }
 
@@ -376,25 +342,17 @@ impl Read for Watch {
 /// Sends something, and returns how the server judged it and its answer. Only for the user's own
 /// cloud drive: nothing else is ever sent anywhere.
 pub fn send(method: &str, url: &str, token: Option<&str>, kind: &str, body: &[u8]) -> Result<(u16, Vec<u8>), String> {
-    let mut request = ureq::http::Request::builder().method(method).uri(url);
+    let mut request = Request::new(method, url).within(Duration::from_secs(60));
     if let Some(token) = token {
-        request = request.header("Authorization", format!("Bearer {token}"));
+        request = request.header("Authorization", &format!("Bearer {token}"));
     }
     if !kind.is_empty() {
         request = request.header("Content-Type", kind);
     }
-    let limit = Some(Duration::from_secs(60));
-    let answer = if body.is_empty() && matches!(method, "GET" | "DELETE") {
-        let request = request.body(()).map_err(|_| "the request is not valid")?;
-        AGENT.run(AGENT.configure_request(request).timeout_global(limit).build())
-    } else {
-        let request = request.body(body).map_err(|_| "the request is not valid")?;
-        AGENT.run(AGENT.configure_request(request).timeout_global(limit).build())
-    };
-    let answer = answer.map_err(|e| reason(&e))?;
-    let status = answer.status().as_u16();
+    let answer = request.send(body)?;
+    let status = answer.status;
     let mut bytes = vec![];
-    answer.into_body().into_reader().take(64_000_000).read_to_end(&mut bytes).map_err(|_| LOST)?;
+    answer.into_reader().take(64_000_000).read_to_end(&mut bytes).map_err(|_| LOST)?;
     Ok((status, bytes))
 }
 
@@ -497,13 +455,12 @@ pub struct Speed {
 /// Fetches a film for a few seconds to see how fast it comes. Nothing is stored.
 pub fn check_speed(url: &str, cancel: &AtomicBool) -> Result<Speed, String> {
     const LONGEST: Duration = Duration::from_secs(8);
-    let limit = Some(LONGEST + Duration::from_secs(12));
-    let response = ask(&portal::real(url)?).config().timeout_global(limit).build().call().map_err(|e| reason(&e))?;
-    if !response.status().is_success() {
-        return Err(format!("the server refused it ({})", response.status().as_u16()));
+    let response = ask(&portal::real(url)?).within(LONGEST + Duration::from_secs(12)).send(&[])?;
+    if !response.is_good() {
+        return Err(format!("the server refused it ({})", response.status));
     }
-    let size = header(&response, "content-length").parse().unwrap_or(0);
-    let mut body = response.into_body().into_reader();
+    let size = response.header("content-length").parse().unwrap_or(0);
+    let mut body = response.into_reader();
     let (mut start, mut buf) = (vec![], vec![0u8; 128 * 1024]);
     let (began, mut bytes) = (Instant::now(), 0u64);
     // Many servers send the first part fast and then slow down, so only the later part counts.
@@ -537,7 +494,7 @@ impl Download {
         let progress = Arc::new(Mutex::new(Progress { bytes: 0, total: 0, rate: 0.0, length: Default::default(), state: State::Running }));
         let cancel = Arc::new(AtomicBool::new(false));
         let (p, c, file) = (progress.clone(), cancel.clone(), path.clone());
-        std::thread::spawn(move || {
+        crate::aside::aside(move || {
             let state = run(&url, &file, &p, &c, &wake);
             p.lock().unwrap().state = state;
             wake();
@@ -581,19 +538,15 @@ fn size(path: &Path) -> u64 {
     std::fs::metadata(path).map_or(0, |m| m.len())
 }
 
-fn header<'a>(r: &'a Response<ureq::Body>, name: &str) -> &'a str {
-    r.headers().get(name).and_then(|v| v.to_str().ok()).unwrap_or("")
-}
-
 /// Ok(true) when the file is complete, Ok(false) when cancelled.
 fn attempt(url: &str, path: &Path, progress: &Mutex<Progress>, cancel: &AtomicBool, wake: &dyn Fn()) -> Result<bool, Problem> {
     use Problem::*;
     let have = size(path);
     let response = get(url, have).map_err(Retry)?;
-    let length: u64 = header(&response, "content-length").parse().unwrap_or(0);
-    let range = header(&response, "content-range").trim_start_matches("bytes").trim().to_string();
+    let length: u64 = response.header("content-length").parse().unwrap_or(0);
+    let range = response.header("content-range").trim_start_matches("bytes").trim().to_string();
     let full: u64 = range.rsplit('/').next().and_then(|n| n.parse().ok()).unwrap_or(0);
-    let (mut bytes, total) = match response.status().as_u16() {
+    let (mut bytes, total) = match response.status {
         206 if range.split('-').next().and_then(|n| n.trim().parse().ok()) == Some(have) => (have, if full > 0 { full } else { have + length }),
         206 => return Err(GiveUp("the server continued at the wrong place".into())),
         416 if have > 0 && full == have => return Ok(true),
@@ -604,7 +557,7 @@ fn attempt(url: &str, path: &Path, progress: &Mutex<Progress>, cancel: &AtomicBo
     };
     let disk = |e: std::io::Error| GiveUp(format!("could not save the file: {e}"));
     let mut out = OpenOptions::new().create(true).write(true).append(bytes > 0).truncate(bytes == 0).open(path).map_err(disk)?;
-    let mut body = response.into_body().into_reader();
+    let mut body = response.into_reader();
     let mut buf = vec![0u8; 128 * 1024];
     let (mut mark, mut mark_bytes) = (Instant::now(), bytes);
     let mut report = |bytes: u64, force: bool| {

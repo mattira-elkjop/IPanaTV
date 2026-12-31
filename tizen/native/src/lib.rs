@@ -1,0 +1,314 @@
+//! The core for Samsung TVs: what `core.js` calls. Every question and answer is text: the name of what is
+//! wanted and what goes with it. The same as `android/native`, for the parts that this app has so far.
+#![cfg(target_family = "wasm")]
+use ipanatv_core::{accounts::{Account, Kind}, aside, data::Playlist, drive::Step, net, now, portal, secret::{self, Closed, Keeper}, store, tv::{About, Deed, Offer, Place, Play, Then, Tv}};
+use std::cell::RefCell;
+
+#[link(wasm_import_module = "ipanatv")]
+unsafe extern "C" {
+    /// The key of this TV, which the system keeps: 32 bytes. Whether it is there.
+    fn safe(to: *mut u8) -> i32;
+}
+
+/// Between fields that belong together, and between the entries of a list.
+const APART: char = '\u{1f}';
+const NEXT: &str = "\u{1e}";
+
+#[derive(Default)]
+struct App {
+    tv: Tv,
+    /// A newer playlist that waits to be shown.
+    newer: Option<(String, Playlist)>,
+}
+
+thread_local! {
+    static APP: RefCell<App> = Default::default();
+    static ASKED: RefCell<Vec<u8>> = Default::default();
+    static ANSWER: RefCell<Vec<u8>> = Default::default();
+}
+
+/// Seals the key of everything saved with the TV's own.
+struct Safe;
+
+impl Safe {
+    fn key() -> Option<[u8; 32]> {
+        let mut key = [0; 32];
+        (unsafe { safe(key.as_mut_ptr()) } == 1).then_some(key)
+    }
+}
+
+impl Keeper for Safe {
+    fn protect(&self, data: &[u8]) -> Option<Vec<u8>> {
+        secret::seal_by(&Self::key()?, data)
+    }
+    fn unprotect(&self, sealed: &[u8]) -> Result<Vec<u8>, Closed> {
+        secret::open_by(&Self::key().ok_or(Closed::ForNow)?, sealed).ok_or(Closed::ForGood)
+    }
+}
+
+fn fields<const N: usize>(all: [&str; N]) -> String {
+    all.map(|f| f.replace([APART, '\u{1e}'], " ")).join("\u{1f}")
+}
+
+fn yes(b: bool) -> &'static str {
+    if b { "1" } else { "" }
+}
+
+fn about(a: About) -> String {
+    let part = a.part.map_or(String::new(), |p| ((p * 1000.0) as i32).to_string());
+    fields([&a.title, &a.facts, &a.text, yes(a.waiting), &part])
+}
+
+/// What to do now, and with which row. By name: the numbers of `android/native` say nothing.
+fn then(what: Option<Then>) -> String {
+    let (what, row) = match what {
+        None => ("", 0),
+        Some(Then::Lists(row)) => ("lists", row),
+        Some(Then::Menu) => ("menu", 0),
+        Some(Then::Play(row, begin)) => (if begin { "begin" } else { "play" }, row),
+        Some(Then::Opened(row)) => ("opened", row),
+        Some(Then::Settings) => ("settings", 0),
+        Some(Then::Begin) => ("anew", 0),
+        Some(Then::Carry(n)) => ("carry", n),
+        Some(Then::Ask) => ("ask", 0),
+        Some(Then::Ready) => ("ready", 0),
+        Some(Then::SignIn) => ("signin", 0),
+        Some(Then::Backup) => ("backup", 0),
+        Some(Then::Restore) => ("restore", 0),
+        Some(Then::Record) => ("record", 0),
+        Some(Then::Visit) => ("visit", 0),
+    };
+    fields([what, &row.to_string()])
+}
+
+fn menu(offers: &[Offer]) -> String {
+    offers.iter().map(|o| fields([&o.name, yes(matches!(o.what, Deed::More(_)))])).collect::<Vec<_>>().join(NEXT)
+}
+
+fn play(tv: &Tv, p: Option<Play>) -> String {
+    let Some(p) = p else { return String::new() };
+    let s = &tv.lib.settings;
+    let [audio, subtitle] = [&s.audio, &s.subtitle].map(|w| w.as_ref().map_or(String::new(), |w| format!("={w}")));
+    let agent = net::called_at(&p.url).unwrap_or_default();
+    fields([&p.row.to_string(), &p.key, &p.title, yes(p.live), &p.start.to_string(), &p.length.to_string(), &p.url, &p.next, yes(p.earlier), yes(s.next_episode), &audio, &subtitle, &agent])
+}
+
+/// What a web app can't do is left out of the settings, by its heading.
+const NOT_HERE: [&str; 3] = ["Pause live TV", "Recordings", "Backup file"];
+
+fn answer(app: &mut App, what: &str, with: &[&str]) -> String {
+    let word = |n: usize| with.get(n).copied().unwrap_or("");
+    let number = |n: usize| word(n).parse::<i64>().unwrap_or(0);
+    let row = |n: usize| usize::try_from(number(n)).unwrap_or(0);
+    let tv = &mut app.tv;
+    match what {
+        // Before anything else. "0" without a playlist, "1" with one, "2" if what is saved can't be opened now.
+        "start" => {
+            store::keep_in(word(0).into());
+            secret::protect_with(Box::new(Safe));
+            if !secret::ready(&store::folder()) {
+                return "2".into();
+            }
+            tv.lib.country = word(1).into();
+            (tv.open().is_some() as u8).to_string()
+        }
+        // Adds a playlist and shows it. Returns what is wrong, or nothing.
+        "add" => {
+            let portal = word(2).trim().is_empty() && portal::mac(word(1)).is_some();
+            let mut new = Account::new(if portal { Kind::Portal } else if word(1).trim().is_empty() { Kind::M3u } else { Kind::Xtream });
+            (new.link, new.user, new.password, new.guide) = (word(0).into(), word(1).into(), word(2).into(), word(3).into());
+            let done = new.check().map_err(str::to_string).and_then(|_| {
+                let new = tv.known_as(new);
+                let list = net::fetch_playlist(&new)?;
+                tv.use_account(new, list);
+                Ok(())
+            });
+            done.err().unwrap_or_default()
+        }
+        "load" => {
+            let account = tv.lib.account.clone();
+            let list = net::read_playlist(&account).or_else(|_| net::fetch_playlist(&account));
+            list.map(|l| tv.take(l, word(0))).err().unwrap_or_default()
+        }
+        // The addresses that "fetch" or "guide" will ask first, one on each line, so that they can be
+        // fetched while the lists go on. For a portal it is not one address.
+        "links" => {
+            let a = &tv.lib.account;
+            if word(0) == "guide" { a.guide_links(&tv.lib.playlist.guide_link).join("\n") } else if portal::has(a) { String::new() } else { a.playlist_link() }
+        }
+        "other" => {
+            let Some(account) = tv.next_account() else { return String::new() };
+            let list = net::read_playlist(&account).or_else(|_| net::fetch_playlist(&account));
+            list.map(|l| tv.use_account(account, l)).err().unwrap_or_default()
+        }
+        "due" => yes(tv.due(word(0) == "1")).into(),
+        "fetch" => {
+            let account = tv.lib.account.clone();
+            let problem = match net::fetch_playlist(&account) {
+                Ok(list) => {
+                    app.newer = Some((account.id.clone(), list));
+                    String::new()
+                }
+                Err(e) => {
+                    let e = format!("Couldn't refresh the playlist: {e}. The earlier copy is kept.");
+                    tv.tell(e.clone());
+                    e
+                }
+            };
+            if let Some(end) = net::fetch_expiry(&account) {
+                tv.expires(end);
+            }
+            problem
+        }
+        "take" => match app.newer.take() {
+            Some((id, list)) if tv.lib.account.id == id => {
+                tv.tell("The playlist is up to date.".into());
+                tv.take(list, word(0)).to_string()
+            }
+            _ => "-1".into(),
+        },
+        "guideDue" => yes(tv.guide_due(word(0) == "1")).into(),
+        "guide" => {
+            let (account, links) = (tv.lib.account.clone(), tv.lib.account.guide_links(&tv.lib.playlist.guide_link));
+            let got = if word(0) == "1" { net::fetch_guides(&account, &links) } else { net::read_guides(&account) };
+            got.map(|g| tv.take_guide(g)).err().unwrap_or_default()
+        }
+        "unknown" => yes(tv.unknown().is_some()).into(),
+        "episodes" => {
+            let Some(ids) = tv.unknown() else { return "-1".into() };
+            let fetched = ipanatv_core::episodes::fetch(&tv.lib.account.clone(), &ids);
+            tv.fill(fetched).map_or("-1".into(), |r| r.to_string())
+        }
+        "firstChannel" => { let p = tv.first_channel(); play(tv, p) }
+        "colours" => {
+            let c = tv.colours();
+            let all = [c.bg, c.panel, c.raised, c.line, c.text, c.muted, c.accent, c.accent_line, c.ink, c.alert, c.on_picture()];
+            let all = all.map(|[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}"));
+            all.into_iter().chain([((tv.size() * 100.0).round() as i32).to_string()]).collect::<Vec<_>>().join("\u{1f}")
+        }
+        "places" => std::iter::once(tv.place() as i32).chain(Place::EVERY.map(|p| tv.has(p) as i32)).map(|n| n.to_string()).collect::<Vec<_>>().join("\u{1f}"),
+        "go" => Place::EVERY.get(row(0)).map_or(0, |p| tv.go(*p)).to_string(),
+        "rest" => { tv.rest(row(0), word(1)); String::new() }
+        "resume" => tv.resume().to_string(),
+        "search" => { tv.search(word(0)); String::new() }
+        "side" => tv.side().iter().map(|s| fields([&s.name, &s.note, yes(s.news)])).collect::<Vec<_>>().join(NEXT),
+        "chooseSide" => tv.choose_side(row(0)).to_string(),
+        "carry" => tv.carry(row(0), word(1) == "1").to_string(),
+        // How many rows, whether they are covers, the entry beside them, the open series, and the headings.
+        "list" => {
+            let heads = tv.headings().iter().map(|n| n.to_string()).collect::<Vec<_>>().join(",");
+            fields([&tv.lib.rows.len().to_string(), yes(tv.covers()), &tv.side_at(row(0)).to_string(), tv.show_name().unwrap_or(""), &heads])
+        }
+        // Rows from the first number up to the second.
+        "rows" => (row(0)..row(1).min(tv.lib.rows.len())).map(|n| {
+            let Some(l) = tv.line(n) else { return String::new() };
+            let part = l.part.map_or(String::new(), |p| ((p * 1000.0) as i32).to_string());
+            let logo = l.logo.clone().unwrap_or_default();
+            fields([&tv.key_at(n), &l.number, &l.title, &l.sub, &l.end, l.text.as_deref().unwrap_or(""), &part, yes(l.star == Some(true)), yes(l.new), yes(l.logo.is_some()), &logo, yes(l.done), &l.badge, yes(l.keeps)])
+        }).collect::<Vec<_>>().join(NEXT),
+        "about" => { let r = tv.meant(row(0), word(1)); about(tv.about(r, true)) }
+        "onNow" => about(tv.on_now(word(0))),
+        "news" => tv.news().to_string(),
+        "star" => { let r = tv.meant(row(0), word(1)); tv.star(r).to_string() }
+        "leave" => tv.leave_show().map_or("-1".into(), |r| r.to_string()),
+        "saw" => { tv.saw(row(0)..row(1)); String::new() }
+        "press" => { let r = tv.meant(row(0), word(1)); then(tv.press(r)) }
+        // The menu of a row and its key, or with a third field of an entry beside the list.
+        "menu" => {
+            if !word(2).is_empty() {
+                menu(tv.menu_of_side(row(2)))
+            } else {
+                let r = if number(0) < 0 { usize::MAX } else { tv.meant(row(0), word(1)) };
+                menu(tv.menu_of_row(r))
+            }
+        }
+        "more" => menu(tv.menu()),
+        "choose" => then(Some(tv.choose(row(0), row(1)))),
+        "play" => { let p = tv.play(row(0), word(1) == "1"); play(tv, p) }
+        "ready" => { let p = tv.ready(); play(tv, p) }
+        "step" => { let p = tv.step(word(0), word(1) == "1"); play(tv, p) }
+        "beside" => { let p = tv.beside(word(0), word(1) == "1"); play(tv, p) }
+        "lastChannel" => { let p = tv.last_channel(); play(tv, p) }
+        "source" => tv.source(word(0), word(1)),
+        "prefer" => { tv.prefer(word(0) == "1", word(1)); String::new() }
+        // Key, title, live, place and length: where something is being watched.
+        "record" => { tv.record(word(0), word(1), word(2) == "1", number(3), number(4)); String::new() }
+        "played" => tv.played(word(0), row(1)).to_string(),
+        "settings" => {
+            let mut left_out = false;
+            tv.settings().iter().map(|s| {
+                if s.value.is_none() {
+                    left_out = NOT_HERE.contains(&s.name);
+                }
+                if left_out { "\u{1f}".into() } else { s.value.as_ref().map_or(s.name.to_string(), |v| fields([s.name, v, s.help, s.more()])) }
+            }).collect::<Vec<String>>().join(NEXT)
+        }
+        "change" => then(Some(tv.change(row(0)))),
+        "removal" => menu(tv.removal()),
+        "status" => {
+            let [count, note, state] = tv.status();
+            fields([&count, &note, &state, yes(tv.next_account().is_some()), &((tv.lib.settings.live_buffer * 1000.0) as i32).to_string(), yes(tv.lib.must_unlock()), yes(tv.is_shut())])
+        }
+        "askPin" => { tv.ask_pin(); String::new() }
+        "question" => {
+            let q = tv.question();
+            fields([q.title, q.text, yes(q.digits), yes(q.secret), &q.fields.join("\n"), &q.typed])
+        }
+        "answer" => match tv.answer(word(0), row(1)) {
+            Ok(next) => format!("{APART}{}", then(Some(next))),
+            Err(e) => fields([&e, "", "0"]),
+        },
+        "lock" => { tv.lock(); yes(tv.lib.must_unlock()).into() }
+        "sync" => {
+            let (what, row) = tv.synced(word(0)).map_or((0, 0), |(c, row)| (c.lists as i32 + 2 * c.settings as i32 + 4 * c.accounts as i32, row));
+            tv.share(|| ());
+            fields([yes(tv.sync.waits()), &what.to_string(), &row.to_string()])
+        }
+        "signing" => match tv.signing() {
+            None => String::new(),
+            Some(Step::Asking) => "asking".into(),
+            Some(Step::Code { code, page }) => fields(["code", &code, &page]),
+            Some(Step::Done(_)) => "done".into(),
+            Some(Step::Failed(e)) => fields(["failed", &e]),
+        },
+        "stopSigning" => { tv.stop_signing(); String::new() }
+        "tell" => { tv.tell(word(0).into()); String::new() }
+        "reminder" => tv.reminder().map_or(String::new(), |r| fields([&r.key, &r.channel, &r.title, &r.start.to_string()])),
+        "now" => now().to_string(),
+        _ => format!("?{what}"),
+    }
+}
+
+/// Where to write a question of this length.
+#[unsafe(no_mangle)]
+extern "C" fn question(length: usize) -> *mut u8 {
+    ASKED.with_borrow_mut(|a| {
+        *a = vec![0; length];
+        a.as_mut_ptr()
+    })
+}
+
+/// Answers it. Returns how long the answer is, and `answer_at` where.
+#[unsafe(no_mangle)]
+extern "C" fn ask() -> usize {
+    let asked = String::from_utf8(ASKED.take()).unwrap_or_default();
+    let mut words = asked.split(APART);
+    let what = words.next().unwrap_or("");
+    let with: Vec<&str> = words.collect();
+    let said = APP.with_borrow_mut(|app| answer(app, what, &with));
+    ANSWER.with_borrow_mut(|a| {
+        *a = said.into_bytes();
+        a.len()
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn answer_at() -> *const u8 {
+    ANSWER.with_borrow(|a| a.as_ptr())
+}
+
+/// Does one piece of what waits, such as a description. 1 if there may be more.
+#[unsafe(no_mangle)]
+extern "C" fn go_on() -> i32 {
+    aside::go_on() as i32
+}

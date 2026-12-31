@@ -4,7 +4,7 @@ version = "1.22.0"
 edition = "2024"
 
 [workspace]
-members = ["core", "android/native"]
+members = ["core", "android/native", "tizen/native"]
 default-members = [".", "core"]
 
 [dependencies]
@@ -41,3 +41,9 @@ inherits = "release"
 lto = false
 codegen-units = 16
 incremental = true
+
+# For the web engine of a Samsung TV. Every page is loaded anew when the app starts, so it has to be small.
+[profile.tizen]
+inherits = "release"
+opt-level = 2
+panic = "abort"

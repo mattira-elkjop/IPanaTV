@@ -800,7 +800,7 @@ pub fn device() -> String {
 /// Deletes what a crash or a power cut has left there. In the background.
 pub fn clean(folder: PathBuf) {
     let before = now();
-    std::thread::spawn(move || {
+    crate::aside::aside(move || {
         if place::far(&folder) {
             for name in share::files(&folder).unwrap_or_default().iter().filter(|n| is_old(n, before)) {
                 let _ = place::remove(&folder.join(name));

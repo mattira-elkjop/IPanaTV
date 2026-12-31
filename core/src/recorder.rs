@@ -1167,6 +1167,7 @@ pub(crate) fn space(folder: &Path) -> Option<(u64, u64)> {
 }
 
 /// The folder itself or the nearest one that is there already.
+#[cfg(any(windows, unix))]
 fn nearest(folder: &Path) -> Option<&Path> {
     folder.ancestors().find(|f| f.exists() && !f.as_os_str().is_empty())
 }
@@ -1196,7 +1197,13 @@ fn splits(folder: &Path) -> bool {
     }
 }
 
-#[cfg(not(windows))]
+/// A web app is not told.
+#[cfg(target_family = "wasm")]
+fn space_here(_: &Path) -> Option<(u64, u64)> {
+    None
+}
+
+#[cfg(unix)]
 fn space_here(folder: &Path) -> Option<(u64, u64)> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(nearest(folder)?.as_os_str().as_bytes()).ok()?;

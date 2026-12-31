@@ -921,7 +921,7 @@ impl Sync {
         let (send, running) = mpsc::channel();
         self.running = Some(running);
         let s = self.state.clone();
-        std::thread::spawn(move || {
+        crate::aside::aside(move || {
             let _ = send.send(exchange(&s.place, &s.password, &s.access, s.anew, s.clean, s.bundle));
             wake();
         });
@@ -950,7 +950,7 @@ impl Sync {
         self.fetching = Some((fetching, exact));
         self.note(lib);
         let State { place, access, password, bundle, .. } = self.state.clone();
-        std::thread::spawn(move || {
+        crate::aside::aside(move || {
             let get = || {
                 let stamp = crate::when(now(), STAMP);
                 let name = format!("{EARLIER}{stamp}.backup");

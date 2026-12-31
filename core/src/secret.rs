@@ -70,19 +70,28 @@ pub fn load_key(folder: &Path) -> Option<Vec<u8>> {
 }
 
 pub fn seal(folder: &Path, data: &[u8]) -> Option<Vec<u8>> {
-    let (nonce, mut tag) = (random::<12>(), [0; 16]);
-    let body = aes(key(folder)?, &nonce, &mut tag, data, true)?;
-    Some([MARK, &nonce, &tag, &body].concat())
+    seal_by(key(folder)?, data)
 }
 
 /// None if the data is damaged, was changed, or belongs to another account.
 pub fn open(folder: &Path, data: &[u8]) -> Option<Vec<u8>> {
+    open_by(key(folder)?, data)
+}
+
+/// The same with a key of 32 bytes that somebody else keeps.
+pub fn seal_by(key: &[u8], data: &[u8]) -> Option<Vec<u8>> {
+    let (nonce, mut tag) = (random::<12>(), [0; 16]);
+    let body = aes(key, &nonce, &mut tag, data, true)?;
+    Some([MARK, &nonce, &tag, &body].concat())
+}
+
+pub fn open_by(key: &[u8], data: &[u8]) -> Option<Vec<u8>> {
     if data.len() < HEAD || !data.starts_with(MARK) {
         return None;
     }
     let nonce = data[MARK.len()..MARK.len() + 12].try_into().ok()?;
     let mut tag = data[MARK.len() + 12..HEAD].try_into().ok()?;
-    aes(key(folder)?, &nonce, &mut tag, &data[HEAD..], false)
+    aes(key, &nonce, &mut tag, &data[HEAD..], false)
 }
 
 const SHARED: &[u8] = b"IPanaTV backup 1\n";

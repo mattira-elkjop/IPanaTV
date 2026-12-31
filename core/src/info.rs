@@ -3,12 +3,12 @@
 use crate::accounts::Account;
 use crate::finder::{self, About};
 use crate::guide::tidy;
-use crate::{data, net, secret, shows, store};
+use crate::{aside, data, net, secret, shows, store};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 const DAY: u64 = 86_400;
@@ -353,7 +353,7 @@ struct Job {
     find: Option<String>,
 }
 
-type Jobs = Arc<(Mutex<Vec<Job>>, Condvar)>;
+type Jobs = aside::Wanted<Job>;
 
 #[derive(Clone)]
 enum State {
@@ -378,43 +378,31 @@ impl Infos {
     pub fn new(wake: impl Fn() + Send + 'static) -> Self {
         let jobs: Jobs = Default::default();
         let (out, inbox) = mpsc::channel();
-        let list = jobs.clone();
-        std::thread::spawn(move || {
-            tidy_up();
-            let mut asker = Asker { account: Account::default(), list: None };
-            loop {
-                let job = {
-                    let mut todo = list.0.lock().unwrap();
-                    loop {
-                        match todo.pop() {
-                            Some(j) => break j,
-                            None => todo = list.1.wait(todo).unwrap(),
-                        }
-                    }
-                };
-                if asker.account != job.account {
-                    asker = Asker { account: job.account.clone(), list: None };
-                }
-                let path = file(&job.ask.key);
-                let had: Option<Info> = load(&path);
-                let state = match had {
-                    Some(i) if fresh(&i, &job.ask, &path) => State::Known(i.into()),
-                    had if job.saved => State::Unknown(had.map(Arc::new)),
-                    had => match asker.ask(&job.ask, job.quiet, job.find.as_deref()) {
-                        Some(i) => {
-                            if i.to_keep() {
-                                save(&path, &i);
-                            }
-                            State::Known(i.into())
-                        }
-                        None => State::Unknown(had.map(Arc::new)),
-                    },
-                };
-                if out.send((job.ask.key, state)).is_err() {
-                    return;
-                }
-                wake();
+        let mut asker = Asker { account: Account::default(), list: None };
+        aside::work_off(jobs.clone(), tidy_up, move |job: Job| {
+            if asker.account != job.account {
+                asker = Asker { account: job.account.clone(), list: None };
             }
+            let path = file(&job.ask.key);
+            let had: Option<Info> = load(&path);
+            let state = match had {
+                Some(i) if fresh(&i, &job.ask, &path) => State::Known(i.into()),
+                had if job.saved => State::Unknown(had.map(Arc::new)),
+                had => match asker.ask(&job.ask, job.quiet, job.find.as_deref()) {
+                    Some(i) => {
+                        if i.to_keep() {
+                            save(&path, &i);
+                        }
+                        State::Known(i.into())
+                    }
+                    None => State::Unknown(had.map(Arc::new)),
+                },
+            };
+            if out.send((job.ask.key, state)).is_err() {
+                return false;
+            }
+            wake();
+            true
         });
         Self { known: HashMap::new(), jobs, inbox, failed: None, find: None }
     }

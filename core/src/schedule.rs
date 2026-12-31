@@ -292,6 +292,10 @@ impl Schedule {
             self.0.poke.notify_all();
             return;
         }
+        // Where there are no threads nothing is recorded either.
+        if cfg!(target_family = "wasm") {
+            return;
+        }
         *alive = true;
         let all = self.clone();
         std::thread::spawn(move || {

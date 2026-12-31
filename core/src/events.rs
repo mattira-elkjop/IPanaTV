@@ -1,6 +1,6 @@
 //! When an event is, read from the name of its channel. Every provider writes that in its own way, such as
 //! "20:45 One v Two", "14/08 20.45", "Aug 14 8:45 PM ET" or "(2026-08-14 20:45:00)".
-use chrono::{Datelike, Duration, FixedOffset, Local, NaiveDate, NaiveTime, TimeZone, Weekday};
+use chrono::{Datelike, Duration, FixedOffset, NaiveDate, NaiveTime, TimeZone, Weekday};
 use crate::store::Follow;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -104,7 +104,7 @@ pub fn moment(name: &str, now: i64) -> Option<i64> {
     if !name.bytes().any(|b| b.is_ascii_digit()) {
         return None;
     }
-    let today = Local.timestamp_opt(now, 0).single()?.date_naive();
+    let today = crate::local(now)?.date_naive();
     let mut words: Vec<String> = vec![];
     for w in name.split(|c: char| c.is_whitespace() || "|()[],@;–—_".contains(c)) {
         // "2026-08-14T20:45", "20:45-22:45" and "start:20:45".
@@ -160,7 +160,7 @@ pub fn moment(name: &str, now: i64) -> Option<i64> {
         let t = day.and_time(time);
         match shift(day) {
             Some(o) => o.from_local_datetime(&t).single().map(|t| t.timestamp()),
-            None => Local.from_local_datetime(&t).earliest().map(|t| t.timestamp()),
+            None => crate::from_local(&t),
         }
     };
     if let Some(day) = date {
@@ -185,7 +185,7 @@ mod tests {
 
     fn at(day: &str, time: &str) -> i64 {
         let t = chrono::NaiveDateTime::parse_from_str(&format!("{day} {time}"), "%Y-%m-%d %H:%M").unwrap();
-        Local.from_local_datetime(&t).earliest().unwrap().timestamp()
+        crate::from_local(&t).unwrap()
     }
 
     #[test]

@@ -1,12 +1,12 @@
 //! The TV guide. Times and titles are kept in memory, packed closely. The descriptions are many times
 //! larger, so they stay on the disk in encrypted blocks and are read when they come into view.
-use crate::{data, secret, store};
+use crate::{aside, data, secret, store};
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::sync::{Arc, mpsc};
 
 const MARK: &[u8; 8] = b"IPanaTG1";
 /// Descriptions are packed in blocks of this many bytes. One never lies in two blocks.
@@ -517,7 +517,7 @@ impl Texts {
     }
 }
 
-type Wanted = Arc<(Mutex<Vec<(TextAt, Arc<Texts>)>>, Condvar)>;
+type Wanted = aside::Wanted<(TextAt, Arc<Texts>)>;
 type Block = (u64, usize, Vec<u8>);
 
 /// Descriptions that are or were on screen. They are read by a thread of their own, so that a slow
@@ -532,28 +532,18 @@ impl Reader {
     pub fn new(wake: impl Fn() + Send + 'static) -> Self {
         let wanted: Wanted = Default::default();
         let (out, inbox) = mpsc::channel();
-        let list = wanted.clone();
-        std::thread::spawn(move || {
-            // The blocks read last. Neighbours in the list often share one.
-            let mut blocks: VecDeque<Block> = VecDeque::new();
-            loop {
-                let (at, texts) = {
-                    let mut todo = list.0.lock().unwrap();
-                    loop {
-                        match todo.pop() {
-                            Some(t) => break t,
-                            None => todo = list.1.wait(todo).unwrap(),
-                        }
-                    }
-                };
-                let text = find(&mut blocks, &texts, at).unwrap_or_default();
-                if out.send((texts.stamp, at, text.into())).is_err() {
-                    return;
-                }
-                if list.0.lock().unwrap().is_empty() {
-                    wake();
-                }
+        let list = Arc::downgrade(&wanted);
+        // The blocks read last. Neighbours in the list often share one.
+        let mut blocks: VecDeque<Block> = VecDeque::new();
+        aside::work_off(wanted.clone(), || (), move |(at, texts): (TextAt, Arc<Texts>)| {
+            let text = find(&mut blocks, &texts, at).unwrap_or_default();
+            if out.send((texts.stamp, at, text.into())).is_err() {
+                return false;
             }
+            if list.upgrade().is_some_and(|l| l.0.lock().unwrap().is_empty()) {
+                wake();
+            }
+            true
         });
         Self { known: HashMap::new(), wanted, inbox }
     }

@@ -68,13 +68,13 @@ impl SignIn {
     pub fn begin(wake: impl Fn() + Send + 'static) -> Self {
         let (step, stop) = (Arc::new(Mutex::new(Step::Asking)), Arc::new(AtomicBool::new(false)));
         let (told, stopped) = (step.clone(), stop.clone());
-        std::thread::spawn(move || {
-            let tell = |s: Step| {
-                *told.lock().unwrap() = s;
-                wake();
-            };
-            let end = sign_in(&tell, &stopped);
-            tell(end.map_or_else(Step::Failed, Step::Done));
+        let tell = move |s: Step| {
+            *told.lock().unwrap() = s;
+            wake();
+        };
+        crate::aside::aside(move || match Asking::begin(&tell) {
+            Ok(asking) => go_on(asking, tell, stopped),
+            Err(e) => tell(Step::Failed(e)),
         });
         Self { step, stop }
     }
@@ -89,39 +89,83 @@ impl Drop for SignIn {
     }
 }
 
-fn sign_in(tell: &dyn Fn(Step), stop: &AtomicBool) -> Result<String, String> {
-    let v = form("/device/code", &[("scope", SCOPE)])?;
-    let (device, code) = (text(&v, "device_code"), text(&v, "user_code"));
-    if device.is_empty() || code.is_empty() {
-        return Err(format!("Google refused the sign-in ({})", text(&v, "error")));
+/// Asks again and again whether the user has allowed it, until there is an answer.
+fn go_on(#[cfg_attr(target_family = "wasm", allow(unused_mut))] mut asking: Asking, tell: impl Fn(Step) + Send + 'static, stop: Arc<AtomicBool>) {
+    let end = |end: Result<String, String>| end.map_or_else(Step::Failed, Step::Done);
+    let look = move |asking: &mut Asking| if stop.load(Ordering::Relaxed) { Some(Err("Sign-in cancelled".into())) } else { asking.answer() };
+    #[cfg(target_family = "wasm")]
+    {
+        // It gives way to whatever else waits in the line.
+        fn again(mut asking: Asking, look: impl Fn(&mut Asking) -> Option<Result<String, String>> + 'static, done: impl FnOnce(Result<String, String>) + 'static) {
+            crate::aside::later(move || match look(&mut asking) {
+                Some(end) => done(end),
+                None => again(asking, look, done),
+            });
+        }
+        again(asking, look, move |e| tell(end(e)));
     }
-    let page = [text(&v, "verification_url"), text(&v, "verification_uri"), "https://www.google.com/device".into()].into_iter().find(|p| !p.is_empty()).unwrap_or_default();
-    tell(Step::Code { code, page });
-    let until = Instant::now() + Duration::from_secs(v["expires_in"].as_u64().unwrap_or(900).min(3600));
-    let mut pause = Duration::from_secs(v["interval"].as_u64().unwrap_or(5).clamp(1, 60));
-    while Instant::now() < until {
-        let next = Instant::now() + pause;
-        while Instant::now() < next {
-            if stop.load(Ordering::Relaxed) {
-                return Err("Sign-in cancelled".into());
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let answer = loop {
+            if let Some(answer) = look(&mut asking) {
+                break answer;
             }
             std::thread::sleep(Duration::from_millis(200));
+        };
+        tell(end(answer));
+    }
+}
+
+struct Asking {
+    device: String,
+    until: Instant,
+    pause: Duration,
+    next: Instant,
+}
+
+impl Asking {
+    fn begin(tell: &dyn Fn(Step)) -> Result<Self, String> {
+        let v = form("/device/code", &[("scope", SCOPE)])?;
+        let (device, code) = (text(&v, "device_code"), text(&v, "user_code"));
+        if device.is_empty() || code.is_empty() {
+            return Err(format!("Google refused the sign-in ({})", text(&v, "error")));
+        }
+        let page = [text(&v, "verification_url"), text(&v, "verification_uri"), "https://www.google.com/device".into()].into_iter().find(|p| !p.is_empty()).unwrap_or_default();
+        tell(Step::Code { code, page });
+        let pause = Duration::from_secs(v["interval"].as_u64().unwrap_or(5).clamp(1, 60));
+        let now = Instant::now();
+        Ok(Self { device, until: now + Duration::from_secs(v["expires_in"].as_u64().unwrap_or(900).min(3600)), pause, next: now + pause })
+    }
+
+    /// How it ended, or None as long as it goes on. Google is asked only as often as it wants.
+    fn answer(&mut self) -> Option<Result<String, String>> {
+        let now = Instant::now();
+        if now >= self.until {
+            return Some(Err("The code has expired. Try again".into()));
+        }
+        if now < self.next {
+            return None;
         }
         // A short break of the network does not end it.
-        let Ok(v) = form("/token", &[("device_code", &device), ("grant_type", "urn:ietf:params:oauth:grant-type:device_code")]) else { continue };
+        let v = form("/token", &[("device_code", &self.device), ("grant_type", "urn:ietf:params:oauth:grant-type:device_code")]);
+        self.next = Instant::now() + self.pause;
+        let v = v.ok()?;
         let lasting = text(&v, "refresh_token");
         if !lasting.is_empty() {
-            return Ok(lasting);
+            return Some(Ok(lasting));
         }
-        match text(&v, "error").as_str() {
-            "authorization_pending" => {}
-            "slow_down" => pause += Duration::from_secs(5),
-            "access_denied" => return Err("Access was not allowed. Sign in again and allow it".into()),
-            "expired_token" => break,
-            e => return Err(format!("Google refused the sign-in ({e})")),
-        }
+        Some(Err(match text(&v, "error").as_str() {
+            "authorization_pending" => return None,
+            "slow_down" => {
+                self.pause += Duration::from_secs(5);
+                self.next += Duration::from_secs(5);
+                return None;
+            }
+            "access_denied" => "Access was not allowed. Sign in again and allow it".into(),
+            "expired_token" => "The code has expired. Try again".into(),
+            e => format!("Google refused the sign-in ({e})"),
+        }))
     }
-    Err("The code has expired. Try again".into())
 }
 
 /// Says that the user has to sign in again.
