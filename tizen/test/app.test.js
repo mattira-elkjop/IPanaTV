@@ -15,6 +15,7 @@ const app = path.resolve(__dirname, '../out/app');
 // The provider
 
 const seen = [];
+let moved = false, asking = false, wiki = 0; // how often a public database was asked
 let cores = 0; // how often a worker has fetched the core
 let down = false, channels = 40;
 const logo = '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="70"><rect width="120" height="70" rx="12" fill="#4aa3df"/></svg>';
@@ -24,6 +25,8 @@ function playlist(port) {
   const add = (group, name, id, end) => all.push('#EXTINF:-1 tvg-id="' + id + '" tvg-logo="http://127.0.0.1:' + port + '/logo.svg" group-title="' + group + '",' + name, 'http://127.0.0.1:' + port + end);
   for (let n = 1; n <= channels; n++) add(n % 2 ? 'News' : 'Sport', 'Channel ' + n, 'c' + n, '/live/u/p/' + n + '.ts');
   for (let n = 1; n <= 30; n++) add('Films', 'Film ' + n + ' (20' + (10 + n % 10) + ')', '', '/movie/u/p/' + (100 + n) + '.mkv');
+  // Without covers of their own.
+  for (let n = 1; n <= 3; n++) all.push('#EXTINF:-1 group-title="Lone",Lone ' + n + ' (201' + n + ')', 'http://127.0.0.1:' + port + '/movie/u/p/' + (300 + n) + '.mkv');
   for (let n = 1; n <= 12; n++) add('Series', 'The Harbour S0' + (1 + (n > 6)) + ' E0' + (n > 6 ? n - 6 : n), '', '/series/u/p/' + (200 + n) + '.mkv');
   return all.join('\n');
 }
@@ -46,6 +49,13 @@ const server = http.createServer((q, a) => {
     a.writeHead(404); return a.end();
   }
   if (url === '/$WEBAPIS/webapis/webapis.js') return give(types.js, fs.readFileSync(path.join(__dirname, 'tv.js')));
+  if (url.startsWith('/wiki/')) {
+    const film = +(decodeURIComponent(q.url).match(/Lone[ +](\d)/) || [])[1];
+    // The first is asked for its text too, because it is the chosen one.
+    if (film > 1 || !asking) wiki++;
+    // The second has none, and the address of the third is gone at first.
+    return give(types.json, JSON.stringify({ query: { pages: film === 2 ? [] : [{ index: 1, title: 'Lone ' + film, description: '201' + film + ' film', thumbnail: { source: base + (film === 3 && !moved ? 'gone' : 'logo') + '.svg?' + film }, extract: 'About it.' }] } }));
+  }
   if (url === '/latest.json') { if (newest) return give(types.json, JSON.stringify(newest)); a.writeHead(404); return a.end(); }
   if (url === '/update.bin') {
     got++;
@@ -87,10 +97,12 @@ function offer(version, bytes, more) {
 }
 // The app as the tests need it: it looks for updates here, and when it is told to.
 function served(name, bytes) {
-  if (!/^(index.html|starter.js|app.js)$/.test(name)) return bytes;
+  if (!/^(index.html|starter.js|app.js|core.js)$/.test(name)) return bytes;
   let s = bytes.toString();
   if (name === 'index.html' && installed) s = s.replace(/data-version=".*?"/, 'data-version="' + installed + '"');
   if (name === 'starter.js') s = s.replace(/KEY = '.*?'/, "KEY = '" + publicKey.export({ format: 'der', type: 'spki' }).toString('base64') + "'").replace('waited >= 60', 'waited >= ' + patience);
+  // The public databases are made up too.
+  if (name === 'core.js') s = s.replace('x.open(how, url, !waits);', 'x.open(how, url.replace("https://en.wikipedia.org", "' + base + 'wiki"), !waits);');
   if (name === 'app.js') s = s.replace('https://raw.githubusercontent.com/mattira-elkjop/IPanaTV/main/tizen/latest.json', '/latest.json').replace('var due = 0', 'window.look = function () { due = 0; lookForUpdate(); }; var due = 0').replace('    lookForUpdate();\n    // Told once.', '').replace('}, 15000);\n', '}, 1000);\n');
   return Buffer.from(s);
 }
@@ -284,6 +296,56 @@ test('the settings can be read and changed', async () => {
     await key(DOWN);
   }
   for (const bad of ['Pause live TV', 'Controls', 'Skip intro', 'undefined', 'NaN', '[object']) if (all.includes(bad)) throw new Error('"' + bad + '" is in the settings');
+});
+
+// To a line of the settings.
+async function setting(side, name) {
+  for (let n = 0; n < 6 && !(await page.run('document.querySelector("#lists").classList.contains("rails")')); n++) await key(LEFT);
+  for (let n = 0; n < 9 && !(await chosen()).includes('Settings'); n++) await key(DOWN);
+  await key(OK);
+  await see('Playlists');
+  await sleep(300);
+  for (let n = 0; n < 12; n++) await key(UP);
+  for (let n = 0; n < 12 && !(await chosen()).includes(side); n++) await key(DOWN);
+  await key(RIGHT);
+  for (let n = 0; n < 20 && !(await chosen()).includes(name); n++) await key(DOWN);
+  await on(name);
+}
+async function lone() {
+  await open();
+  await resumes();
+  for (let n = 0; n < 6 && !(await page.run('document.querySelector("#lists").classList.contains("rails")')); n++) await key(LEFT);
+  await key(RIGHT);
+  for (let n = 0; n < 9 && !(await chosen()).includes('Lone'); n++) await key(DOWN);
+  await on('Lone');
+  await see('Lone 3');
+}
+const pictures = () => page.run('Array.prototype.map.call(document.querySelectorAll("#list .picture"),function(e){return e.classList.contains("has")?1:0}).join("")');
+
+test('missing covers are found elsewhere, and their addresses are kept', async () => {
+  await open();
+  await resumes();
+  if (wiki) throw new Error('a public database was asked without leave');
+  await setting('Covers', 'Find missing covers');
+  await key(OK);
+  await sleep(500);
+  wiki = 0;
+  asking = true;
+  await lone();
+  for (let n = 0; n < 50 && await pictures() !== '100'; n++) await sleep(100);
+  if (await pictures() !== '100') throw new Error('covers: ' + await pictures());
+  await shot('covers-found');
+  await sleep(2000);
+  // The third is asked for twice, because its picture is gone.
+  if (wiki !== 3) throw new Error('asked ' + wiki + ' times');
+  moved = true;
+  await lone();
+  for (let n = 0; n < 50 && await pictures() !== '101'; n++) await sleep(100);
+  if (await pictures() !== '101') throw new Error('covers after the start: ' + await pictures());
+  if (wiki !== 4) throw new Error('asked again: ' + wiki);
+  await lone();
+  await sleep(1500);
+  if (await pictures() !== '101' || wiki !== 4) throw new Error('the third time: ' + await pictures() + ', asked ' + wiki);
 });
 
 test('a provider that is gone leaves the earlier list', async () => {
@@ -525,7 +587,7 @@ test('a newer installation from the phone goes before what was fetched', async (
   console.log(browser.name);
   page = await browser.page();
   let wrong = 0;
-  for (const [name, body] of tests.filter((t, n) => !n || t[0].includes(wanted) || t[2] === wanted || t[2] === 'both' && /^(app|updates)$/.test(wanted))) {
+  for (const [name, body] of tests.filter((t, n) => !n || t[0].includes(wanted) || t[2] === wanted || t[2] === 'both')) {
     try { await body(); console.log('ok    ' + name); } catch (e) { wrong++; console.log('WRONG ' + name + '\n      ' + String(e.message).split('\n').slice(0, 30).join('\n      ')); await shot('wrong-' + wrong); if (tests[0][0] === name) break; }
   }
   await browser.end();

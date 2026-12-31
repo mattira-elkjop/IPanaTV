@@ -331,6 +331,7 @@ fn storage_is_encrypted() {
     newer::ages_and_scores_are_asked_for();
     newer::what_a_touch_starts();
     newer::finnish_ages_are_asked_for();
+    newer::found_covers_are_kept();
     newer::covers_and_ages_without_a_key();
     newer::the_tv_looks_for_missing_covers();
     newer::begins_with_the_last_channel();

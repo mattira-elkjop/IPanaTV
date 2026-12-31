@@ -271,7 +271,7 @@
 
   function row(s) {
     var f = fields(s);
-    return { key: f[0], number: f[1], title: f[2], beside: f[3], end: f[4], text: f[5], part: f[6] === '' ? -1 : f[6] / 1000, star: f[7] !== '', isNew: f[8] !== '', framed: f[9] !== '', logo: f[10], done: f[11] !== '', badge: f[12], keeps: f[13] !== '' };
+    return { key: f[0], number: f[1], title: f[2], beside: f[3], end: f[4], text: f[5], part: f[6] === '' ? -1 : f[6] / 1000, star: f[7] !== '', isNew: f[8] !== '', framed: f[9] !== '', logo: f[10].split('\n')[0], seek: f[10].split('\n')[1] || '', done: f[11] !== '', badge: f[12], keeps: f[13] !== '' };
   }
 
   // Rows are asked for in blocks, and drawn when they are there.
@@ -295,7 +295,8 @@
   // Drawing
 
   var images = {};
-  var sought = {}, wants = [], seeking = false;
+  // `dead`: addresses that no longer have a picture. They are looked for once more.
+  var sought = {}, dead = {}, wants = [], seeking = false;
   // Covers that the playlist lacks are looked for one at a time, those on the screen first.
   function seek() {
     if (seeking || playing()) return;
@@ -305,23 +306,43 @@
     if (wants.length > 40) wants.splice(0, wants.length - 40);
     Core.ask('find', what).then(function (link) {
       sought[what] = link || '0';
-      if (/^https:/.test(link) && !settings) list.draw();
+      if (link === dead[what]) sought[what] = '0';
+      if (/^https?:/.test(link)) redraw();
       setTimeout(function () { seeking = false; seek(); }, 150);
     });
   }
+  // What was found in the last month is known at once.
+  function lookUp(what) {
+    sought[what] = '0';
+    Core.ask('found', what).then(function (link) {
+      if (!link) { wants.push(what); setTimeout(seek, 300); return; }
+      sought[what] = link;
+      if (link !== '0' && !settings && !playing()) redraw();
+    });
+  }
+  var drawing = null;
+  function redraw() { if (!drawing) drawing = setTimeout(function () { drawing = null; if (!settings && !playing()) list.draw(); }, 30); }
   function picture(r) {
-    if (r.logo && !/^https?:/i.test(r.logo)) {
-      if (!sought[r.logo]) { sought[r.logo] = '0'; wants.push(r.logo); setTimeout(seek, 300); } else if (sought[r.logo] !== '0') r.logo = sought[r.logo];
+    // Its own, unless that is gone, or else what was found elsewhere.
+    var link = r.logo && images[r.logo] !== 'no' ? r.logo : '', what = '';
+    if (!link && r.seek) {
+      what = r.seek;
+      if (!sought[what]) lookUp(what);
+      if (sought[what] !== '0' && images[sought[what]] !== 'no') link = sought[what];
     }
     var e = el('div', 'picture'), letter = (r.title.match(/[A-Za-z0-9\u00c0-\uffff]/) || [''])[0].toUpperCase();
     e.appendChild(el('span', '', letter));
-    if (/^https?:/i.test(r.logo) && images[r.logo] !== 'no') {
+    if (link) {
       var i = el('img');
-      i.onload = function () { images[r.logo] = 'yes'; e.classList.add('has'); e.firstChild.textContent = ''; };
-      i.onerror = function () { images[r.logo] = 'no'; if (i.parentNode) e.removeChild(i); };
+      i.onload = function () { images[link] = 'yes'; e.classList.add('has'); e.firstChild.textContent = ''; };
+      i.onerror = function () {
+        images[link] = 'no';
+        if (i.parentNode) e.removeChild(i);
+        if (!what) { if (r.seek) redraw(); } else if (!dead[what]) { dead[what] = link; wants.push(what); setTimeout(seek, 300); }
+      };
       // Those that were there before don't show the letter first.
-      if (images[r.logo] === 'yes') { e.classList.add('has'); e.firstChild.textContent = ''; }
-      i.src = r.logo;
+      if (images[link] === 'yes') { e.classList.add('has'); e.firstChild.textContent = ''; }
+      i.src = link;
       e.appendChild(i);
     }
     return e;

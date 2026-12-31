@@ -1,6 +1,7 @@
 //! Covers and descriptions from public film databases, for titles that lack their own. Off unless the user
 //! turns it on, because it sends the names of the titles that are looked at. Nothing else is sent.
-use crate::{accounts::escape, data, net, order, shows, wiki};
+use crate::{accounts::escape, data, info, net, now, order, shows, wiki};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 #[derive(Clone, PartialEq, Debug)]
@@ -113,6 +114,34 @@ pub fn read_tmdb(json: &[u8], about: &About, want: Want) -> Option<String> {
 /// The address of a cover, or `None` if there is none. An error says nothing about that.
 pub fn find(about: &About, key: &str) -> Result<Option<String>, String> {
     ask(about, key, Want::Cover)
+}
+
+/// Where a cover was found, or that there is none, for an app that keeps no images by itself.
+#[derive(Serialize, Deserialize)]
+struct Found {
+    link: Option<String>,
+    at: i64,
+}
+
+fn found_file(about: &About, key: &str) -> std::path::PathBuf {
+    info::file(&format!("cover:{}", about.id(key)))
+}
+
+/// What was found in the last month, without asking anyone. `None` if it has to be looked for.
+pub fn found(about: &About, key: &str) -> Option<Option<String>> {
+    let f: Found = info::load(&found_file(about, key))?;
+    (0..30 * 86_400).contains(&(now() - f.at)).then_some(f.link)
+}
+
+/// Like `find`, and keeps the answer for `found`.
+pub fn find_and_keep(about: &About, key: &str) -> Result<Option<String>, String> {
+    let link = find(about, key)?;
+    keep(about, key, link.clone(), now());
+    Ok(link)
+}
+
+pub fn keep(about: &About, key: &str, link: Option<String>, at: i64) {
+    info::save(&found_file(about, key), &Found { link, at });
 }
 
 /// The number at TMDB, for which there has to be a key.

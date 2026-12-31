@@ -667,3 +667,18 @@ pub fn what_a_touch_starts() {
     tv.go(Place::Live);
     assert_eq!((count(&tv), tv.lib.search.as_str()), (1, ""));
 }
+
+/// Called where the data folder is one for tests.
+pub fn found_covers_are_kept() {
+    use crate::finder::{About, found, keep};
+    let film = About { series: false, name: "Made up".into(), year: Some(2020) };
+    let show = About { series: true, ..film.clone() };
+    let link = Some("https://i.test/a.jpg".to_string());
+    assert_eq!(found(&film, ""), None);
+    keep(&film, "", link.clone(), crate::now());
+    keep(&show, "", None, crate::now() - 29 * 86_400);
+    // By what it is and who was asked. That there is none is known too.
+    assert_eq!((found(&film, ""), found(&film, "key"), found(&show, "")), (Some(link.clone()), None, Some(None)));
+    keep(&film, "", link, crate::now() - 31 * 86_400);
+    assert_eq!(found(&film, ""), None);
+}

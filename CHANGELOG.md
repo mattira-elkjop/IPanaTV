@@ -7,6 +7,8 @@ On Samsung TVs:
 - Every version is checked for the project's signature before it starts. If a new one doesn't start on your TV, the one before it comes back by itself. Your watch history stays as it is
 - **Install this version with your phone once more**: Settings, Samsung TV. After that the phone is only needed to renew the certificate, or when the TV says so
 - **Check for updates automatically** in the settings now also counts on Samsung TVs
+- **Covers from Wikipedia or TMDB are there at once** when you open the app again: it remembers for a month where it found them
+- Fixed: **Find missing covers and descriptions** found no covers on Samsung TVs, and **Show covers and logos** could not turn them off there
 - Fixed: going down to Settings quickly could jump back to Series
 
 ## 1.25.0

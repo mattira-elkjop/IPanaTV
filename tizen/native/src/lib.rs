@@ -219,7 +219,8 @@ fn answer(app: &mut App, what: &str, with: &[&str]) -> String {
         "rows" => (row(0)..row(1).min(tv.lib.rows.len())).map(|n| {
             let Some(l) = tv.line(n) else { return String::new() };
             let part = l.part.map_or(String::new(), |p| ((p * 1000.0) as i32).to_string());
-            let logo = l.logo.clone().unwrap_or_default();
+            // Its address, and after a line break what to look for elsewhere without it.
+            let logo = l.logo.as_deref().map_or(String::new(), |own| tv.picture(n, own));
             fields([&tv.key_at(n), &l.number, &l.title, &l.sub, &l.end, l.text.as_deref().unwrap_or(""), &part, yes(l.star == Some(true)), yes(l.new), yes(l.logo.is_some()), &logo, yes(l.done), &l.badge, yes(l.keeps), yes(tv.starts(n))])
         }).collect::<Vec<_>>().join(NEXT),
         "about" if number(0) < 0 => about(tv.about_opened(true)),
@@ -284,8 +285,13 @@ fn answer(app: &mut App, what: &str, with: &[&str]) -> String {
                 Err(e) => fields([&e, ""]),
             }
         }
+        // The same as it was found in the last month, without asking anyone.
+        "found" => match ipanatv_core::finder::About::from_text(word(0)).zip(tv.finds()).and_then(|(a, key)| ipanatv_core::finder::found(&a, &key)) {
+            Some(link) => link.unwrap_or("0".into()),
+            None => String::new(),
+        },
         // The address of a missing cover, "0" if there surely is none, or nothing if it could not be asked.
-        "find" => match ipanatv_core::finder::About::from_text(word(0)).zip(tv.finds()).map(|(a, key)| ipanatv_core::finder::find(&a, &key)) {
+        "find" => match ipanatv_core::finder::About::from_text(word(0)).zip(tv.finds()).map(|(a, key)| ipanatv_core::finder::find_and_keep(&a, &key)) {
             Some(Ok(Some(link))) => link,
             Some(Ok(None)) => "0".into(),
             _ => String::new(),
