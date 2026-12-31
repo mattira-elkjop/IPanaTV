@@ -47,7 +47,11 @@ class SamsungPage(private val activity: Activity, private val room: Room) {
     private val keys by lazy { Keys(Vault(File(activity.filesDir, "samsung"), Safe::protect, Safe::unprotect)) }
 
     /** What is saved. Opening it takes a moment, so it is looked at beside the screen. */
-    private class State(val key: Found, val ends: Long?, val tv: Known?)
+    private class State(val key: Found, val tvs: List<Known>) {
+        /** The chosen one. */
+        val tv = tvs.lastOrNull()
+        val installed = tvs.filter { it.version.isNotEmpty() }.sortedBy { it.name.lowercase() }
+    }
     private var state: State? = null
     private var looking = false
 
@@ -65,7 +69,7 @@ class SamsungPage(private val activity: Activity, private val room: Room) {
     private fun look(then: () -> Unit) {
         if (looking) return
         looking = true
-        later({ State(keys.author().first, keys.distributor()?.first?.ends, keys.tvs().lastOrNull()) }) { looking = false; state = it; then() }
+        later({ State(keys.author().first, keys.tvs()) }) { looking = false; state = it; then() }
     }
 
     private fun changed() = look { room.again() }
@@ -73,10 +77,10 @@ class SamsungPage(private val activity: Activity, private val room: Room) {
     fun lines(): List<Setting> {
         val now = state ?: return listOf(Setting("", "Looking for your TV key…")).also { changed() }
         val tv = now.tv
-        val renew = now.ends != null && Keys.daysLeft(now.ends, System.currentTimeMillis()) != null
+        val renew = tv != null && due(tv)
         val there = !tv?.version.isNullOrEmpty()
         return listOfNotNull(
-            Setting("", "Puts IPanaTV on a Samsung TV from 2020 or newer, over your home network."),
+            Setting("", "Puts IPanaTV on Samsung TVs from 2020 or newer, over your home network. Do the three steps for each TV."),
             Setting("1. Turn on developer mode", "", "Needed once, on the TV. Tap for the steps.") { developer() },
             Setting("2. Find my TV", tv?.name ?: "", "Turn on the TV first. It has to be on the same network as this phone.") { find() },
             Setting(
@@ -86,27 +90,57 @@ class SamsungPage(private val activity: Activity, private val room: Room) {
                 else if (there) "Keeps the watch history on the TV." else "You sign in to Samsung once. A free account is enough.",
                 "A Samsung TV only takes apps that are signed for it. IPanaTV asks Samsung for a certificate of your own, which lasts about a year. For that you sign in on Samsung's own page. " +
                     "IPanaTV doesn't read or keep your password, and forgets the sign-in when the certificate is there. Samsung learns the number of your TV and puts your email address into the certificate. The app comes from the project's page on GitHub.",
-            ) { fromProject() },
+            ) { tv?.let { fromProject(listOf(it)) } ?: room.hint("Find your TV first, in step 2.", 6000) },
+            *installed(now),
             Setting("Samsung sign-in opens in", if (inside) "IPanaTV" else "Your browser", "Change this if the browser doesn't lead back to IPanaTV after the sign-in.",
                 "Your browser is the safer choice, because IPanaTV can't see what you type there. Some browsers don't let Samsung's page lead back to IPanaTV. Then the page can open inside IPanaTV instead. It is still Samsung's own page, IPanaTV doesn't read or keep your password, and what the page saves is deleted afterwards.") { inside = !inside; room.again() },
             if (there) Setting("Send playlists and history", "", "To IPanaTV on the TV: it asks for the number that this phone then shows.") { room.send() } else null,
             Setting("Install from a file…", "", "Takes an IPanaTV file for Samsung TVs (.wgt) from this phone.") { choose(APP) },
             if (now.key is Found.Here) Setting("Save the TV key…", "", "Keep the file outside this phone. If the key is lost, updates delete the TV's watch history.",
-                "The key says that updates come from you. This phone made it, and only this phone has it. The TV takes an update only with the same key. With another one, IPanaTV has to be deleted on the TV first, and its watch history goes with it, unless the sync there is turned on.") { save() } else null,
+                "One key is for all your TVs. It says that updates come from you. This phone made it, and only this phone has it. The TV takes an update only with the same key. With another one, IPanaTV has to be deleted on the TV first, and its watch history goes with it, unless the sync there is turned on.") { save() } else null,
             Setting("Restore the TV key…", "", "Takes the key from a file that you saved on this or another phone.") { choose(RESTORE) },
             if (now.key == Found.Damaged) Setting("Make a new TV key", "", "Only if the old one is lost. Restore it from your file if you have one.") { anew() } else null,
-            now.ends?.let { Setting("", "Your certificate ${if (it > System.currentTimeMillis()) "lasts until" else "ended on"} ${date(it)}. IPanaTV reminds you a month before.") },
         )
     }
 
+    private fun due(tv: Known) = tv.version.isNotEmpty() && tv.ends > 0 && Keys.daysLeft(tv.ends, System.currentTimeMillis()) != null
+
+    /** Every TV with its own version and its own certificate. */
+    private fun installed(now: State): Array<Setting> {
+        val old = Keys.behind(now.installed, version).toSet()
+        val all = now.installed.map { tv ->
+            Setting(tv.name, tv.version + if (tv in old) ", $version is here" else "",
+                if (tv.ends > 0) "Certificate ${if (tv.ends > System.currentTimeMillis()) "until" else "ended on"} ${date(tv.ends)}" else "",
+                "IPanaTV on this TV works without a new certificate, but updates need one. This phone reminds you a month before the end. Renewing is the same as updating, and keeps the watch history on the TV.") {
+                room.menu(tv.name, listOf(
+                    Entry(if (due(tv)) "Renew and update" else "Update IPanaTV") { fromProject(listOf(tv)) },
+                    Entry("Remove from this list") { later({ keys.forget(tv) }) { changed(); room.hint("${tv.name} is no longer in the list. IPanaTV stays on the TV.", 8000) } },
+                ))
+            }
+        }
+        val every = if (all.size > 1) listOf(Setting("Update all TVs", "", "One after the other. Turn them all on first.") { fromProject(now.installed) }) else listOf()
+        return (all + every).toTypedArray()
+    }
+
+    private val version by lazy { runCatching { activity.packageManager.getPackageInfo(activity.packageName, 0).versionName }.getOrNull() ?: "" }
+
     private var reminded = 0L
 
-    /** Speaks of a certificate that ends soon, once a day. Called now and then while nothing else is on the screen. */
+    /** Speaks of certificates that end soon, once a day, and once of TVs with an older version than this phone. Called now and then while nothing else is on the screen. */
     fun remind() {
         val time = SystemClock.elapsedRealtime()
         if (busy || reminded > 0 && time - reminded < Keys.DAY) return
         reminded = time
-        look { state?.ends?.let { Keys.reminder(it, System.currentTimeMillis()) }?.takeIf { it.isNotEmpty() }?.let { room.hint(it, 12_000) } }
+        look {
+            val tvs = state?.tvs ?: return@look
+            val ending = Keys.reminder(tvs, System.currentTimeMillis())
+            if (ending.isNotEmpty()) return@look room.hint(ending, 12_000)
+            val told = activity.getSharedPreferences("samsung", Activity.MODE_PRIVATE)
+            val old = Keys.behind(tvs, version)
+            if (old.isEmpty() || told.getString("told", "") == version) return@look
+            told.edit().putString("told", version).apply()
+            room.hint("IPanaTV $version can be installed on ${old.joinToString(" and ") { it.name }} too. Go to Settings, Samsung TV.", 12_000)
+        }
     }
 
     private fun date(ms: Long) = DateFormat.getDateInstance(DateFormat.LONG).format(Date(ms))
@@ -146,14 +180,14 @@ class SamsungPage(private val activity: Activity, private val room: Room) {
 
     private fun chosen(tv: Television) = later({
         // Its address may be another one than last time.
-        val known = keys.tvs().let { all -> all.firstOrNull { it.ip == tv.ip } ?: all.lastOrNull { it.name == tv.name } }
-        keys.keepTv(Known(known?.id ?: "", tv.name, tv.ip, known?.version ?: ""))
+        val known = keys.known(tv.ip, tv.name, tv.mark)
+        keys.keepTv(Known(known?.id ?: "", tv.name, tv.ip, known?.version ?: "", known?.ends ?: 0, tv.mark))
         (Television.own(tv.ip) ?: Handover.own())?.let { tv.lacks(it) }?.message ?: "${tv.name} is ready. Go on with step 3."
     }) { said -> changed(); room.hint(said, 12_000) }
 
     // Installing
 
-    private fun fromProject() = install { tell, stopped ->
+    private fun fromProject(tvs: List<Known>) = install(tvs) { tell, stopped ->
         tell("Looking for the newest version…")
         val app = activity.packageManager.getApplicationInfo(activity.packageName, PackageManager.GET_META_DATA)
         // It stands beside the file for this app's own updates.
@@ -161,9 +195,10 @@ class SamsungPage(private val activity: Activity, private val room: Room) {
         new.fetch({ tell("Downloading IPanaTV ${new.version}… $it %") }, stopped)
     }
 
-    private fun install(file: ((String) -> Unit, () -> Boolean) -> ByteArray) {
+    /** One TV after the other. What goes wrong with one doesn't keep the others from it. */
+    private fun install(tvs: List<Known>, file: ((String) -> Unit, () -> Boolean) -> ByteArray) {
         if (busy) return
-        val tv = state?.tv ?: return room.hint("Find your TV first, in step 2.", 6000)
+        if (tvs.isEmpty()) return room.hint("Find your TV first, in step 2.", 6000)
         val first = state?.key == Found.Nothing
         val text = room.page(20f)
         text.keepScreenOn = true
@@ -182,9 +217,18 @@ class SamsungPage(private val activity: Activity, private val room: Room) {
         thread(isDaemon = true) {
             val said = try {
                 val authorities = listOf("author", "distributor").map { n -> activity.assets.open("samsung/$n.pem").use { Certificates.all(it.readBytes()).single() } }
-                val done = Installer(keys, Samsung(authorities)).install(tv.ip, file(::tell) { stop }, { signIn(text) { stop } }, { stop }, ::tell)
-                "IPanaTV ${done.version} is on ${done.name}.\n\nYour certificate lasts until ${date(done.ends)}. IPanaTV reminds you a month before." +
-                    (if (first) "\n\nNow go back and choose \"Save the TV key\". Without that key, updates delete the TV's watch history." else "")
+                val app = file(::tell) { stop }
+                val installer = Installer(keys, Samsung(authorities))
+                tvs.joinToString("\n\n") { tv ->
+                    val front = if (tvs.size > 1) "${tv.name}: " else ""
+                    try {
+                        val done = installer.install(tv.ip, app, { signIn(text) { stop } }, { stop }) { tell(front + it) }
+                        "IPanaTV ${done.version} is on ${done.name}. Its certificate lasts until ${date(done.ends)}, and this phone reminds you a month before."
+                    } catch (e: Trouble) {
+                        if (tvs.size == 1 || e.kind == Trouble.Kind.STOPPED) throw e
+                        front + e.message
+                    }
+                } + (if (first && keys.author().second != null) "\n\nNow go back and choose \"Save the TV key\". Without that key, updates delete the TV's watch history." else "")
             } catch (e: Trouble) {
                 e.message!!
             } catch (e: Exception) {
@@ -338,7 +382,7 @@ class SamsungPage(private val activity: Activity, private val room: Room) {
         later({ runCatching { read(file, if (code == APP) 100_000_000 else 1_000_000) }.getOrNull() }) { came ->
             when {
                 came == null -> room.hint("The file couldn't be read. Try another one.", 6000)
-                code == APP -> install { _, _ -> came }
+                code == APP -> install(listOfNotNull(state?.tv)) { _, _ -> came }
                 else -> restore(came)
             }
         }

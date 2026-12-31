@@ -74,9 +74,11 @@ jobs:
           if gh release view "v$version" >/dev/null 2>&1; then echo "v$version is already released"; exit 0; fi
           awk -v v="## $version" '$0 == v {on=1; next} /^## /{on=0} on' CHANGELOG.md > notes.md
           printf '\n**"Windows protected your PC"?** The app has no paid signature, so Windows warns the first time. Choose **More info**, then **Run anyway**. To avoid the message, right-click the zip file before unpacking it, choose **Properties** and tick **Unblock**.\n' >> notes.md
-          tv="IPanaTV-TV-$version.apk"
-          mv tv/app-universal-release.apk "$tv"
-          gh release create "v$version" "dist/IPanaTV-$version.zip" "$tv" "samsung/IPanaTV-Samsung-$version.wgt" --target "$GITHUB_SHA" --title "IPanaTV $version" --notes-file notes.md
+          # The same names in every release: the page and the README link to the newest by them.
+          mv "dist/IPanaTV-$version.zip" IPanaTV-Windows.zip
+          mv tv/app-universal-release.apk IPanaTV-Android.apk
+          mv "samsung/IPanaTV-Samsung-$version.wgt" IPanaTV-Samsung.wgt
+          gh release create "v$version" IPanaTV-Windows.zip IPanaTV-Android.apk IPanaTV-Samsung.wgt --target "$GITHUB_SHA" --title "IPanaTV $version" --notes-file notes.md
   # The same steps as a Claude Code cloud session, so that those keep working.
   cloud:
     runs-on: ubuntu-latest

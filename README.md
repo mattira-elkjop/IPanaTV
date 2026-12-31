@@ -1,9 +1,70 @@
+<img src="page/icon.svg" width="72" alt="">
+
 # IPanaTV
 
-A light IPTV player for Windows 10 and 11 (64-bit), Android TV, Android phones and tablets, and Samsung TVs from 2020 or newer. Nothing else needs to be installed for playing.
+A light, free and open IPTV player for Windows, Android TV, Android phones and tablets, and Samsung TVs.
 
 > **IPanaTV is only a player.** It includes no channels, films, playlists or other content, and it is not connected to or working with any IPTV provider. You add your own playlist, from a provider whose content you have the right to watch.
 
+![IPanaTV on Windows: covers of movies, with a live channel playing beside them](page/windows.webp)
+
+## Download
+| Your device | |
+|---|---|
+| Windows 10 or 11, 64-bit | **[Download](https://github.com/mattira-elkjop/IPanaTV/releases/latest/download/IPanaTV-Windows.zip)**, then [the steps](#windows) |
+| Android phone or tablet, Android 8 or newer | **[Download](https://github.com/mattira-elkjop/IPanaTV/releases/latest/download/IPanaTV-Android.apk)**, then [the steps](#android-phones-and-tablets) |
+| Android TV or Google TV, Android 8 or newer | Type `mattira-elkjop.github.io/IPanaTV/tv` on the TV, see [the steps](#android-tv-and-google-tv) |
+| Samsung TV from 2020 or newer | With the app on an Android phone, see [the steps](#samsung-tv) |
+
+These links always lead to the newest version. The same with pictures, made for phones too: **[mattira-elkjop.github.io/IPanaTV](https://mattira-elkjop.github.io/IPanaTV/)**
+
+## Install
+### Windows
+1. Right-click the downloaded file and choose **Properties**. Tick **Unblock** at the bottom, if it is there, and press **OK**.
+2. Right-click the file again and choose **Extract All**. Pick a folder where the app can stay.
+3. Open the folder and start **IPanaTV**. Keep the `vlc` folder next to it.
+
+**"Windows protected your PC"**: Windows shows this for programs without a paid signature. Choose **More info**, then **Run anyway**. It asks only the first time.
+
+### Android phones and tablets
+1. Download the file on the device. If the browser asks, choose to keep it.
+2. Open it. Android asks whether your browser may install apps: tap **Settings**, allow it, and go back.
+3. Tap **Install**.
+
+### Android TV and Google TV
+It is the same file as for phones. There are three ways to get it onto the TV, the easiest first:
+
+**With an address, on the TV itself**
+1. Install **Downloader** by AFTVnews from the TV's app store. It is free.
+2. Allow it to install apps: in the TV's **Settings**, **Apps**, **Security & restrictions**, **Unknown sources**, turn on **Downloader**. If you can't find it, open **Settings**, **System**, **About**, press OK seven times on **Android TV OS build**, and look again.
+3. Open Downloader and type `mattira-elkjop.github.io/IPanaTV/tv`, with the same capital letters.
+4. Choose **Download**, and then **Install**.
+
+**With a USB stick**: copy the file to it on a computer, and open it on the TV with a file manager from the TV's app store.
+
+**From an Android phone**: install **Send files to TV** on both, send the file, and open it on the TV.
+
+Amazon's newest sticks (Fire TV Stick 4K Select, and Fire TV Stick HD from 2026) take no apps from outside Amazon's store. IPanaTV hasn't been tried on the older ones.
+
+Your playlist needs no typing on the TV: scan the QR code that the app shows with any phone.
+
+### Samsung TV
+An Android phone or tablet puts the app on the TV. You need a free Samsung account, and both have to be in the same network. In IPanaTV on the phone, open **Settings**, **Samsung TV** and follow the three steps. One phone can do that for several TVs.
+
+The first step is the TV's developer mode, which is well hidden:
+1. Open **Apps** on the TV. On newer TVs, where Apps is a tab of the home screen, scroll all the way down and open **App Settings**. On older ones stay in Apps.
+2. Type **12345** with the remote. If it has no number keys, its **123** button shows numbers on the screen.
+3. In the window that opens, turn on **Developer mode** and type the phone's address, which the app shows.
+4. Hold the remote's power button until the TV restarts. Leave developer mode on: turning it off can remove the app.
+
+Samsung's certificate for your TV lasts about a year. The phone reminds you before it ends, and renewing keeps the watch history. This version is new and has less than the others: no recording, no pausing of live TV and no skipping of intros.
+
+### Updates
+On Windows and Android the app tells you about a new version and installs it if you want. On a Samsung TV it tells you too, and the phone installs it.
+
+You can check that a file is the one published here: its SHA-256 checksum is shown next to it on the [release page](https://github.com/mattira-elkjop/IPanaTV/releases/latest). In PowerShell, `Get-FileHash` gives the one of your copy.
+
+## What it does
 - M3U links and files, Xtream logins, portals for TV boxes (Stalker, Ministra) and TV guides (EPG); several playlists side by side
 - Live TV, movies and series kept apart, with logos and covers, categories and fast search
 - Short descriptions of programmes, films, series and episodes before you choose
@@ -44,6 +105,13 @@ A light IPTV player for Windows 10 and 11 (64-bit), Android TV, Android phones a
 - Subtitles and audio tracks, also from your own subtitle files
 - Downloads that continue after an interruption
 
+
+| | |
+|---|---|
+| ![The TV guide on Android TV](page/tv-guide.webp) | ![Movies on a Samsung TV](page/samsung.webp) |
+
+The channels and titles in the pictures are made up.
+
 ## Privacy
 Links and logins are encrypted on your computer and are sent only to your own provider. Covers and logos come from the image servers named in your playlist; you can turn them off in Settings, **Covers and descriptions**. Descriptions of programmes come from your TV guide. For those of films, series and episodes, for the names of series whose titles have none, and for the end of your subscription, your own provider is asked with the login you already use there. The answers are kept encrypted, and you can turn descriptions off in the same place. To look for a new version the app asks GitHub for the latest release, without sending anything about you; you can turn that off in Settings, **Updates**. Nothing else is sent anywhere.
 
@@ -59,32 +127,7 @@ If you turn on **Find missing covers and descriptions** in Settings, the names o
 
 **Age ratings** and **scores** are off too until you turn them on. Then the names of films and series that you stay on are sent to Wikipedia and [Wikidata](https://www.wikidata.org) for the ratings, or to [TMDB](https://www.themoviedb.org) if you add your own key, and to [OMDb](https://www.omdbapi.com) for the scores at IMDb and Rotten Tomatoes, with a free key of your own. The country for the ratings comes from the settings of your device, or you choose it. Where you are is never looked up. IPanaTV has nothing to do with any of these services.
 
-## Install
-Download `IPanaTV-<version>.zip` from the [latest release](https://github.com/mattira-elkjop/IPanaTV/releases/latest), unpack it anywhere and start `IPanaTV.exe`. Keep the `vlc` folder next to it.
-
-For Android TV, Google TV, and Android phones and tablets the app is on the same page, `IPanaTV-TV-<version>.apk`: one file for all of them. See [its notes](android/README.md).
-
-The app tells when there is a new version and installs it if you want, also automatically after you close it.
-
-### Samsung TV (from 2020 or newer)
-An Android phone or tablet puts it on the TV: in IPanaTV there, open **Settings**, **Samsung TV** and follow the three steps. You need a free Samsung account, and both have to be in the same network.
-
-The first step is the TV's developer mode, which is well hidden:
-1. Open **Apps** on the TV. On newer TVs, where Apps is a tab of the home screen, scroll all the way down and open **App Settings**. On older ones stay in Apps.
-2. Type **12345** with the remote. If it has no number keys, its **123** button shows numbers on the screen.
-3. In the window that opens, turn on **Developer mode** and type the phone's address, which the app shows.
-4. Hold the remote's power button until the TV restarts. Leave developer mode on: turning it off can remove the app.
-
-This version is new and has less than the others: no recording, no pausing of live TV and no skipping of intros.
-
-### "Windows protected your PC"
-Windows shows this the first time you start a downloaded program that has no paid signature. To open it anyway, choose **More info**, then **Run anyway**.
-
-To avoid the message, do this before you unpack the file: right-click the zip file, choose **Properties**, tick **Unblock** and press **OK**.
-
-You can check that the file is the one published here: its SHA-256 checksum is shown next to it on the release page, and `Get-FileHash` in PowerShell gives the one of your copy.
-
-## Keys
+## Keys on Windows
 | Key | |
 |---|---|
 | ↑ ↓, Enter | Choose, and play or open |
@@ -108,6 +151,8 @@ You can check that the file is the one published here: its SHA-256 checksum is s
 See [what has changed](CHANGELOG.md) and [what may come](BACKLOG.md).
 
 ## Build
+The notes for the other apps: [Android](android/README.md), [Samsung TV](tizen/README.md). For Windows:
+
 Install [Rust](https://rustup.rs), then run `tools\package.ps1`.
 
 To sync through Google Drive, a build needs an ID of its own from Google, in the environment variables `IPANATV_GOOGLE_ID` and `IPANATV_GOOGLE_SECRET`. Without them the app leaves that choice out.

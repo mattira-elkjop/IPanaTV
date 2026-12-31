@@ -162,11 +162,11 @@ class KeysTest {
     @Test
     fun `reminds a month before the end`() {
         val end = 1_830_000_000_000L
-        fun at(days: Double) = Keys.reminder(end, end - (days * Keys.DAY).toLong())
+        fun at(days: Double) = Keys.reminder(listOf(Known("X", "Kitchen", "192.0.2.1", "1.0", end)), end - (days * Keys.DAY).toLong())
         assertEquals("", at(400.0))
         assertEquals("", at(30.0))
-        assertTrue("29 days" in at(29.9))
-        assertTrue("1 day." in at(1.5))
+        assertTrue("Kitchen ends in 29 days" in at(29.9))
+        assertTrue("in 1 day." in at(1.5))
         assertTrue("today" in at(0.5))
         assertTrue("has ended" in at(-0.1))
         assertTrue("has ended" in at(-300.0))
@@ -179,6 +179,38 @@ class KeysTest {
         keys().keepTv(Known("Y", "Another", "192.0.2.2", "1.0"))
         keys().keepTv(Known("X", "Made up", "192.0.2.9", "1.1"))
         assertEquals(listOf("Y 192.0.2.2 1.0", "X 192.0.2.9 1.1"), keys().tvs().map { "${it.id} ${it.ip} ${it.version}" })
+    }
+
+    @Test
+    fun `reminds of each TV by its own certificate`() {
+        val end = 1_830_000_000_000L
+        val tvs = listOf(Known("X", "Kitchen", "192.0.2.1", "1.0.0", end), Known("Y", "Cabin", "192.0.2.2", "1.2.0", end - 40 * Keys.DAY), Known("Z", "Attic", "192.0.2.3", "1.10.0", end + 300 * Keys.DAY), Known("", "Only seen", "192.0.2.4", ""))
+        assertEquals("", Keys.reminder(tvs, end - 80 * Keys.DAY))
+        val one = Keys.reminder(tvs, end - 45 * Keys.DAY)
+        assertTrue(one, "Cabin ends in 5 days" in one && "Kitchen" !in one)
+        val two = Keys.reminder(tvs, end - 10 * Keys.DAY)
+        assertTrue(two, "Cabin (has ended), Kitchen (ends in 10 days)" in two && "Attic" !in two)
+        assertEquals(listOf("Kitchen", "Cabin"), Keys.behind(tvs, "1.10.0").map { it.name })
+        assertEquals(listOf<String>(), Keys.behind(tvs, "").map { it.name })
+    }
+
+    @Test
+    fun `tells TVs with the same name apart, and finds one at a new address`() {
+        val k = keys()
+        k.keepTv(Known("X", "TV", "192.0.2.1", "1.0", 5, "uuid:x"))
+        k.keepTv(Known("Y", "TV", "192.0.2.2", "1.1", 6, "uuid:y"))
+        assertEquals("X", k.known("192.0.2.7", "TV", "uuid:x")!!.id)
+        assertNull("a third one with that name", k.known("192.0.2.8", "TV", "uuid:z"))
+        // The third one has the first one's old address, and that one is not lost.
+        k.keepTv(Known("", "TV", "192.0.2.1", "", 0, "uuid:z"))
+        k.keepTv(Known("Z", "TV", "192.0.2.1", "1.2", 7, "uuid:z"))
+        assertEquals(listOf("X 5", "Y 6", "Z 7"), keys().tvs().map { "${it.id} ${it.ends}" })
+        k.forget(k.tvs()[1])
+        assertEquals(listOf("X", "Z"), keys().tvs().map { it.id })
+        // From before 1.25.0, without a mark: by the address, or by the name if only one has it.
+        val old = keys()
+        old.keepTv(Known("O", "Old one", "192.0.2.20", "1.0"))
+        assertEquals("O", old.known("192.0.2.21", "Old one", "uuid:o")!!.id)
     }
 
     private fun keysBytes(who: Identity) = Keys(Vault(folder(), Lock()::seal, Lock()::open)).also { it.keep(who) }.give()!!

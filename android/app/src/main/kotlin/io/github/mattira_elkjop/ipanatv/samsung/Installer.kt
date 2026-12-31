@@ -88,7 +88,7 @@ class Installer(
             val opened = runCatching { sdb.shell("0 was_execute ${Wgt.APP}") }.getOrDefault("")
             if (!finished(said) && !Regex("\\blaunched\\b").containsMatchIn(opened)) throw Trouble(Trouble.Kind.REFUSED, "The TV didn't say whether it installed IPanaTV. Look for it in the TV's apps. If it isn't there, restart the TV and try again.")
         }
-        keys.keepTv(Known(id, tv.name, ip, app.version))
+        keys.keepTv(Known(id, tv.name, ip, app.version, distributor.ends, tv.mark))
         return Done(tv.name, app.version, distributor.ends)
     }
 

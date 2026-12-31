@@ -6,6 +6,12 @@ On phones and tablets:
 - **Search right where you are**: the magnifying glass at the top of Live, Movies and Series searches only there. Close it, and the category you had open is back
 - **Search categories**: type above the list of categories to find one by its name
 - Search in the main menu still looks everywhere
+- **Several Samsung TVs**: each one that this phone installed IPanaTV on is listed with its version and its certificate, and can be updated alone or together with the others. The reminder names the TV whose certificate ends. Two TVs with the same name are no longer mixed up
+- The phone tells once when a Samsung TV has an older version than the phone
+
+For everyone:
+- **A page for installing, step by step for each device**: <https://mattira-elkjop.github.io/IPanaTV/>
+- The files of a release have the same names from now on: `IPanaTV-Windows.zip`, `IPanaTV-Android.apk` and `IPanaTV-Samsung.wgt`
 
 ## 1.24.0
 

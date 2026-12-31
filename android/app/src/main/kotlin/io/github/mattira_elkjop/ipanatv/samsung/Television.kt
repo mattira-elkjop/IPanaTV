@@ -13,7 +13,7 @@ import org.json.JSONObject
 class Ports(val info: Int = 8001, val sdb: Int = 26101)
 
 /** What a Samsung TV tells about itself to anyone in the home network. */
-class Television(val ip: String, val name: String, val model: String, private val developer: Boolean?, private val meant: String, private val open: Boolean) {
+class Television(val ip: String, val name: String, val model: String, private val developer: Boolean?, private val meant: String, private val open: Boolean, val mark: String = "") {
     /** What still has to be done on the TV, or null if it is ready. `own` is this phone's address. */
     fun lacks(own: String): Trouble? = when {
         developer == false -> Trouble(Trouble.Kind.MODE, "Developer mode is off on the TV. Turn it on as in step 1 and type $own there.")
@@ -38,7 +38,7 @@ class Television(val ip: String, val name: String, val model: String, private va
             val mode = said.optString("developerMode")
             // Names come with signs written as in web pages.
             val name = said.optString("name").replace("&quot;", "\"").replace("&#39;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
-            return Television(ip, name.ifBlank { "Samsung TV" }, said.optString("modelName"), if (mode.isEmpty()) null else mode == "1", said.optString("developerIP"), open)
+            return Television(ip, name.ifBlank { "Samsung TV" }, said.optString("modelName"), if (mode.isEmpty()) null else mode == "1", said.optString("developerIP"), open, said.optString("id"))
         }
 
         /** Looks at every address of the home network that this phone is in. */

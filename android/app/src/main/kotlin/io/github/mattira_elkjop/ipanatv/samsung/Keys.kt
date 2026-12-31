@@ -97,13 +97,22 @@ class Vault(private val folder: File, private val seal: (ByteArray) -> ByteArray
     }
 }
 
-/** A TV that was chosen or installed to. */
-class Known(val id: String, val name: String, val ip: String, val version: String)
+/** A TV that was chosen or installed to. `ends` is when the certificate ends that IPanaTV was installed there with,
+ *  each TV with its own, and `mark` what the TV tells about itself without being asked for its number. */
+class Known(val id: String, val name: String, val ip: String, val version: String, val ends: Long = 0, val mark: String = "") {
+    /** The numbers say it if both are known. Addresses move from one TV to another, and names are often alike. */
+    fun same(other: Known) = when {
+        id.isNotEmpty() && other.id.isNotEmpty() -> id == other.id
+        mark.isNotEmpty() && other.mark.isNotEmpty() -> mark == other.mark
+        else -> ip == other.ip
+    }
+}
 
 /**
  * The user's own keys and certificates for Samsung TVs. The author's says whose app it is. A TV takes an
  * update only with the same one: with another, the app and its watch history there have to go first. So it is
  * made once and never replaced, unless the user asks for that, and even then it is kept beside the new one.
+ * One is for all TVs: which one an app belongs to isn't in it, and more of them could only get lost.
  * The distributor's only says which TVs may install it, ends after about a year, and can be made again.
  */
 class Keys(private val vault: Vault) {
@@ -160,14 +169,32 @@ class Keys(private val vault: Vault) {
     /** The last one is the chosen one. */
     fun tvs(): List<Known> = runCatching {
         val a = JSONArray((vault.read(TVS) as Found.Here).bytes.decodeToString())
-        List(a.length()) { a.getJSONObject(it) }.map { Known(it.getString("id"), it.getString("name"), it.getString("ip"), it.getString("version")) }
+        // Versions before 1.25.0 didn't note the end for each TV. There was only one certificate then.
+        val ends by lazy { distributor()?.first?.ends ?: 0 }
+        List(a.length()) { a.getJSONObject(it) }.map { j ->
+            val version = j.getString("version")
+            Known(j.getString("id"), j.getString("name"), j.getString("ip"), version, j.optLong("ends").let { if (it == 0L && version.isNotEmpty()) ends else it }, j.optString("mark"))
+        }
     }.getOrDefault(listOf())
 
     @Synchronized
     fun keepTv(tv: Known) {
-        // One that was chosen before anything was installed has no number yet.
-        val others = tvs().filter { it.ip != tv.ip && (it.id.isEmpty() || it.id != tv.id) }.takeLast(9)
-        vault.write(TVS, JSONArray((others + tv).map { JSONObject().put("id", it.id).put("name", it.name).put("ip", it.ip).put("version", it.version) }).toString().toByteArray())
+        // One that was only looked at makes room first.
+        val others = tvs().filter { !it.same(tv) && (it.version.isNotEmpty() || it.ip != tv.ip) }.sortedBy { it.version.isNotEmpty() }.takeLast(9)
+        write(others + tv)
+    }
+
+    /** Only here: nothing changes on the TV. */
+    @Synchronized
+    fun forget(tv: Known) { write(tvs().filter { !it.same(tv) }) }
+
+    private fun write(all: List<Known>) =
+        vault.write(TVS, JSONArray(all.map { JSONObject().put("id", it.id).put("name", it.name).put("ip", it.ip).put("version", it.version).put("ends", it.ends).put("mark", it.mark) }).toString().toByteArray())
+
+    /** The one from before that this TV is, also when its address is another one now. */
+    fun known(ip: String, name: String, mark: String): Known? {
+        val all = tvs()
+        return all.lastOrNull { mark.isNotEmpty() && it.mark == mark } ?: all.filter { mark.isEmpty() || it.mark.isEmpty() }.let { old -> old.lastOrNull { it.ip == ip } ?: old.singleOrNull { it.name == name } }
     }
 
     private fun identity(bytes: ByteArray) = runCatching { identity(JSONObject(bytes.decodeToString())) }.getOrNull()
@@ -201,12 +228,22 @@ class Keys(private val vault: Vault) {
         /** Days until the certificate ends, if that is less than a month away. Negative after it. */
         fun daysLeft(ends: Long, now: Long): Int? = Math.floorDiv(ends - now, DAY).toInt().takeIf { it < 30 }
 
-        /** What to remind of, or nothing. */
-        fun reminder(ends: Long, now: Long): String = when (val left = daysLeft(ends, now)) {
-            null -> ""
-            in Int.MIN_VALUE..-1 -> "Your Samsung TV certificate has ended. Renew it in Settings, Samsung TV, to keep updating IPanaTV on the TV."
-            0 -> "Your Samsung TV certificate ends today. Renew it in Settings, Samsung TV."
-            else -> "Your Samsung TV certificate ends in ${if (left == 1) "1 day" else "$left days"}. Renew it in Settings, Samsung TV."
+        /** What to remind of, or nothing. Each TV has the certificate that it was installed with. */
+        fun reminder(tvs: List<Known>, now: Long): String {
+            val due = tvs.filter { it.version.isNotEmpty() && it.ends > 0 }.sortedBy { it.ends }.mapNotNull { tv -> daysLeft(tv.ends, now)?.let { tv.name to it } }
+            val when_ = { left: Int -> if (left < 0) "has ended" else if (left == 0) "ends today" else if (left == 1) "ends in 1 day" else "ends in $left days" }
+            return when (due.size) {
+                0 -> ""
+                1 -> "The certificate for IPanaTV on ${due[0].first} ${when_(due[0].second)}. Renew it in Settings, Samsung TV."
+                else -> "Certificates to renew in Settings, Samsung TV: ${due.joinToString { (name, left) -> "$name (${when_(left)})" }}."
+            }
+        }
+
+        /** The TVs that have an older version than this phone. All apps have the same number. */
+        fun behind(tvs: List<Known>, version: String): List<Known> {
+            fun numbers(s: String) = s.split('.').map { it.toIntOrNull() ?: 0 }
+            val here = numbers(version)
+            return tvs.filter { tv -> tv.version.isNotEmpty() && numbers(tv.version).let { there -> here.indices.map { here[it] - there.getOrElse(it) { 0 } }.firstOrNull { it != 0 } ?: 0 } > 0 }
         }
     }
 }

@@ -34,7 +34,10 @@ For people who have never heard of the project. New texts and changed ones follo
 ## Versions
 - Ideas are kept in `BACKLOG.md`. Move them to `CHANGELOG.md` when they are built.
 - All apps have the same version number, from `Cargo.toml`. For Android raise `versionCode` in `android/app/build.gradle.kts` too.
-- For a new version: raise it in `Cargo.toml` and `icon.rc`, make `icon.o` again, run `cargo update -w`, and describe it in `CHANGELOG.md`. A push to `main` with a version that has no release yet makes one (`.github/workflows/build.yml`). The app updates itself from the latest release and needs the asset `IPanaTV-<version>.zip`. The release has the TV app too, and is only made when Google accepts the project's ID. After it, put that APK's link, SHA-256 and size into `android/latest.json`, and those of the `.wgt` into `tizen/latest.json`.
+- For a new version: raise it in `Cargo.toml` and `icon.rc`, make `icon.o` again, run `cargo update -w`, and describe it in `CHANGELOG.md`. A push to `main` with a version that has no release yet makes one (`.github/workflows/build.yml`). The app updates itself from the latest release and needs the asset `IPanaTV-Windows.zip`. The names of the assets never change, because the page and the README link to the newest by them. The release has the TV app too, and is only made when Google accepts the project's ID. After it, put that APK's link, SHA-256 and size into `android/latest.json`, and those of the `.wgt` into `tizen/latest.json`.
+
+## The project's page
+`index.html`, `tv/` (the short address to type on a TV) and `page/` (its pictures) are the page on GitHub Pages, served from `main` as they are. It has the colours and shapes of the app, loads nothing from elsewhere and counts nobody. Its pictures are the real apps with made-up channels. When installing changes, change it and the README together.
 
 ## Commands
 - Windows: `cargo test`, `cargo build --profile quick` (fast, for trying changes), `tools\package.ps1` (release folder and zip in `dist\`).

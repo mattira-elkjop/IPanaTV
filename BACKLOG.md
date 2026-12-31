@@ -15,20 +15,17 @@ Built in 1.23.0: the app (`tizen/`) and its installer in the phone app. Neither 
   - Asking the TV to install the package: not possible. That right (`packagemanager.install`) is only for Samsung's own apps
   - **Recommended: a small starter that never changes, and the app's own files (pages, styles, core) fetched by it.** The app downloads the new files in the background, checks their size, SHA-256 and a signature made with the project's permanent key, keeps them beside the old ones and uses them at the next start. If a new version doesn't come up, the next start takes the one before, and the installed one is always there. The history stays where it is, because it is still the same app. It needs the phone once more to get the starter, then only when `config.xml` changes or the certificate ends. To try on a real TV first: whether it runs scripts that were not in the package
   - The TV's own developer connection, with 127.0.0.1 as the address in developer mode: others have done that. But then the phone can no longer reach the TV, the address has to be typed again, and the keys that sign the app would have to be on the TV
-- **The phone tells when the TV has an older version**, with one button that updates it. Good to have anyway, for what the starter can't change
 - **The TV key in the encrypted sync**, so that a lost phone doesn't cost the TV its history. `Keys.give` and `Keys.take` are there for it. Until then: **Save the TV key**
 - The TV guide along the time, the small picture beside the list, and skipping intros with times learned on other devices, through the sync
 - The installer in the app for Windows, for those without an Android phone
 - Samsung's public certificate in `android/app/src/main/assets/samsung` ends in June 2029
 
 ## When the app is more or less finished
-- **Easy to install on every device, from here alone**. No app stores to begin with: their tests and reviews are a lot of work. The README is rewritten for people who have never installed an app by hand:
-  - At its top, one link for each device that always gets the newest file: Windows, Android TV, Android phones and tablets, and Samsung and LG TVs if there are versions for them
-  - Below, step by step for each device, with pictures: how to get the file onto it, what to allow, what the warnings mean, and how it is updated. Without a keyboard or a computer wherever that is possible
-  - GitHub's `releases/latest/download/<name>` always leads to the newest release, but only if the file has the same name in each. Now the version is in the names. Names such as `IPanaTV-Windows.zip` would do, and the installed Windows versions still find their updates by them
-  - An address short enough to type with a remote control, or a QR code, for the TV versions
-  - Samsung: with a free installer for a phone or a computer, see [the findings](#getting-it-to-people)
-  - LG: its developer mode ends after a while and the app is then removed, unless it is renewed in time. How long is told differently, from 50 to 1000 hours. This would have to be said plainly
+- **LG TVs**: LG's developer mode ends after a while and the app is then removed, unless it is renewed in time. How long is told differently, from 50 to 1000 hours. This would have to be said plainly
+- **Google's check of developers**. Google's own pages (read in December 2026): from 2027 phones and tablets with Android everywhere only install apps of developers who have registered with Google. Four countries began on 30 September 2026, and only for some app stores. TVs are not named yet. What that means here:
+  - Without registering, installing and **updating** need a setting that takes a restart and a day of waiting. What is installed over ADB is not checked, which speaks for the installer below
+  - The owner decides: a full account costs 25 dollars and needs an ID, a free one reaches 50 devices. The project's permanent key would be registered with it. To find out first: whether the owner's name becomes public
+  - The page and the README then need the steps for it
 - **Install on an Android TV from the phone or the PC**, in the same Wi-Fi, the way it is done for Samsung TVs. Then everyone begins with the app on a phone, tablet or PC, and needs no downloader and no typed address on the TV
   - Android's own way (ADB) is what Samsung's comes from, so the connection in the Samsung installer can be used again. No account, no certificate, nothing to renew. It is needed once: later versions install themselves
   - The user turns on developer mode and debugging on the TV once. Older Android TVs and Fire TV sticks listen on port 5555 and ask on the screen. Newer ones, such as Google TV devices, want a pairing code of six digits over an encrypted connection (SPAKE2 and TLS, found by mDNS), which is more work
@@ -36,13 +33,7 @@ Built in 1.23.0: the app (`tizen/`) and its installer in the phone app. Neither 
   - To check first: which devices still listen on 5555, and Amazon's newest sticks, which do not run Android and take no APK
   - It comes after the Samsung installer has worked on a real TV: first in the phone app, then in the one for Windows
   - With only an iPhone it stays with the short address or QR code on the project's page, because a web page can't connect to a TV like this
-- **A page of the project, built together with the README**, for people who aren't used to GitHub. On GitHub Pages: free, and nothing else to run or trust
-  - One part for each device: Windows, Android TV, phones and tablets, Samsung TV. Each has one download button, which always leads to the newest version, and a few steps with pictures. The page puts the device that opens it first
-  - A short address and a QR code, because a TV has no comfortable browser
-  - The part for Android TV, here and in the README, lists every way to get the app onto the TV, the easiest first: from the app on a phone, tablet or PC in the same Wi-Fi (once that is built), then the short address or QR code for those who have only an iPhone, then a USB stick. Each says which devices it works for
-  - It states that IPanaTV is only a player without any content, and has no cookies, no counting of visitors and nothing from other servers
-  - The files come from the releases, so there is one place to publish. It needs files with a name that stays the same, or a small file that tells the newest one
-  - The owner has to turn Pages on once in the repository's settings
+- **The project's page**, built in 1.25.0: pictures for each step of installing are still missing, and the installer from the phone once it is there
 
 ## Plan for recording
 Asked for by the owner: a recording that has been started or scheduled must happen, whatever the device's own settings for sleep, automatic switching off and saving power are.

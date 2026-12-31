@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#14161a">
+<meta name="description" content="A light, free and open player for your own IPTV playlist, on Windows, Android TV, Samsung TVs, phones and tablets. It includes no channels.">
+<title>IPanaTV</title>
+<link rel="icon" href="page/icon.svg" type="image/svg+xml">
+<style>
+/* The colours of the app's Graphite look (core/src/themes.rs) and the shapes of its buttons and lists. */
+:root { --bg: #14161a; --panel: #1c1e23; --raised: #2a2c30; --line: #3a3c42; --text: #f3f3f4; --muted: #a3a6ac; --accent: #ffc24a; --ink: #14161a; }
+* { box-sizing: border-box; margin: 0; }
+html { color-scheme: dark; scroll-behavior: smooth; scroll-padding-top: 24px; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+body { background: var(--bg); color: var(--text); font: 17px/1.6 Roboto, "Segoe UI", system-ui, sans-serif; }
+.wide { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+a { color: var(--accent); text-underline-offset: 3px; }
+a:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 7px; }
+h1, h2, h3 { line-height: 1.2; font-weight: 600; text-wrap: balance; }
+img { display: block; max-width: 100%; height: auto; }
+code { font: 600 .95em ui-monospace, Consolas, monospace; background: var(--raised); border-radius: 5px; padding: 2px 7px; overflow-wrap: anywhere; }
+
+header.wide { padding-top: 26px; }
+.top { display: flex; align-items: center; gap: 12px; font-size: 20px; font-weight: 600; }
+.top img { width: 38px; }
+.top a { margin-left: auto; font-size: 15px; font-weight: 400; color: var(--muted); }
+.hero { padding: 64px 0 40px; max-width: 760px; }
+h1 { font-size: clamp(36px, 6.2vw, 60px); letter-spacing: -.02em; }
+.hero p { margin-top: 18px; font-size: 20px; color: var(--muted); max-width: 60ch; }
+
+/* As the places and rows in the app: raised when chosen, with a yellow frame for where you are. */
+.devices { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; list-style: none; padding: 0; }
+.devices a { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 18px 8px 15px; border-radius: 9px; border: 2px solid transparent; background: var(--panel); color: var(--text); text-decoration: none; text-align: center; line-height: 1.3; }
+.devices a:hover { background: var(--raised); }
+.devices svg { width: 34px; height: 34px; color: var(--muted); }
+.devices .here { background: var(--raised); border-color: var(--accent); }
+.devices .here svg { color: var(--accent); }
+svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.shot { border: 1px solid var(--line); border-radius: 12px; }
+.hero-shot { margin: 28px 0 0; width: 100%; }
+.only { margin: 20px 0 0; padding: 16px 20px; border-left: 3px solid var(--accent); background: var(--panel); border-radius: 0 9px 9px 0; }
+
+.device { padding: 72px 0 0; }
+.device > .both { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 44px; align-items: start; }
+h2 { font-size: clamp(27px, 3.6vw, 36px); letter-spacing: -.01em; }
+.needs { color: var(--muted); margin-top: 6px; }
+.get { display: inline-block; margin: 20px 0 6px; padding: 12px 26px; border-radius: 9px; background: var(--accent); color: var(--ink); font-size: 18px; font-weight: 600; text-decoration: none; }
+.get:hover { background: #ffd27a; }
+.get:focus-visible { outline-color: var(--text); }
+ol.steps { list-style: none; counter-reset: n; padding: 0; margin-top: 20px; }
+.steps li { counter-increment: n; position: relative; padding: 0 0 16px 46px; min-height: 46px; }
+.steps li::before { content: counter(n); position: absolute; left: 0; top: 0; width: 30px; height: 30px; border-radius: 9px; background: var(--raised); color: var(--accent); font-weight: 600; text-align: center; line-height: 30px; }
+h3 { font-size: 20px; margin-top: 26px; }
+h3 + p { margin-top: 6px; }
+.note { color: var(--muted); font-size: 16px; }
+p + p { margin-top: 12px; }
+.phones { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.phones img { width: 100%; }
+.pictures { display: grid; gap: 16px; }
+.address { font-size: 20px; display: inline-block; margin: 8px 0; padding: 8px 14px; }
+
+.does { display: grid; grid-template-columns: repeat(3, 1fr); gap: 30px 40px; margin-top: 26px; }
+.does h3 { margin: 0; }
+.does p { color: var(--muted); margin-top: 4px; }
+details { border-top: 1px solid var(--line); }
+details:last-of-type { border-bottom: 1px solid var(--line); }
+summary { padding: 16px 0; font-size: 18px; font-weight: 600; cursor: pointer; }
+details p { max-width: 72ch; color: var(--muted); padding-bottom: 18px; }
+.share { display: flex; align-items: center; gap: 24px; }
+.share img { width: 148px; border-radius: 9px; flex: none; }
+footer.wide { margin-top: 80px; padding-top: 26px; padding-bottom: 48px; border-top: 1px solid var(--line); color: var(--muted); font-size: 15px; }
+footer a { margin-right: 20px; display: inline-block; }
+@media (max-width: 800px) {
+  .hero { padding: 40px 0 28px; }
+  .devices { grid-template-columns: 1fr 1fr; }
+  .device { padding-top: 56px; }
+  .device > .both, .does { grid-template-columns: 1fr; gap: 28px; }
+  .phones { max-width: 380px; }
+  .address { font-size: 15px; padding: 8px 10px; }
+  .share { gap: 16px; }
+  .share code { font-size: 14px; }
+  .share img { width: 120px; }
+}
+</style>
+</head>
+<body>
+<header class="wide">
+  <div class="top"><img src="page/icon.svg" alt="">IPanaTV<a href="https://github.com/mattira-elkjop/IPanaTV">Source on GitHub</a></div>
+  <div class="hero">
+    <h1>Your own playlist, on every screen you have</h1>
+    <p>IPanaTV plays live TV, movies and series from the IPTV playlist that you already have. It is light, free and open source, with no ads and no account.</p>
+  </div>
+  <ul class="devices">
+    <li><a href="#windows" data-for="windows"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>Windows</a></li>
+    <li><a href="#android-tv" data-for="android-tv"><svg viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="13" rx="2"/><path d="M8 3l4 4 4-4"/></svg>Android TV, Google TV</a></li>
+    <li><a href="#phone" data-for="phone"><svg viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M11 18.5h2"/></svg>Android phone, tablet</a></li>
+    <li><a href="#samsung" data-for="samsung"><svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M7 21l1.5-4M17 21l-1.5-4"/></svg>Samsung TV</a></li>
+  </ul>
+  <p class="only"><b>IPanaTV is only a player.</b> It includes no channels, movies or playlists, and works with no provider. You add your own playlist, from a provider whose content you have the right to watch.</p>
+  <img class="shot hero-shot" src="page/windows.webp" width="1360" height="800" alt="IPanaTV on Windows: covers of movies in the middle, with a live channel playing beside them">
+</header>
+
+<main class="wide">
+<div id="all">
+<section class="device" id="windows">
+  <div class="both">
+    <div>
+      <h2>Windows</h2>
+      <p class="needs">Windows 10 or 11, 64-bit. Nothing else has to be installed.</p>
+      <a class="get" href="https://github.com/mattira-elkjop/IPanaTV/releases/latest/download/IPanaTV-Windows.zip">Download for Windows</a>
+      <ol class="steps">
+        <li>Right-click the downloaded file and choose <b>Properties</b>. Tick <b>Unblock</b> at the bottom, if it is there, and press <b>OK</b>.</li>
+        <li>Right-click the file again and choose <b>Extract All</b>. Pick a folder where the app can stay.</li>
+        <li>Open the folder and start <b>IPanaTV</b>. Keep the <b>vlc</b> folder next to it.</li>
+      </ol>
+    </div>
+    <div>
+      <h3 style="margin-top:0">“Windows protected your PC”</h3>
+      <p>Windows shows this for programs without a paid signature. Choose <b>More info</b>, then <b>Run anyway</b>. It asks only the first time.</p>
+      <h3>Updates</h3>
+      <p>The app tells you about a new version and installs it after you close it. It never makes you wait.</p>
+    </div>
+  </div>
+</section>
+
+<section class="device" id="android-tv">
+  <div class="both">
+    <div>
+      <h2>Android TV and Google TV</h2>
+      <p class="needs">TVs, sticks and boxes with Android 8 or newer. The remote control is all you need.</p>
+      <h3>1. With an address, on the TV itself</h3>
+      <ol class="steps">
+        <li>Open the TV's app store and install <b>Downloader</b> by AFTVnews. It is free.</li>
+        <li>Allow it to install apps: in the TV's <b>Settings</b>, <b>Apps</b>, <b>Security &amp; restrictions</b>, <b>Unknown sources</b>, turn on <b>Downloader</b>.<br><span class="note">Can't find it? Open <b>Settings</b>, <b>System</b>, <b>About</b> and press OK seven times on <b>Android TV OS build</b>. Then look again.</span></li>
+        <li>Open Downloader and type this address, with the same capital letters:<br><code class="address">mattira-elkjop.github.io/IPanaTV/tv</code></li>
+        <li>Choose <b>Download</b>, and then <b>Install</b>.</li>
+      </ol>
+      <h3>2. With a USB stick</h3>
+      <p>For TVs and boxes with a USB port. <a href="https://github.com/mattira-elkjop/IPanaTV/releases/latest/download/IPanaTV-Android.apk">Download the file</a> on a computer and copy it to the stick. On the TV, open it with a file manager from the TV's app store.</p>
+      <h3>3. From an Android phone</h3>
+      <p>Install <b>Send files to TV</b> from the app store on both. <a href="https://github.com/mattira-elkjop/IPanaTV/releases/latest/download/IPanaTV-Android.apk">Download the file</a> on the phone, send it, and open it on the TV.</p>
+    </div>
+    <div>
+      <div class="pictures">
+        <img class="shot" src="page/tv-guide.webp" width="1280" height="720" loading="lazy" alt="The TV guide on Android TV: channels with their programmes along the time">
+        <img class="shot" src="page/tv-series.webp" width="1280" height="720" loading="lazy" alt="A series on Android TV, with its seasons and episodes">
+      </div>
+      <h3>Your playlist, without typing on the TV</h3>
+      <p>The app shows a QR code. Scan it with any phone, also an iPhone, and paste the link there.</p>
+      <h3>Fire TV</h3>
+      <p>Amazon's newest sticks (Fire TV Stick 4K Select, and Fire TV Stick HD from 2026) take no apps from outside Amazon's store. IPanaTV hasn't been tried on the older ones.</p>
+      <h3>Updates</h3>
+      <p>The app tells you about a new version and installs it when you say yes.</p>
+    </div>
+  </div>
+</section>
+
+<section class="device" id="phone">
+  <div class="both">
+    <div>
+      <h2>Android phones and tablets</h2>
+      <p class="needs">Android 8 or newer. It is the same file as for Android TV.</p>
+      <a class="get" href="https://github.com/mattira-elkjop/IPanaTV/releases/latest/download/IPanaTV-Android.apk">Download for Android</a>
+      <ol class="steps">
+        <li>Tap the button above on your phone or tablet. If your browser asks, choose to keep the file.</li>
+        <li>Open the file. Android asks whether your browser may install apps: tap <b>Settings</b>, allow it, and go back.</li>
+        <li>Tap <b>Install</b>, then open IPanaTV.</li>
+      </ol>
+      <p class="note">You can take that permission away again afterwards. IPanaTV asks for its own when there is a new version.</p>
+    </div>
+    <div class="phones">
+      <img class="shot" src="page/phone-movie.webp" width="356" height="720" loading="lazy" alt="Movies on a phone, with what the chosen one is about">
+      <img class="shot" src="page/phone-live.webp" width="356" height="720" loading="lazy" alt="Live channels on a phone, with what is on now">
+    </div>
+  </div>
+</section>
+
+<section class="device" id="samsung">
+  <div class="both">
+    <div>
+      <h2>Samsung TV</h2>
+      <p class="needs">Samsung TVs from 2020 or newer. An Android phone or tablet puts the app on the TV.</p>
+      <a class="get" href="#phone">Start with the phone app</a>
+      <ol class="steps">
+        <li>Install IPanaTV on your phone. Phone and TV must be on the same network.</li>
+        <li>On the phone, open <b>Settings</b>, <b>Samsung TV</b>.</li>
+        <li>Turn on the TV's developer mode. The phone shows how, and the address to type there.</li>
+        <li>Tap <b>Find my TV</b>, then <b>Install on the TV</b>. Sign in to Samsung when the phone asks. A free account is enough.</li>
+        <li>Open IPanaTV on the TV, and send it your playlist from the phone.</li>
+      </ol>
+    </div>
+    <div>
+      <img class="shot" src="page/samsung.webp" width="1280" height="720" loading="lazy" alt="Movies on a Samsung TV">
+      <h3>Why a Samsung account?</h3>
+      <p>A Samsung TV only takes apps that are signed for it. The phone asks Samsung for a certificate in your name. It lasts about a year, and the phone reminds you before it ends.</p>
+      <h3>What is missing here</h3>
+      <p>This version is new. It can't record, pause live TV or skip intros yet.</p>
+      <h3>Several TVs</h3>
+      <p>One phone looks after all of them, and shows the version and the certificate of each.</p>
+    </div>
+  </div>
+</section>
+</div>
+
+<section class="device">
+  <h2>What it does</h2>
+  <div class="does">
+    <div><h3>Goes on where you stopped</h3><p>Movies resume, and a series continues with the right episode. Live channels are always live.</p></div>
+    <div><h3>TV guide</h3><p>What is on now and next, along the time. Search it, set reminders, and go back to programmes that your provider keeps.</p></div>
+    <div><h3>Fits large playlists</h3><p>Hundreds of thousands of titles stay quick to scroll and search. Hide or sort the categories.</p></div>
+    <div><h3>Recording</h3><p>Record now, or plan it from the guide. Windows and Android.</p></div>
+    <div><h3>Pause live TV</h3><p>Pause and go back, within the time and space that you allow. Windows and Android.</p></div>
+    <div><h3>One history on all devices</h3><p>Share it through your own Google Drive, encrypted with your password. Only if you turn it on.</p></div>
+  </div>
+</section>
+
+<section class="device">
+  <h2>Good to know</h2>
+  <div style="margin-top:20px">
+    <details><summary>Where do I get channels?</summary><p>From an IPTV provider, or any other source of a playlist whose content you have the right to watch. IPanaTV has none, sells none and recommends none. It takes M3U links and files, Xtream logins and portals.</p></details>
+    <details><summary>Who sees my playlist and what I watch?</summary><p>Only your own provider. Links and logins are saved encrypted on your device. There is no counting of users, and nothing is sent to us. <a href="https://github.com/mattira-elkjop/IPanaTV/blob/main/PRIVACY.md">All of it in detail</a></p></details>
+    <details><summary>Is the download safe?</summary><p>The apps are built in the open by GitHub from the published source. Each <a href="https://github.com/mattira-elkjop/IPanaTV/releases/latest">release</a> shows a checksum of every file, so you can check that yours is the same.</p></details>
+    <details><summary>Is there one for iPhone, Apple TV or LG?</summary><p>No. An iPhone can still type the playlist for a TV with Android, through the QR code on the screen.</p></details>
+    <details><summary>Something doesn't work. Where do I ask?</summary><p>Under <a href="https://github.com/mattira-elkjop/IPanaTV/issues">Issues on GitHub</a>. Never put your playlist link or login there: everyone can read it.</p></details>
+  </div>
+</section>
+
+<section class="device">
+  <h2>Open this page on another device</h2>
+  <div class="share" style="margin-top:20px"><img src="page/qr.svg" width="148" height="148" alt="QR code with the address of this page"><p>Scan the code, or type<br><code>mattira-elkjop.github.io/IPanaTV</code></p></div>
+</section>
+</main>
+
+<footer class="wide">
+  <p><a href="https://github.com/mattira-elkjop/IPanaTV">Source</a><a href="https://github.com/mattira-elkjop/IPanaTV/blob/main/CHANGELOG.md">What has changed</a><a href="https://github.com/mattira-elkjop/IPanaTV/blob/main/PRIVACY.md">Privacy policy</a><a href="https://github.com/mattira-elkjop/IPanaTV/blob/main/LICENSE">MIT licence</a></p>
+  <p style="margin-top:14px">This page has no cookies, counts no visitors and loads nothing from other companies. GitHub hosts it. The channels and titles in the pictures are made up.</p>
+</footer>
+<script>
+// The device that opens the page comes first. Nothing is saved or sent.
+(function () {
+  var a = navigator.userAgent, own = /Tizen|SMART-TV/i.test(a) ? 'samsung' : /Android/i.test(a) ? (/TV|BRAVIA|AFT|Chromecast/i.test(a) ? 'android-tv' : 'phone') : /Windows/i.test(a) ? 'windows' : '';
+  if (!own) return;
+  var part = document.getElementById(own), link = document.querySelector('[data-for="' + own + '"]');
+  part.parentNode.insertBefore(part, part.parentNode.firstChild);
+  link.classList.add('here');
+  link.parentNode.parentNode.insertBefore(link.parentNode, link.parentNode.parentNode.firstChild);
+})();
+</script>
+</body>
+</html>

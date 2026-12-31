@@ -107,8 +107,13 @@ class InstallerTest {
             Installer(keys, Samsung(listOf(authors.certificate, distributors.certificate), samsung.base), it.ports).install("127.0.0.1", wgt(), { signedIn++; token })
             assertEquals(tv.author, it.author)
             assertEquals(setOf(DUID, "MADEUPTV0002"), keys.distributor()!!.second.toSet())
+            val ends = { keys.tvs().associate { t -> t.id to t.ends } }
+            assertEquals("both TVs are known", setOf(DUID, "MADEUPTV0002"), ends().keys)
+            val before = ends()[DUID]!!
+            assertTrue("the first TV still has its older certificate", before <= ends()["MADEUPTV0002"]!!)
             install()
             assertEquals("the first TV is still in it", 2, signedIn)
+            assertEquals("now it has the newer one", ends()["MADEUPTV0002"], ends()[DUID])
         }
     }
 
