@@ -181,7 +181,7 @@ class MainActivity : Activity(), Around {
 
     /** Makes the lists anew if they no longer suit how the device is held. */
     private fun turned() {
-        if (!touch || !built || windowed || watching || samsung.busy || narrow == upright) return
+        if (!touch || !built || windowed || watching || samsung.busy || google?.isAttachedToWindow == true || narrow == upright) return
         val (view, open, at) = Triple(player, settings != null, here)
         arrange()
         if (view != null) place(view, true)
@@ -1052,16 +1052,48 @@ class MainActivity : Activity(), Around {
     private fun signIn() {
         val text = textPage(22f)
         text.text = "Getting a code from Google…"
+        google = text
+        var asked = false
         fun look(): Unit = later({ if (text.isAttachedToWindow) fields(Core.signing()) else { Core.stopSigning(); listOf("") } }) { f ->
             if (!text.isAttachedToWindow) return@later
             when (f[0]) {
-                "code" -> { if (text.compoundDrawables[1] == null) above(text, f[2].let { if ("://" in it) it else "https://$it" }); text.text = "On your phone or PC, open\n\n${f[2]}\n\nand enter\n\n${f[1]}\n\nIPanaTV only sees its own encrypted files in your Google Drive. This page closes when you are done." }
-                "failed" -> { text.text = "Google sign-in failed: ${f[1]}\n\nPress Back, and try again."; return@later }
-                "done" -> { closeMenu(); openSettings(here); share(0); return@later }
+                "code" -> if (touch) { if (!asked) { asked = true; openGoogle(text, f[1], f[3]) } } else {
+                    if (text.compoundDrawables[1] == null) above(text, f[3])
+                    text.text = "On your phone or PC, open\n\n${f[2]}\n\nand enter\n\n${f[1]}\n\nIPanaTV only sees its own encrypted files in your Google Drive. This page closes when you are done."
+                }
+                "failed" -> { (text.parent as? LinearLayout)?.removeViewAt(1); text.text = "Google sign-in failed: ${f[1]}\n\nPress Back, and try again."; return@later }
+                "done" -> { closeMenu(); google = null; turned(); openSettings(here); share(0); return@later }
             }
             main.postDelayed({ look() }, 1000)
         }
         look()
+    }
+
+    /** The page of the sign-in at Google, which a turned phone must not end. */
+    private var google: TextView? = null
+    /** The browser is opened over the app, which waits below it. */
+    private var visiting = false
+
+    /** On a phone or tablet the page opens right there. The code is in the link, and copied in case Google asks for it. */
+    private fun openGoogle(text: TextView, code: String, link: String) {
+        val scroll = text.parent as android.widget.ScrollView
+        // A tap beside the button would end the sign-in.
+        scroll.setOnClickListener(null)
+        scroll.isClickable = false
+        scroll.removeView(text)
+        text.text = "Sign in on Google's page. If it asks for a code, paste this one:\n\n$code\n\nIt is copied when you open the page. IPanaTV only sees its own encrypted files in your Google Drive. Come back here when you are done."
+        val open = button("Open Google's page", true) {
+            (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("Code", code))
+            visiting = true
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(link))) }
+                .onFailure { visiting = false; hint("There is no browser here. Open google.com/device on another device and enter the code.", 10_000) }
+        }
+        scroll.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(text)
+            addView(open, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = px(22) })
+        })
+        open.requestFocus()
     }
 
     /** Whether Android has an app for choosing files. On many TVs one only says that there is none. */
@@ -2262,7 +2294,7 @@ class MainActivity : Activity(), Around {
         runCatching { work.submit {}.get(2, TimeUnit.SECONDS) }
         leaving?.await()
         shows = false
-        if (choosing) return
+        if (choosing || visiting) { visiting = false; return }
         closeMenu()
         work.execute { if (built) Waker.arm(this); Core.lock(); Core.lastCall() }
     }

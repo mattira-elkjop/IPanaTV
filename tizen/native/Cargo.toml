@@ -9,3 +9,4 @@ crate-type = ["cdylib"]
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 ipanatv-core = { path = "../../core" }
+qrcode = { version = "0.15.0", default-features = false }

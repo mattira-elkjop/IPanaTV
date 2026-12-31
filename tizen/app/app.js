@@ -911,6 +911,16 @@
     });
   }
 
+  // A code for the camera of a phone, with the white edge that it needs.
+  function squares(canvas, all) {
+    var wide = Math.round(Math.sqrt(all.length)), each = Math.max(1, Math.floor(300 / (wide + 8)));
+    canvas.width = canvas.height = (wide + 8) * each;
+    var c = canvas.getContext('2d');
+    c.fillStyle = '#fff';
+    c.fillRect(0, 0, canvas.width, canvas.height);
+    c.fillStyle = '#000';
+    for (var n = 0; n < all.length; n++) if (all[n] === '1') c.fillRect((n % wide + 4) * each, (Math.floor(n / wide) + 4) * each, each, each);
+  }
   function signIn() {
     var p = textPage('sign');
     p.el.textContent = 'Getting a code from Google…';
@@ -920,7 +930,11 @@
         if (menu !== p) return;
         var f = fields(s);
         if (f[0] === 'code') {
-          var e = empty(p.el);
+          // Once: it stays the same until the sign-in ends.
+          if (p.code === f[1]) return setTimeout(look, 1000);
+          p.code = f[1];
+          var e = empty(p.el), sign = e.appendChild(document.createElement('canvas'));
+          Core.ask('qr', f[3]).then(function (all) { squares(sign, all); });
           e.appendChild(el('div', '', 'On your phone or PC, open'));
           e.appendChild(el('strong', '', f[2].replace(/^https:\/\/(www\.)?/, '')));
           e.appendChild(el('div', '', 'and enter'));

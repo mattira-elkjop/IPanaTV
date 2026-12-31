@@ -1801,6 +1801,7 @@ name = "ipanatv-tizen"
 version = "0.0.0"
 dependencies = [
  "ipanatv-core",
+ "qrcode",
 ]
 
 [[package]]

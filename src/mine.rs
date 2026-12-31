@@ -528,8 +528,13 @@ impl App {
             match &step {
                 Step::Asking => drop(ui.weak("Getting a code from Google…")),
                 Step::Failed(e) => drop(ui.colored_label(ui.visuals().error_fg_color, e)),
-                Step::Code { code, page } => {
-                    ui.add(Label::new("Open this page on a phone or computer and enter the code:").wrap());
+                Step::Code { code, page, link } => {
+                    ui.add(Label::new("Sign in on Google's page, and enter this code there if it isn't filled in. It is copied when you open the page.").wrap());
+                    if look::button(ui, &look, None, "Open Google's page", true).clicked() {
+                        ui.ctx().copy_text(code.clone());
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(link));
+                    }
+                    ui.add(Label::new("Or open it on another device:").wrap());
                     ui.add(Label::new(RichText::new(page).color(look.accent_line)).selectable(true));
                     ui.add(Label::new(RichText::new(code).font(bold(26.0)).color(look.text)).selectable(true));
                     if look::small_button(ui, &look, "Copy the code").clicked() {

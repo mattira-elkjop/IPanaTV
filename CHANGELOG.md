@@ -7,8 +7,10 @@
   - It shares watch history, favourites and settings with your other devices through Google Drive, if you turn it on
   - **Get it from your phone** brings your playlists and history to the TV without typing
   - Not in it yet: the TV guide along the time, the small picture beside the list, skipping intros, and what a web app on a TV can't do: recording and pausing live TV
+- **Signing in to Google Drive** is easier: the QR code on a TV has the code in it, and on Windows a button opens Google's page and copies the code
 
 On Android phones and tablets also:
+- **Signing in to Google Drive** has a button that opens Google's page right on the phone, instead of a QR code for another one. The code goes along in the link, and is copied in case Google asks for it
 - **Samsung TV** in the settings: puts the app on the TV in three steps, over your home network. You need a free Samsung account, and the TV's developer mode
   - Your phone makes a key and a certificate of your own for the TV. The certificate lasts about a year: IPanaTV on the phone and on the TV reminds you a month before, and renewing keeps the history
   - Updates go the same way, and keep what is on the TV

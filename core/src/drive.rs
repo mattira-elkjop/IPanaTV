@@ -52,7 +52,9 @@ fn text(v: &Value, name: &str) -> String {
 pub enum Step {
     Asking,
     /// What to enter where.
-    Code { code: String, page: String },
+    /// `link` leads to the same page and has the code in it. Google doesn't promise to fill it in, so the code
+    /// is always shown too.
+    Code { code: String, page: String, link: String },
     /// With the lasting access.
     Done(String),
     Failed(String),
@@ -131,7 +133,9 @@ impl Asking {
             return Err(format!("Google refused the sign-in ({})", text(&v, "error")));
         }
         let page = [text(&v, "verification_url"), text(&v, "verification_uri"), "https://www.google.com/device".into()].into_iter().find(|p| !p.is_empty()).unwrap_or_default();
-        tell(Step::Code { code, page });
+        let whole = [text(&v, "verification_url_complete"), text(&v, "verification_uri_complete")].into_iter().find(|p| !p.is_empty());
+        let link = whole.unwrap_or_else(|| format!("{}{page}?user_code={code}", if page.contains("://") { "" } else { "https://" }));
+        tell(Step::Code { code, page, link });
         let pause = Duration::from_secs(v["interval"].as_u64().unwrap_or(5).clamp(1, 60));
         let now = Instant::now();
         Ok(Self { device, until: now + Duration::from_secs(v["expires_in"].as_u64().unwrap_or(900).min(3600)), pause, next: now + pause })

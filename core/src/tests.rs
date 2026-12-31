@@ -3308,7 +3308,10 @@ fn a_drive_between_devices() {
             assert!(s.is_signing() && s.is_signing());
             match s.signing() {
                 Some(Step::Done(_)) => return code,
-                Some(Step::Code { code: c, .. }) => code = c,
+                Some(Step::Code { code: c, link, .. }) => {
+                    assert_eq!(link, "https://www.google.com/device?user_code=ABCD-EFGH");
+                    code = c;
+                }
                 Some(Step::Failed(e)) => panic!("{e}"),
                 _ => {}
             }

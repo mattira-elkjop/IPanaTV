@@ -1201,14 +1201,14 @@ export! {
 }
 
 export! {
-    /// How the sign-in goes on: nothing, "asking", "code" with the code and the page to enter it on,
+    /// How the sign-in goes on: nothing, "asking", "code" with the code, the page to enter it on, and a link to it with the code,
     /// "done", or "failed" with the reason.
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_signing(env) -> jstring, or NOTHING, {
         let step = with(|tv| tv.signing());
         give(&env, &match step {
             None => String::new(),
             Some(Step::Asking) => "asking".into(),
-            Some(Step::Code { code, page }) => fields(["code", &code, &page]),
+            Some(Step::Code { code, page, link }) => fields(["code", &code, &page, &link]),
             Some(Step::Done(_)) => "done".into(),
             Some(Step::Failed(e)) => fields(["failed", &e]),
         })

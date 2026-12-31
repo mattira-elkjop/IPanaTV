@@ -283,10 +283,12 @@ fn answer(app: &mut App, what: &str, with: &[&str]) -> String {
             tv.share(|| ());
             fields([yes(tv.sync.waits()), &what.to_string(), &row.to_string()])
         }
+        // The squares of a code for a phone's camera, row by row.
+        "qr" => qrcode::QrCode::with_error_correction_level(word(0), qrcode::EcLevel::M).map_or(String::new(), |c| c.to_colors().into_iter().map(|c| if c == qrcode::Color::Dark { '1' } else { '0' }).collect()),
         "signing" => match tv.signing() {
             None => String::new(),
             Some(Step::Asking) => "asking".into(),
-            Some(Step::Code { code, page }) => fields(["code", &code, &page]),
+            Some(Step::Code { code, page, link }) => fields(["code", &code, &page, &link]),
             Some(Step::Done(_)) => "done".into(),
             Some(Step::Failed(e)) => fields(["failed", &e]),
         },
