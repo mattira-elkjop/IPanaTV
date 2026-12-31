@@ -293,7 +293,7 @@ def kept():
     return [f for f in sh(f'ls -aR /sdcard/Android/data/{APP}/files/Recordings').split() if re.fullmatch(r'\d+-\d+\.ts', f)]
 
 
-def paused(seconds):
+def paused(seconds, anew=False):
     """Pauses for so long with OK, and checks that it goes on where it was. The second that is shown then."""
     left, t = second(), shot
     # The first one brings the bar.
@@ -305,7 +305,9 @@ def paused(seconds):
     back = plays()
     say(f'paused after second {left}, back at {back} after {shot - t:.0f} s')
     # Reading the screen takes its time too, and meanwhile it plays.
-    assert left <= back <= left + shot - t - seconds + 8, 'it did not go on where it was'
+    # The provider's seconds begin again after 120 for a new connection.
+    on = (back - left) % 120 if anew else back - left
+    assert 0 <= on <= shot - t - seconds + 8, 'it did not go on where it was'
     return back
 
 
@@ -339,7 +341,7 @@ def test_pause_only():
     channel(1)
     plays()
     assert not kept(), 'it is kept without a pause'
-    paused(25)
+    paused(25, True)
     assert len(requests(FIRST)) == before + 2, 'it connected more than once'
     late = provider.over[-1][0] - requests(FIRST)[-1][0]
     assert late < 0.3, f'both were open for {late:.1f} s'
