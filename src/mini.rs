@@ -16,7 +16,8 @@ const USUAL: egui::Vec2 = vec2(448.0, 252.0);
 /// So near to an edge the mouse takes hold of it.
 const EDGE: f32 = 9.0;
 
-/// How the window was before.
+/// How the window is, or was before the mini player.
+#[derive(Clone, Copy)]
 pub struct Before {
     size: egui::Vec2,
     at: Option<egui::Pos2>,
@@ -27,6 +28,8 @@ pub struct Before {
 /// Where the mini player was last, until the app closes.
 #[derive(Default)]
 pub struct Mini {
+    /// The window while it is neither the mini player nor full screen.
+    usual: Option<Before>,
     before: Option<Before>,
     last: Option<egui::Rect>,
     /// A maximized window also has a size that it goes back to. It is given once the window is large again.
@@ -70,13 +73,9 @@ impl App {
             self.set_fullscreen(false);
         }
         let ctx = self.ctx.clone();
-        let (size, at, maximized) = ctx.input(|i| {
-            let v = i.viewport();
-            (v.inner_rect.map_or(SMALLEST, |r| r.size()), v.outer_rect.map(|r| r.min), v.maximized == Some(true))
-        });
-        let mut placement = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
-        unsafe { GetWindowPlacement(self.window as _, &mut placement) };
-        self.mini.before = Some(Before { size, at, maximized, placement });
+        let Some(before) = self.mini.usual else { return };
+        let maximized = before.maximized;
+        self.mini.before = Some(before);
         self.mini.later = None;
         if let Some(p) = &mut self.playing {
             (p.fullscreen, p.list, p.tracks, p.mouse) = (true, false, false, Instant::now());
@@ -126,6 +125,14 @@ impl App {
 
     /// Call it once per frame.
     pub(crate) fn settle_window(&mut self) {
+        if !self.fullscreen() {
+            let mut placement = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+            unsafe { GetWindowPlacement(self.window as _, &mut placement) };
+            self.mini.usual = self.ctx.input(|i| {
+                let v = i.viewport();
+                v.inner_rect.map(|r| Before { size: r.size(), at: v.outer_rect.map(|r| r.min), maximized: v.maximized == Some(true), placement })
+            }).or(self.mini.usual);
+        }
         if let Some((placement, since)) = &self.mini.later && since.elapsed() > Duration::from_millis(700) {
             unsafe {
                 if IsZoomed(self.window as _) != 0 {
