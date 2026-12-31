@@ -685,8 +685,9 @@ def test_touch_lists():
 
 def test_touch_film():
     tap('Counting')
-    if 'Counting' in look() and size()[0] < size()[1]:
-        tap('Play')
+    # A touch only chooses it.
+    lying(False)
+    tap(r'\bPlay\b')
     lying()
     first = plays()
     # A third of the width is one of three minutes.

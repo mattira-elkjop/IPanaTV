@@ -529,7 +529,7 @@ impl App {
                 Step::Asking => drop(ui.weak("Getting a code from Google…")),
                 Step::Failed(e) => drop(ui.colored_label(ui.visuals().error_fg_color, e)),
                 Step::Code { code, page, link } => {
-                    ui.add(Label::new("Sign in on Google's page, and enter this code there if it isn't filled in. It is copied when you open the page.").wrap());
+                    ui.add(Label::new("Sign in on Google's page, and paste this code there. It is copied when you open the page.").wrap());
                     if look::button(ui, &look, None, "Open Google's page", true).clicked() {
                         ui.ctx().copy_text(code.clone());
                         ui.ctx().open_url(egui::OpenUrl::new_tab(link));

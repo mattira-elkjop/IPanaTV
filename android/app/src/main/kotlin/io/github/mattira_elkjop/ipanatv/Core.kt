@@ -195,6 +195,8 @@ class Row(s: String) {
     val badge = f[12]
     /** The provider keeps what this channel shows. */
     val keeps = f[13].isNotEmpty()
+    /** It starts a film, an episode or a recording. */
+    val starts = f[14].isNotEmpty()
 }
 
 class Side(s: String) {

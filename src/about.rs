@@ -73,7 +73,13 @@ impl App {
         if !waits && !(rested && told) {
             self.ctx.request_repaint_after(REST);
         }
-        found.unwrap_or_default().facts(&look, self.lib.region(), place, info.map_or("", |i| &i.age)).join("  ·  ")
+        let (found, own) = (found.unwrap_or_default(), info.map_or("", |i| &i.age));
+        let mut facts = found.facts(&look, self.lib.region(), place, own);
+        // Not for what is only passed over.
+        if rested {
+            facts.extend(found.sought(&look, place, own, waits || !told));
+        }
+        facts.join("  ·  ")
     }
 
     pub(crate) fn about(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
@@ -81,13 +87,17 @@ impl App {
         let row = self.selected.and_then(|r| Some(self.item_at(r).map_or(*self.rows.get(r)?, Row::Item))).filter(|r| !r.is_heading());
         // With nothing chosen it is about what is playing.
         let row = row.or_else(|| self.playing_item().map(Row::Item));
+        // An opened series tells about itself until an episode is chosen.
+        let row = match self.view {
+            View::Show(n) if !self.picked && self.playing.is_none() => Some(Row::Show(n)),
+            _ => row,
+        };
         let frame = egui::Frame::NONE.inner_margin(Margin { left: 16, right: 10, top: 12, bottom: 4 });
         frame.show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
             let Some(row) = row else {
                 ui.weak(match &self.view {
                     _ if self.settings.accounts.is_empty() || self.page.is_some() => "",
-                    View::Show(_) => "Choose an episode to see its description.",
                     _ => "Choose a title to see its description. Double-click to play it.",
                 });
                 ui.allocate_space(ui.available_size());
@@ -280,14 +290,24 @@ impl App {
             app.buttons(ui, Row::Item(n), acts);
         });
         let plot = if show.is_some() && !episode.plot.is_empty() { &episode.plot } else { &info.plot };
-        self.plot(ui, plot, &info, asked, show.is_some());
+        let waits = self.looks_for(Row::Item(n));
+        self.plot(ui, plot, &info, (asked, waits), show.is_some());
         self.choices(ui, n, acts);
         ui.add_space(4.0);
         ui.weak(format!("Category: {group}"));
         added(ui, if show.is_some() { episode.added } else { info.added });
     }
 
-    fn plot(&self, ui: &mut Ui, plot: &str, info: &Info, asked: bool, series: bool) {
+    /// Whether its description is on its way. None while that isn't known yet.
+    fn looks_for(&self, row: Row) -> Option<bool> {
+        let row = match row {
+            Row::Item(n) => self.playlist.show_of(n).map_or(row, Row::Show),
+            row => row,
+        };
+        (self.settings.descriptions && self.rested.1.elapsed() >= REST + Duration::from_millis(200)).then(|| self.infos.waits(&self.info_key(row)))
+    }
+
+    fn plot(&self, ui: &mut Ui, plot: &str, info: &Info, (asked, waits): (bool, Option<bool>), series: bool) {
         let look = self.look;
         ui.add_space(4.0);
         if !plot.is_empty() {
@@ -296,6 +316,12 @@ impl App {
             ui.weak("No description from your provider.");
         } else if series && self.settings.descriptions && self.playing.is_some() && self.account.status_link().is_some() {
             ui.weak("The description loads when nothing is playing, to keep the stream fast.");
+        } else {
+            match waits {
+                Some(true) => drop(ui.weak("Looking for a description…")),
+                Some(false) => drop(ui.weak("No description found.")),
+                None => self.ctx.request_repaint_after(REST),
+            }
         }
         for (name, text) in [("Director", &info.director), ("With", &info.cast)] {
             if !text.is_empty() {
@@ -333,7 +359,8 @@ impl App {
                         acts.push(Act::Open(n));
                     }
                 };
-                if !on {
+                let open = matches!(app.view, View::Show(_));
+                if !on && !open {
                     episodes(ui);
                 }
                 let mut play = false;
@@ -353,7 +380,8 @@ impl App {
                 app.star(ui, Row::Show(n), acts);
             });
         });
-        self.plot(ui, &info.plot, &info, asked, true);
+        let waits = self.looks_for(Row::Show(n));
+        self.plot(ui, &info.plot, &info, (asked, waits), true);
         ui.add_space(4.0);
         ui.weak(format!("Category: {group}"));
         added(ui, info.added);

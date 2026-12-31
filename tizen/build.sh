@@ -16,8 +16,10 @@ opt="node $tools/node_modules/binaryen/bin/wasm-opt"
 $opt $raw -o "$out/first.wasm" --enable-bulk-memory --enable-bulk-memory-opt --enable-sign-ext --enable-nontrapping-float-to-int \
   --enable-mutable-globals --enable-multivalue --enable-reference-types --enable-call-indirect-overlong \
   --llvm-memory-copy-fill-lowering --signext-lowering --llvm-nontrapping-fptoint-lowering \
-  --strip-debug --strip-producers --strip-target-features
-$opt "$out/first.wasm" -o "$out/core.wasm" --mvp-features --enable-mutable-globals --legalize-js-interface ${FAST:-"-O2"}
+  -g --strip-producers --strip-target-features
+# Old engines can't copy memory by themselves. What does it for them went byte by byte.
+node tizen/copies.js "$tools" "$out/first.wasm"
+$opt "$out/first.wasm" -o "$out/core.wasm" --strip-debug --mvp-features --enable-mutable-globals --legalize-js-interface ${FAST:-"-O2"}
 version=$(sed -n '/^name = "ipanatv"/{n;s/version = "\(.*\)"/\1/p}' Cargo.toml)
 rm -rf "$out/app"
 cp -r tizen/app "$out/app"

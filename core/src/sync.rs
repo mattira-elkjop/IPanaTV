@@ -6,7 +6,7 @@
 //! devices can meet in any order and as often as they like, and none overwrites what another has done.
 //! A deletion is a cell too: what is merely missing somewhere was lost there, and comes back.
 use crate::accounts::Account;
-use crate::drive::{Earlier, Drive, SignIn, Step};
+use crate::drive::{Earlier, Drive, SignIn, Step, Waits};
 use crate::library::Library;
 use crate::store::{self, Favourite, Folder, Follow, Picks, Settings, Watched};
 use crate::{now, secret};
@@ -648,6 +648,12 @@ struct State {
     clean: bool,
     /// What can be gone back to, the newest first.
     earlier: Vec<Earlier>,
+    /// Keys that were made from the password, so that a slow device makes them once and not at every start,
+    /// and the salt of this one.
+    keys: Vec<crate::secret::Made>,
+    salt: Option<[u8; 16]>,
+    /// A sign-in that is open. Phones may close the app while the user is in the browser.
+    waits: Option<Waits>,
 }
 
 /// Keeps this device in step with the user's others.
@@ -671,7 +677,12 @@ pub struct Sync {
 
 impl Sync {
     pub fn load() -> Self {
-        Self { state: store::load_sync(), next: Some(Instant::now()), ..Default::default() }
+        let state: State = store::load_sync();
+        if !state.password.is_empty() {
+            state.keys.iter().rev().for_each(|k| crate::secret::know(&state.password, *k));
+            crate::secret::keep_salt(state.salt);
+        }
+        Self { state, next: Some(Instant::now()), ..Default::default() }
     }
 
     pub fn on(&self) -> bool {
@@ -776,6 +787,12 @@ impl Sync {
     }
 
     fn save(&mut self) {
+        if !self.state.password.is_empty() {
+            self.state.keys = crate::secret::made_from(&self.state.password);
+            self.state.salt = Some(crate::secret::keep_salt(None));
+        } else {
+            (self.state.keys, self.state.salt) = (vec![], None);
+        }
         if !store::save_sync(&self.state) {
             self.problem = "Couldn't save on this device".into();
         }
@@ -787,6 +804,29 @@ impl Sync {
     }
     pub fn stop_signing(&mut self) {
         self.signing = None;
+        self.keep_signing(None);
+    }
+    /// Remembers the open sign-in with the password for afterwards, or forgets it.
+    pub fn keep_signing(&mut self, password: Option<&str>) {
+        let waits = password.and_then(|p| {
+            let mut waits = self.signing.as_ref()?.waits()?;
+            waits.password = p.into();
+            Some(waits)
+        });
+        if self.state.waits != waits {
+            self.state.waits = waits;
+            self.save();
+        }
+    }
+    /// Goes on with a sign-in that was open when the app was closed. Returns the password for afterwards.
+    pub fn resume_signing(&mut self) -> Option<String> {
+        let waits = self.state.waits.clone()?;
+        if !waits.count() {
+            self.keep_signing(None);
+            return None;
+        }
+        self.signing = Some(SignIn::resume(waits.clone(), || ()));
+        Some(waits.password)
     }
     /// Whether a sign-in is open. Unlike `signing` it leaves its end for the one that acts on it.
     pub fn is_signing(&self) -> bool {

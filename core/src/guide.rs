@@ -206,7 +206,7 @@ impl<'a> Tuned<'a> {
 fn pack(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut z = ZlibEncoder::new(vec![], Compression::fast());
     z.write_all(bytes).ok()?;
-    secret::seal(&store::folder(), &z.finish().ok()?)
+    secret::seal_large(&store::folder(), &z.finish().ok()?)
 }
 
 fn unpack(sealed: &[u8]) -> Option<Vec<u8>> {

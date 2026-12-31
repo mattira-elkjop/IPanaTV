@@ -246,9 +246,19 @@ impl Images {
         }
     }
 
+    /// What became of looking for a cover elsewhere, if there is none.
+    fn sought(&self, about: Option<About>) -> &'static str {
+        let state = self.find.as_ref().zip(about).and_then(|(key, about)| self.known.get(&about.id(key)));
+        match state {
+            Some(Image::Loading) => "Looking for a cover…",
+            Some(Image::Missing) => "No cover found",
+            _ => "",
+        }
+    }
+
     /// Draws the image inside `rect`, or the first letter of the title while there is none.
-    pub fn paint(&mut self, ui: &egui::Ui, look: &crate::look::Look, rect: egui::Rect, url: &str, title: &str, about: impl FnOnce() -> Option<About>) {
-        match self.cover(url, about) {
+    pub fn paint(&mut self, ui: &egui::Ui, look: &crate::look::Look, rect: egui::Rect, url: &str, title: &str, about: impl Fn() -> Option<About>) {
+        match self.cover(url, &about) {
             Some(t) => {
                 let size = t.resolution_vec2();
                 let fit = size * (rect.width() / size.x).min(rect.height() / size.y);
@@ -261,6 +271,9 @@ impl Images {
                 let letter = title.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_default();
                 let font = egui::FontId::proportional(rect.height().min(rect.width()) * 0.5);
                 ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, letter, font, look.muted);
+                if rect.width() >= 100.0 && rect.height() > rect.width() {
+                    ui.painter().text(rect.center_bottom() - egui::vec2(0.0, 10.0), egui::Align2::CENTER_BOTTOM, self.sought(about()), egui::FontId::proportional(11.0), look.muted);
+                }
             }
         }
     }

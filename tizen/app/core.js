@@ -43,6 +43,12 @@ function Files() {
       for (var p = above(path); !nodes[p]; p = above(p)) nodes[p] = { folder: true, time: time };
       nodes[path] = { data: data, size: data.length, time: time };
     },
+    put: function (path, data) { nodes[path] = { data: data, size: data.length, time: Date.now() }; touch(path); },
+    all: function () {
+      return Object.keys(nodes).filter(function (p) { return !nodes[p].folder; }).map(function (p) {
+        return { path: p, data: nodes[p].data.slice(0, nodes[p].size), time: nodes[p].time };
+      });
+    },
     has: function () { return Object.keys(nodes).length > 1; },
     open: function (path, folder) { open[next] = { path: path, node: nodes[path], at: 0, folder: folder }; return next++; },
     close: function (n) { delete open[n]; },
@@ -392,6 +398,7 @@ function dear(path) { return !/\/(info|images)(\/|$)|(playlist|guide)[^\/]*$/.te
 // The core with all of that around it. `tell` gives what it says to the screen.
 function Engine(tell) {
   var files = Files(), wasm, net, key = null, shelf = Shelf('ipanatv');
+  var code = null; // of the core, for another worker
   var saving = false, idle = null, broken = false, waiting = [];
   function memory() { return wasm.memory; }
 
@@ -472,6 +479,8 @@ function Engine(tell) {
     WebAssembly.instantiate(m.wasm, imports).then(function (made) {
       wasm = (made.instance || made).exports;
       wasm._initialize();
+      if (m.guide) return guideHere(m);
+      code = m.wasm;
       tell({ ready: true, restored: m.restored });
       var all = waiting;
       waiting = null;
@@ -500,14 +509,60 @@ function Engine(tell) {
     });
   }
 
+  // Reading a long guide takes a slow TV many seconds, in which the lists would stand still. So another worker
+  // makes its files, and ends: its memory is free again then. `then` gets nothing if that did not work.
+  function guideBeside(links, then) {
+    var other, limit, id = safely(function () { return ask(['account']); });
+    function done(m) {
+      if (!then) return;
+      clearTimeout(limit);
+      if (other) other.terminate();
+      var next = then;
+      then = null;
+      next(m && m.guides ? m : null);
+    }
+    if (id === null) return;
+    if (typeof importScripts !== 'function' || typeof Worker === 'undefined') return then(null);
+    try {
+      other = new Worker('core.js');
+      other.onmessage = function (e) { done(e.data); };
+      other.onerror = function (e) { if (e.preventDefault) e.preventDefault(); done(null); };
+      limit = setTimeout(done, 600000);
+      other.postMessage({ guide: id, links: links, wasm: code, key: key, files: files.all().filter(function (f) { return dear(f.path); }) });
+    } catch (e) { done(null); }
+  }
+  // In that other worker.
+  function guideHere(m) {
+    net.ahead(m.links, function () {
+      var problem = ask(['makeGuide', '/data', m.guide].concat(m.links));
+      var made = files.all().filter(function (f) { return /\/guide-[^\/]*\.dat$/.test(f.path); });
+      tell({ guides: made, problem: problem, lost: net.lost() });
+    });
+  }
+
   function take(m) {
     if (m.start) return start(m);
+    if (m.guide) {
+      key = m.key;
+      m.files.forEach(function (f) { files.restore(f.path, f.data, f.time); });
+      return begin(m);
+    }
     if (waiting) return waiting.push(m);
     // The long ones first fetch what they need, while others are answered.
     var long = m.ask && (m.ask[0] === 'fetch' ? 'list' : m.ask[0] === 'guide' && m.ask[1] === '1' ? 'guide' : '');
     if (!long || broken) return answer(m);
     var links = safely(function () { return ask(['links', long]); });
-    if (links !== null) net.ahead(links.split('\n').filter(Boolean), function () { answer(m); net.forget(); });
+    if (links === null) return;
+    links = links.split('\n').filter(Boolean);
+    function fetchHere() { net.ahead(links, function () { answer(m); net.forget(); }); }
+    if (long !== 'guide' || !links.length || links.some(function (l) { return !/^https?:/i.test(l); })) return fetchHere();
+    guideBeside(links, function (made) {
+      if (broken) return;
+      if (!made) return fetchHere();
+      made.guides.forEach(function (f) { files.put(f.path, f.data); });
+      if (made.guides.length) return answer({ id: m.id, ask: ['guide', '0'] });
+      tell({ id: m.id, answer: made.problem, lost: made.lost });
+    });
   }
   return { take: take };
 }

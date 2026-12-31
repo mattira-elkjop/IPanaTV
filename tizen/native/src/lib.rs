@@ -175,6 +175,18 @@ fn answer(app: &mut App, what: &str, with: &[&str]) -> String {
             let got = if word(0) == "1" { net::fetch_guides(&account, &links) } else { net::read_guides(&account) };
             got.map(|g| tv.take_guide(g)).err().unwrap_or_default()
         }
+        // The same in a worker of its own, which only makes the files: the id of the playlist, then the addresses.
+        "makeGuide" => {
+            store::keep_in(word(0).into());
+            secret::protect_with(Box::new(Safe));
+            if !secret::ready(&store::folder()) {
+                return "the saved data can't be opened now".into();
+            }
+            let links: Vec<String> = (2..).map(word).take_while(|l| !l.is_empty()).map(str::to_string).collect();
+            let Some(account) = store::Settings::load().accounts.into_iter().find(|a| a.id == word(1)) else { return "the playlist is gone".into() };
+            net::fetch_guides(&account, &links).err().unwrap_or_default()
+        }
+        "account" => tv.lib.account.id.clone(),
         "unknown" => yes(tv.unknown().is_some()).into(),
         "episodes" => {
             let Some(ids) = tv.unknown() else { return "-1".into() };
@@ -208,8 +220,9 @@ fn answer(app: &mut App, what: &str, with: &[&str]) -> String {
             let Some(l) = tv.line(n) else { return String::new() };
             let part = l.part.map_or(String::new(), |p| ((p * 1000.0) as i32).to_string());
             let logo = l.logo.clone().unwrap_or_default();
-            fields([&tv.key_at(n), &l.number, &l.title, &l.sub, &l.end, l.text.as_deref().unwrap_or(""), &part, yes(l.star == Some(true)), yes(l.new), yes(l.logo.is_some()), &logo, yes(l.done), &l.badge, yes(l.keeps)])
+            fields([&tv.key_at(n), &l.number, &l.title, &l.sub, &l.end, l.text.as_deref().unwrap_or(""), &part, yes(l.star == Some(true)), yes(l.new), yes(l.logo.is_some()), &logo, yes(l.done), &l.badge, yes(l.keeps), yes(tv.starts(n))])
         }).collect::<Vec<_>>().join(NEXT),
+        "about" if number(0) < 0 => about(tv.about_opened(true)),
         "about" => { let r = tv.meant(row(0), word(1)); about(tv.about(r, true)) }
         "onNow" => about(tv.on_now(word(0))),
         "news" => tv.news().to_string(),
@@ -255,6 +268,15 @@ fn answer(app: &mut App, what: &str, with: &[&str]) -> String {
         }
         // A backup from the phone: first its password is asked for, then the bytes are taken, which come as hex.
         "askRestore" => { tv.ask_restore(); String::new() }
+        // A key that the web engine made from a password, which is much faster at it: the password, the salt,
+        // how often it was worked through, and the key.
+        "know" => {
+            let bytes = |n: usize| -> Vec<u8> { word(n).as_bytes().chunks(2).filter_map(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok()).collect() };
+            if let (Ok(salt), Ok(key), Ok(rounds)) = (bytes(1).try_into(), bytes(3).try_into(), word(2).parse()) {
+                secret::know(word(0), (salt, rounds, key));
+            }
+            String::new()
+        }
         "restore" => {
             let bytes: Option<Vec<u8>> = word(0).as_bytes().chunks(2).map(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok()).collect();
             match tv.restore(&bytes.unwrap_or_default(), word(1)) {
@@ -281,7 +303,7 @@ fn answer(app: &mut App, what: &str, with: &[&str]) -> String {
         "sync" => {
             let (what, row) = tv.synced(word(0)).map_or((0, 0), |(c, row)| (c.lists as i32 + 2 * c.settings as i32 + 4 * c.accounts as i32, row));
             tv.share(|| ());
-            fields([yes(tv.sync.waits()), &what.to_string(), &row.to_string()])
+            fields([yes(tv.sync.waits() || tv.is_resumed()), &what.to_string(), &row.to_string()])
         }
         // The squares of a code for a phone's camera, row by row.
         "qr" => qrcode::QrCode::with_error_correction_level(word(0), qrcode::EcLevel::M).map_or(String::new(), |c| c.to_colors().into_iter().map(|c| if c == qrcode::Color::Dark { '1' } else { '0' }).collect()),

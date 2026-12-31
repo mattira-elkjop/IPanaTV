@@ -329,6 +329,7 @@ fn storage_is_encrypted() {
     newer::next_between_devices(&dir);
     newer::series_without_a_playlist_file();
     newer::ages_and_scores_are_asked_for();
+    newer::what_a_touch_starts();
     newer::covers_and_ages_without_a_key();
     newer::the_tv_looks_for_missing_covers();
     newer::begins_with_the_last_channel();
@@ -3309,7 +3310,7 @@ fn a_drive_between_devices() {
             match s.signing() {
                 Some(Step::Done(_)) => return code,
                 Some(Step::Code { code: c, link, .. }) => {
-                    assert_eq!(link, "https://www.google.com/device?user_code=ABCD-EFGH");
+                    assert_eq!(link, "https://www.google.com/device");
                     code = c;
                 }
                 Some(Step::Failed(e)) => panic!("{e}"),
@@ -3344,6 +3345,33 @@ fn a_drive_between_devices() {
     assert!(third.sync.on() && !third.sync.logins());
     synced(&mut third.sync, &mut third.lib);
     assert_eq!((third.sync.problem(), position(&third.lib, "series/1")), ("", Some(200_000)));
+    // A phone may close the app while the user is on Google's page. The sign-in then goes on by itself.
+    let mut fourth = crate::tv::Tv::default();
+    fourth.lib = device("fourth");
+    fourth.ask_sync();
+    fourth.answer("a good password", 0).unwrap();
+    while !matches!(fourth.signing(), Some(Step::Code { .. })) {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    drop(fourth);
+    let mut fourth = crate::tv::Tv::default();
+    fourth.open();
+    assert!(fourth.is_resumed() && !fourth.sync.on());
+    for _ in 0..500 {
+        fourth.share(|| ());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        if fourth.sync.on() {
+            break;
+        }
+    }
+    assert!(fourth.sync.on() && !fourth.is_resumed());
+    fourth = Default::default();
+    fourth.open();
+    assert!(fourth.sync.on() && !fourth.is_resumed(), "it begins again");
+    // One that was given up is forgotten.
+    fourth.sync.sign_in(|| ());
+    fourth.stop_signing();
+    assert!(!Sync::load().is_signing());
     // Two devices that began at the same moment have made two files: one is left, with all of it.
     let copy = files.lock().unwrap()[0].1.clone();
     files.lock().unwrap().insert(0, ("early".into(), copy));

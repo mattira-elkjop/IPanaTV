@@ -1,5 +1,30 @@
 # Changes
 
+## 1.24.0
+
+- **Opening a series tells about the series**, above or beside its episodes, until you choose an episode
+- **Age ratings, scores, descriptions and covers** say when they are still looked for, and when nothing was found or the service couldn't be reached. Before, you couldn't tell the difference
+- **An episode shows its own score and that of the whole series**. With an OMDb key also its own age rating, where there is one
+- **Fixed: Google's page could refuse the sign-in to Google Drive** with "Error 400: invalid_request". The code is no longer part of the link: paste it on the page. On phones a touch on the code copies it, and so does the button that opens the page
+- **Fixed: the sign-in to Google Drive could be lost** when you went to the browser and back. It now goes on however often you switch, and even if the phone closes the app meanwhile
+
+On phones and tablets:
+- **Movies and episodes no longer start by accident.** A touch chooses a title and shows what it is about at the top, with buttons to play it, read everything about it and see what else can be done. The round button on a row starts it at once. Touch a movie once more to close it
+- **Stopping a rolling list with a finger** no longer opens what is under the finger
+- If you turn off "Show descriptions" in the settings, a touch starts movies at once, as before
+- **Samsung TV**: the steps tell where developer mode is on newer TVs: in Apps, all the way down under App Settings
+
+On TVs:
+- **All about a title without holding OK**: press right in the list. On Android TVs that leads to the star and the new button beside it. The info button of a remote control does the same
+
+On Samsung TVs:
+- **It now runs on a real Samsung device**, a projector with Tizen 6.5: installed from a phone, with its playlist, TV guide and live channels
+- **The TV guide refreshes about twice as fast**, and the lists can be used meanwhile: another part of the app reads it, beside them
+- **Playlists and history from the phone** are unlocked by the TV's web engine, which is much faster at it. The screen says what it is doing
+
+On slow devices:
+- **Syncing starts faster**: the key made from your password is kept, encrypted, instead of being made again every time the app opens
+
 ## 1.23.0
 
 - **IPanaTV for Samsung TVs from 2020 or newer**, put there by your Android phone or tablet. This is the first version. So far it has only been tried in browsers that act like such a TV, so tell on the project page how it goes on yours

@@ -186,7 +186,7 @@ pub fn fetch_playlist(account: &Account) -> Result<data::Playlist, String> {
     };
     let mut packed = ZlibEncoder::new(vec![], Compression::fast());
     let packed = packed.write_all(list.text().as_bytes()).and_then(|_| packed.finish()).map_err(|e| e.to_string())?;
-    let sealed = secret::seal(&store::folder(), &packed).ok_or("it could not be encrypted")?;
+    let sealed = secret::seal_large(&store::folder(), &packed).ok_or("it could not be encrypted")?;
     store::write(&account.playlist_file(), &sealed).map_err(|e| e.to_string())?;
     Kept::fetch(account, &list);
     episodes::refresh(account, &list);

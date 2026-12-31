@@ -411,7 +411,7 @@
       if (!settings) return openMenu(rows[n], -1);
       if (settings[n] && settings[n].more) hint(settings[n].more, 60000); else openMenu(null, -1);
     },
-    edge: function (way) { if (way < 0) focus(side); },
+    edge: function (way) { if (way < 0) focus(side); else if (!settings) tellAll(); },
     above: function () { if (places[0] === SEARCH && !settings && !series) focus(search); },
     moved: moved,
   });
@@ -470,6 +470,7 @@
 
   function moved(n, same) {
     if (settings) return hinted();
+    if (!same) picked = true;
     if (series && !same) Core.ask('sideAt', n).then(function (at) { if (+at >= 0 && series) side.choose(+at); });
     about(0);
     clearTimeout(looks);
@@ -483,16 +484,19 @@
     stays = setTimeout(rest, 5000);
   }
 
-  var told = 0;
+  // An opened series tells about itself until another episode is chosen.
+  var told = 0, picked = false;
+  function tellAll() { var r = rows[list.at]; if (r && !heads[list.at]) openAbout(series && !picked ? -1 : list.at, r.key, 0); }
   function about(times) {
     var r = rows[list.at], mine = ++told;
     if (settings || !built || !r || said[2] === undefined || playing()) { if (!r || settings) empty(by('about')); return; }
     setTimeout(function () {
       if (mine !== told) return;
-      Core.ask('about', list.at, r.key).then(function (s) {
+      Core.ask('about', series && !picked ? -1 : list.at, r.key).then(function (s) {
         if (mine !== told || settings) return;
         var a = fields(s), e = empty(by('about'));
-        e.appendChild(el('h1', '', a[0]));
+        // The right arrow leads to all of it.
+        e.appendChild(el('h1', '', '', a[2] ? el('small', '', 'More  ›') : null, el('span', '', a[0])));
         e.appendChild(el('div', 'facts', a[1]));
         if (a[4] !== '') e.appendChild(part(a[4] / 1000));
         if (a[2]) e.appendChild(el('p', '', a[2]));
@@ -520,6 +524,7 @@
         sides = entries(all[1]).map(aside);
         var l = fields(all[2]);
         covers = !!l[1];
+        if (series !== l[3]) picked = false;
         series = l[3];
         heads = {};
         if (l[4]) l[4].split(',').forEach(function (n) { heads[n] = true; });
@@ -789,7 +794,7 @@
           var r = a.split('\x1f');
           if (r[0]) { wrong.textContent = r[0]; return; }
           if (menu === f) close();
-          if (then) then(); else act(r.slice(1).join('\x1f'));
+          if (then) then(text); else act(r.slice(1).join('\x1f'));
         });
       }
       var parts = (names.length ? names : [(q[3] ? 's' : 't')]).map(function (n, i, all) {
@@ -887,7 +892,7 @@
     focus(f);
     f.press();
   }
-  function askRestore(bytes, problem) { Core.ask('askRestore').then(function () { question(0, problem, function () { restore(bytes); }); }); }
+  function askRestore(bytes, problem) { Core.ask('askRestore').then(function () { question(0, problem, function (password) { restore(bytes, password); }); }); }
   function collect(front, port, end, then) {
     var x = new XMLHttpRequest();
     x.open('GET', front + port + end);
@@ -899,15 +904,31 @@
     x.ontimeout = function () { then(null); };
     x.send();
   }
-  function restore(bytes) {
-    var hex = Array.prototype.map.call(bytes, function (b) { return (b < 16 ? '0' : '') + b.toString(16); }).join('');
+  function hexed(bytes) { return Array.prototype.map.call(bytes, function (b) { return (b < 16 ? '0' : '') + b.toString(16); }).join(''); }
+  // Making a key out of the password is slow on purpose. The web engine does it many times faster than the core
+  // can inside of it. If it can't, the core does it.
+  function unlock(bytes, password) {
+    // As `seal_with` writes it: a line of its own, the salt, and how often the password is worked through.
+    var at = 17, salt = bytes.subarray(at, at + 16), rounds = bytes[at + 16] + bytes[at + 17] * 256 + bytes[at + 18] * 65536;
+    var subtle = window.crypto && window.crypto.subtle;
+    if (!subtle || bytes.length < 65 || !rounds || bytes[at + 19]) return Promise.resolve();
+    return Promise.resolve().then(function () {
+      return subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
+    }).then(function (key) {
+      return subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: salt, iterations: rounds }, key, 256);
+    }).then(function (key) {
+      return Core.ask('know', password, hexed(salt), rounds, hexed(new Uint8Array(key)));
+    }).catch(function () { /* the core makes it */ });
+  }
+  function restore(bytes, password) {
     var was = built;
-    if (!was) message('Restoring…');
-    Core.ask('restore', hex, keyHere()).then(function (s) {
+    if (was) hint('Unlocking what your phone sent…', 60000); else message('Unlocking what your phone sent…');
+    unlock(bytes, password).then(function () { return Core.ask('restore', hexed(bytes), keyHere()); }).then(function (s) {
+      if (was) unhint();
       var f = fields(s);
       if (/^Wrong password/.test(f[0])) { if (!was) login(''); return askRestore(bytes, f[0] + '. Try again.'); }
       if (f[0]) return was ? hint(f[0], 10000) : login(f[0]);
-      begin();
+      begin(true);
     });
   }
 
@@ -1140,7 +1161,8 @@
 
   // Beginning
 
-  function begin() {
+  // `anew`: the playlist has only just come, and has to be fetched from the provider.
+  function begin(anew) {
     built = false;
     Core.ask('start', '/data', country()).then(function (s) {
       if (s === '2') return message('What is saved can\'t be opened right now. Turn the TV off and on again, then open IPanaTV.');
@@ -1149,7 +1171,7 @@
         colour();
         if (s === '0') return login('');
         function load() {
-          message('Opening the playlist…');
+          message(anew ? 'Downloading the playlist from your provider…' : 'Opening the playlist…');
           Core.ask('load', '').then(function (wrong) { if (wrong) login(wrong, null, false); else build(); });
         }
         if (said[5]) locked(load); else load();
@@ -1228,6 +1250,7 @@
       return;
     }
     if (code === BACK || code === 27) { e.preventDefault(); return back(); }
+    if (code === 457 && built && !menu && !settings && focused === list) { e.preventDefault(); tellAll(); return; }
     if (code === MENU || code === TOOLS) { e.preventDefault(); if (!menu && focused && focused.hold) focused.hold(); return; }
     var used = focused && focused.key && focused.key(code);
     if (used === true) e.preventDefault();

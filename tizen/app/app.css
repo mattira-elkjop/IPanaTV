@@ -16,6 +16,7 @@ html, body { width: 1920px; height: 1080px; overflow: hidden; background: var(--
 #title:empty, #about:empty, #empty:empty, #purpose:empty { display: none; }
 #about { height: calc(216px * var(--size)); padding: 0 16px; flex: none; overflow: hidden; }
 #about h1 { font-size: calc(40px * var(--size)); font-weight: 600; line-height: 1.45; }
+#about h1 small { float: right; font-size: calc(26px * var(--size)); font-weight: 400; color: var(--muted); line-height: 2.2; margin-left: 24px; }
 #about .facts { font-size: calc(29px * var(--size)); color: var(--muted); line-height: 1.45; min-height: 1.45em; }
 #about h1, #about .facts, .one { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #about p { font-size: calc(29px * var(--size)); line-height: 1.38; margin-top: 8px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }

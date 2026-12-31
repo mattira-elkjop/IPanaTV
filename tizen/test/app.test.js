@@ -12,6 +12,7 @@ const app = path.resolve(__dirname, '../out/app');
 // The provider
 
 const seen = [];
+let cores = 0; // how often a worker has fetched the core
 let down = false, channels = 40;
 const logo = '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="70"><rect width="120" height="70" rx="12" fill="#4aa3df"/></svg>';
 function time(t) { return new Date(t).toISOString().replace(/[-:T]/g, '').slice(0, 14) + ' +0000'; }
@@ -42,6 +43,7 @@ const server = http.createServer((q, a) => {
     a.writeHead(404); return a.end();
   }
   if (url === '/$WEBAPIS/webapis/webapis.js') return give(types.js, fs.readFileSync(path.join(__dirname, 'tv.js')));
+  if (url === '/core.js') cores++;
   const file = path.join(app, url === '/' ? 'index.html' : path.normalize(url));
   if (!file.startsWith(app) || !fs.existsSync(file)) { a.writeHead(404); return a.end(); }
   give(types[file.split('.').pop()] || 'text/plain', fs.readFileSync(file));
@@ -98,6 +100,8 @@ test('begins with a page for the playlist, and opens it', async () => {
   await see('Channel 1', 20);
   await on('Channel 1');
   await see('Programme 1', 20);
+  // The page has loaded it as a script, then as a worker, and that one a third time to read the guide.
+  if (cores < 3) throw new Error('the guide was read by the worker that answers the lists');
   await shot('live');
 });
 

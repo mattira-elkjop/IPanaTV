@@ -422,6 +422,8 @@ pub struct Tv {
     logins: bool,
     /// Typed for the sync or a backup, until that is done.
     password: String,
+    /// A sign-in goes on that was open when the app was closed.
+    resumed: bool,
     /// Where this device can keep recordings, the usual place first: what each is called, and its folder.
     pub places: Vec<(String, PathBuf)>,
     /// What is to be recorded next.
@@ -516,6 +518,9 @@ impl Tv {
     pub fn open(&mut self) -> Option<Account> {
         *self = Tv { lib: Library::open(), sync: Sync::load(), places: std::mem::take(&mut self.places), ..Default::default() };
         self.lib.sharing = self.sync.on();
+        if let Some(password) = self.sync.resume_signing() {
+            (self.password, self.resumed) = (password, true);
+        }
         let s = &mut self.lib.settings;
         // The search looks in everything, but nobody wants to begin with that.
         if s.section == Section::All {
@@ -1117,6 +1122,23 @@ impl Tv {
         About { title, facts: facts.join("  ·  "), text, waiting, part }
     }
 
+    /// What the series is about whose episodes are listed.
+    pub fn about_opened(&mut self, whole: bool) -> About {
+        let View::Show(n) = self.lib.view else { return About::default() };
+        self.about_title(Row::Show(n), whole)
+    }
+
+    /// Whether a row starts a film, an episode or a recording. Such a one is chosen first by touch, so
+    /// that nothing starts by accident. Channels start at once.
+    pub fn starts(&self, row: usize) -> bool {
+        match self.lib.rows.get(row) {
+            Some(Row::Item(n)) => !self.lib.playlist.item(*n).is_live(),
+            Some(Row::Past(n)) => !self.lib.history.entries[*n].live,
+            Some(Row::File(_) | Row::Rec(_)) => true,
+            _ => false,
+        }
+    }
+
     /// What the title in a row is about. The provider is asked about it, so do this only when the
     /// user stays there. `whole` adds what a page of its own has room for.
     pub fn about(&mut self, r: usize, whole: bool) -> About {
@@ -1166,6 +1188,7 @@ impl Tv {
 
     fn about_title(&mut self, row: Row, whole: bool) -> About {
         let (known, mut waiting) = self.info_of(row, true);
+        let looking = waiting;
         let info = known.clone().unwrap_or_default();
         let look = self.lib.look();
         let mut rated = vec![];
@@ -1173,8 +1196,11 @@ impl Tv {
             // The provider's answer comes first, because it tells which title it is.
             let (found, more) = self.ratings.get_or_insert_with(|| Ratings::new(|| ())).get(&ask, &look, !waiting);
             waiting |= more;
-            rated = found.unwrap_or_default().facts(&look, self.lib.region(), place, &info.age);
+            let found = found.unwrap_or_default();
+            rated = found.facts(&look, self.lib.region(), place, &info.age);
+            rated.extend(found.sought(&look, place, &info.age, waiting));
         }
+        let busy = self.is_busy();
         let lib = &self.lib;
         let (mut title, mut facts, mut plot, group) = match row {
             Row::Show(n) => {
@@ -1205,10 +1231,17 @@ impl Tv {
         if title.is_empty() {
             title = lib.title_of(row).into();
         }
+        if plot.is_empty() {
+            let series = !matches!(row, Row::Item(n) if lib.playlist.show_of(n).is_none());
+            plot = match &known {
+                _ if !lib.settings.descriptions => if whole { "Descriptions are turned off in the settings." } else { "" },
+                Some(_) => "No description from your provider.",
+                None if looking => "Looking for a description…",
+                None if busy && series => "The description loads when nothing is playing.",
+                None => "No description found.",
+            }.into();
+        }
         if whole {
-            if plot.is_empty() && !waiting {
-                plot = if !lib.settings.descriptions { "Descriptions are turned off in the settings." } else if known.is_some() { "No description from your provider." } else { "No description found." }.into();
-            }
             let of_episode = if let Row::Item(_) = row { info::number(&lib.key_of(row)).and_then(|id| info.episodes.get(&id)) } else { None };
             let added = library::added(of_episode.map_or(info.added, |e| e.added));
             for (name, text) in [("Director", &info.director), ("With", &info.cast), ("Category", &lib.playlist.groups[group].name), ("Added", &added)] {
@@ -1627,6 +1660,10 @@ impl Tv {
     /// Shares what is new, if it is time for that. Never waits. `wake` is called when `synced` has
     /// something to do.
     pub fn share(&mut self, wake: impl Fn() + Send + 'static) {
+        // Nobody looks at a sign-in that goes on from before.
+        if self.resumed {
+            self.resumed = !matches!(self.signing(), None | Some(Step::Done(_) | Step::Failed(_)));
+        }
         if self.sync.due() {
             self.sync.start(&mut self.lib, wake);
         }
@@ -1661,6 +1698,11 @@ impl Tv {
     /// How the sign-in goes on. When it is done, the sync is turned on.
     pub fn signing(&mut self) -> Option<Step> {
         let step = self.sync.signing()?;
+        match step {
+            Step::Code { .. } if !self.password.is_empty() => self.sync.keep_signing(Some(&self.password)),
+            Step::Done(_) | Step::Failed(_) => self.sync.keep_signing(None),
+            _ => {}
+        }
         if let Step::Done(_) = step {
             let password = if self.password.is_empty() { None } else { Some(std::mem::take(&mut self.password)) };
             if let Some(password) = password
@@ -1672,7 +1714,13 @@ impl Tv {
         Some(step)
     }
 
+    /// Whether a sign-in from before the app was closed is still open.
+    pub fn is_resumed(&self) -> bool {
+        self.resumed
+    }
+
     pub fn stop_signing(&mut self) {
+        self.resumed = false;
         self.sync.stop_signing();
         self.password.clear();
     }
@@ -2657,7 +2705,7 @@ impl Tv {
                 What::Region => ("Country for age ratings", "If a title has no rating in this country, another country's rating is shown."),
                 What::Tmdb => ("TMDB key (optional)", "Finds more covers, descriptions and age ratings."),
                 What::Scores => ("IMDb and Rotten Tomatoes scores", "Needs a free OMDb key."),
-                What::Omdb => ("OMDb key", "Free by e-mail. Only used for the scores."),
+                What::Omdb => ("OMDb key", "Free by e-mail. For scores, and age ratings of single episodes."),
                 What::Shift => ("Fix wrong guide times", "If programmes are shown too early or too late. Hold OK on a channel or a category to fix only that one."),
                 What::Private => ("Private mode", "What you watch is not saved in your history."),
                 What::Pin => ("PIN for locked categories", "Hold OK on a category to lock it."),

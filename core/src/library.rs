@@ -760,7 +760,7 @@ impl Library {
             _ => return None,
         };
         let year = about.year.or_else(|| info.year.parse().ok());
-        Some((crate::ratings::Ask { about: About { year, ..about }, tmdb: info.tmdb, season: place.map(|p| p.0) }, place))
+        Some((crate::ratings::Ask { about: About { year, ..about }, tmdb: info.tmdb, place }, place))
     }
     /// The channel to begin with, if the user wants the one that was watched last.
     pub fn first_channel(&self) -> Option<usize> {

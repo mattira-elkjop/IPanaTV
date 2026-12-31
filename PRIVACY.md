@@ -18,7 +18,7 @@ If you record to a shared folder in your own network, its address, user name and
 - **GitHub**: to look for a new version and to download it. Nothing about you or your use is sent along. You can turn the check off in the settings.
 - **TVmaze and Wikipedia, or TMDB if you add a key of your own**, only if you let the app look for missing covers and descriptions in public film databases: they get the names of titles that lack a cover or description. This is off until you turn it on.
 - **Wikipedia and Wikidata, or TMDB if you add a key of your own**, only if you turn on age ratings: they get the names of films and series that you stay on, their year or their number there, and TMDB your key. The app compares the answer with the country that is set on your device, or that you choose. The country is not sent, and your location is never looked up. This is off until you turn it on.
-- **OMDb**, only if you turn on scores: it gets the same, and the season of an episode, with your own key for it. The scores are those of IMDb and Rotten Tomatoes, which are not contacted. This is off until you turn it on.
+- **OMDb**, only if you turn on scores: it gets the same, and the season and number of an episode, with your own key for it. It also tells the age rating of single episodes. The scores are those of IMDb and Rotten Tomatoes, which are not contacted. This is off until you turn it on.
 - **Samsung, and the Samsung TV that you choose**, only if you put IPanaTV on that TV with the phone app: see below.
 - **Google Drive**, only if you turn on the sync and sign in: see below.
 

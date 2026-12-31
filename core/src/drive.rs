@@ -52,8 +52,7 @@ fn text(v: &Value, name: &str) -> String {
 pub enum Step {
     Asking,
     /// What to enter where.
-    /// `link` leads to the same page and has the code in it. Google doesn't promise to fill it in, so the code
-    /// is always shown too.
+    /// `link` leads to the same page. It has the code in it only if Google gave such a link.
     Code { code: String, page: String, link: String },
     /// With the lasting access.
     Done(String),
@@ -64,24 +63,51 @@ pub enum Step {
 pub struct SignIn {
     step: Arc<Mutex<Step>>,
     stop: Arc<AtomicBool>,
+    waits: Arc<Mutex<Option<Waits>>>,
+}
+
+/// What an open sign-in needs to go on after the app was closed.
+#[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq, Debug, Default)]
+pub struct Waits {
+    device: String,
+    /// Until when it counts, in seconds.
+    until: i64,
+    /// The password for the sync, which was asked for first.
+    pub password: String,
+}
+
+impl Waits {
+    pub fn count(&self) -> bool {
+        !self.device.is_empty() && crate::now() < self.until
+    }
 }
 
 impl SignIn {
     pub fn begin(wake: impl Fn() + Send + 'static) -> Self {
-        let (step, stop) = (Arc::new(Mutex::new(Step::Asking)), Arc::new(AtomicBool::new(false)));
-        let (told, stopped) = (step.clone(), stop.clone());
+        Self::open(None, wake)
+    }
+    /// Goes on with one that the user may have allowed while the app was closed.
+    pub fn resume(from: Waits, wake: impl Fn() + Send + 'static) -> Self {
+        Self::open(Some(from), wake)
+    }
+    fn open(from: Option<Waits>, wake: impl Fn() + Send + 'static) -> Self {
+        let (step, stop, waits) = (Arc::new(Mutex::new(Step::Asking)), Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(from.clone())));
+        let (told, stopped, open) = (step.clone(), stop.clone(), waits.clone());
         let tell = move |s: Step| {
             *told.lock().unwrap() = s;
             wake();
         };
-        crate::aside::aside(move || match Asking::begin(&tell) {
+        crate::aside::aside(move || match from.map_or_else(|| Asking::begin(&open, &tell), |w| Ok(Asking::again(w))) {
             Ok(asking) => go_on(asking, tell, stopped),
             Err(e) => tell(Step::Failed(e)),
         });
-        Self { step, stop }
+        Self { step, stop, waits }
     }
     pub fn step(&self) -> Step {
         self.step.lock().unwrap().clone()
+    }
+    pub fn waits(&self) -> Option<Waits> {
+        self.waits.lock().unwrap().clone()
     }
 }
 
@@ -126,7 +152,11 @@ struct Asking {
 }
 
 impl Asking {
-    fn begin(tell: &dyn Fn(Step)) -> Result<Self, String> {
+    fn again(from: Waits) -> Self {
+        let now = Instant::now();
+        Self { device: from.device, until: now + Duration::from_secs((from.until - crate::now()).clamp(1, 3600) as u64), pause: Duration::from_secs(5), next: now }
+    }
+    fn begin(open: &Mutex<Option<Waits>>, tell: &dyn Fn(Step)) -> Result<Self, String> {
         let v = form("/device/code", &[("scope", SCOPE)])?;
         let (device, code) = (text(&v, "device_code"), text(&v, "user_code"));
         if device.is_empty() || code.is_empty() {
@@ -134,11 +164,15 @@ impl Asking {
         }
         let page = [text(&v, "verification_url"), text(&v, "verification_uri"), "https://www.google.com/device".into()].into_iter().find(|p| !p.is_empty()).unwrap_or_default();
         let whole = [text(&v, "verification_url_complete"), text(&v, "verification_uri_complete")].into_iter().find(|p| !p.is_empty());
-        let link = whole.unwrap_or_else(|| format!("{}{page}?user_code={code}", if page.contains("://") { "" } else { "https://" }));
+        // The code only goes into the link if Google itself puts it there. Added here, Google refused the
+        // sign-in in the end ("invalid_request").
+        let link = whole.unwrap_or_else(|| format!("{}{page}", if page.contains("://") { "" } else { "https://" }));
+        let lasts = v["expires_in"].as_u64().unwrap_or(900).min(3600);
+        *open.lock().unwrap() = Some(Waits { device: device.clone(), until: crate::now() + lasts as i64, password: String::new() });
         tell(Step::Code { code, page, link });
         let pause = Duration::from_secs(v["interval"].as_u64().unwrap_or(5).clamp(1, 60));
         let now = Instant::now();
-        Ok(Self { device, until: now + Duration::from_secs(v["expires_in"].as_u64().unwrap_or(900).min(3600)), pause, next: now + pause })
+        Ok(Self { device, until: now + Duration::from_secs(lasts), pause, next: now + pause })
     }
 
     /// How it ended, or None as long as it goes on. Google is asked only as often as it wants.

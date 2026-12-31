@@ -73,8 +73,33 @@ pub fn seal(folder: &Path, data: &[u8]) -> Option<Vec<u8>> {
     seal_by(key(folder)?, data)
 }
 
+/// For what is large and can be fetched again, such as the guide. As safe as `seal`, and several times faster
+/// on a TV whose processor has nothing of its own for AES, or whose web engine doesn't hand it on.
+#[cfg(not(windows))]
+pub fn seal_large(folder: &Path, data: &[u8]) -> Option<Vec<u8>> {
+    let nonce = random::<12>();
+    Some([LARGE, &nonce, &system::chacha(&large_key(folder)?, &nonce, data, true)?].concat())
+}
+
+#[cfg(windows)]
+pub use seal as seal_large;
+
+#[cfg(not(windows))]
+const LARGE: &[u8] = b"IPanL";
+
+/// A key of its own, made from the other one, because no key should serve two ways of encryption.
+#[cfg(not(windows))]
+fn large_key(folder: &Path) -> Option<[u8; 32]> {
+    static KEY: OnceLock<Option<[u8; 32]>> = OnceLock::new();
+    *KEY.get_or_init(|| stretch(key(folder)?, b"for large files", 1))
+}
+
 /// None if the data is damaged, was changed, or belongs to another account.
 pub fn open(folder: &Path, data: &[u8]) -> Option<Vec<u8>> {
+    #[cfg(not(windows))]
+    if let Some((nonce, body)) = data.strip_prefix(LARGE).and_then(|d| d.split_first_chunk::<12>()) {
+        return system::chacha(&large_key(folder)?, nonce, body, false);
+    }
     open_by(key(folder)?, data)
 }
 
@@ -98,10 +123,36 @@ const SHARED: &[u8] = b"IPanaTV backup 1\n";
 /// How often a password is worked through before it is a key, which makes guessing slow.
 const ROUNDS: u32 = 600_000;
 
+static SALT: OnceLock<[u8; 16]> = OnceLock::new();
+
+/// A key that was made from a password: its salt, how often it was worked through, and the key itself.
+pub type Made = ([u8; 16], u32, [u8; 32]);
+type Known = Vec<(String, Made)>;
+static KNOWN: Mutex<Known> = Mutex::new(Vec::new());
+
+/// The keys that were made from this password so far. They are as secret as the password.
+pub fn made_from(password: &str) -> Vec<Made> {
+    KNOWN.lock().map_or(vec![], |k| k.iter().filter(|k| k.0 == password).map(|k| k.1).collect())
+}
+
+/// Takes in a key that was made before, or by the system, which saves the slow part.
+pub fn know(password: &str, made: Made) {
+    if let Ok(mut known) = KNOWN.lock()
+        && !known.iter().any(|k| k.0 == password && (k.1.0, k.1.1) == (made.0, made.1))
+    {
+        known.truncate(7);
+        known.insert(0, (password.into(), made));
+    }
+}
+
+/// What this device's files are encrypted with, from the last time on. It is only taken up before the first.
+pub fn keep_salt(before: Option<[u8; 16]>) -> [u8; 16] {
+    *SALT.get_or_init(|| before.unwrap_or_else(random::<16>))
+}
+
 /// Encrypts with a password instead of this device's key, for a file that other devices open too.
 pub fn seal_with(password: &str, data: &[u8]) -> Option<Vec<u8>> {
     // The same salt for as long as the app runs, so that the slow part is done once.
-    static SALT: OnceLock<[u8; 16]> = OnceLock::new();
     let salt = SALT.get_or_init(random::<16>);
     let (nonce, mut tag) = (random::<12>(), [0; 16]);
     let body = aes(&slow_key(password, salt, ROUNDS)?, &nonce, &mut tag, data, true)?;
@@ -129,16 +180,11 @@ pub fn open_with(password: &str, data: &[u8]) -> Option<Vec<u8>> {
 
 /// The key of a password. The last few are remembered while the app runs.
 fn slow_key(password: &str, salt: &[u8; 16], rounds: u32) -> Option<[u8; 32]> {
-    type Known = ((String, [u8; 16], u32), [u8; 32]);
-    static KNOWN: Mutex<Vec<Known>> = Mutex::new(Vec::new());
-    let id = (password.to_string(), *salt, rounds);
-    if let Some(k) = KNOWN.lock().ok()?.iter().find(|k| k.0 == id) {
-        return Some(k.1);
+    if let Some(k) = KNOWN.lock().ok()?.iter().find(|k| k.0 == password && (k.1.0, k.1.1) == (*salt, rounds)) {
+        return Some(k.1.2);
     }
     let key = stretch(password.as_bytes(), salt, rounds)?;
-    let mut known = KNOWN.lock().ok()?;
-    known.truncate(7);
-    known.insert(0, (id, key));
+    know(password, (*salt, rounds, key));
     Some(key)
 }
 
@@ -310,6 +356,13 @@ mod system {
             cipher.decrypt_in_place_detached(nonce.into(), &[], &mut out, (&*tag).into()).ok()?;
         }
         Some(out)
+    }
+
+    /// ChaCha20-Poly1305, with the tag behind the text.
+    pub fn chacha(key: &[u8; 32], nonce: &[u8; 12], data: &[u8], encrypt: bool) -> Option<Vec<u8>> {
+        use chacha20poly1305::{ChaCha20Poly1305, aead::Aead};
+        let cipher = ChaCha20Poly1305::new(key.into());
+        if encrypt { cipher.encrypt(nonce.into(), data) } else { cipher.decrypt(nonce.into(), data) }.ok()
     }
 
     /// In hexadecimal.

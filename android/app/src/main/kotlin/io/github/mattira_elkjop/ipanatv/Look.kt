@@ -188,6 +188,7 @@ enum class Icon(shape: String) {
     RECORDINGS("O 12 12 7.5; O 12 12 3.5"),
     SETTINGS("L 4 7 13.5 7; O 16 7 2.5; L 18.5 7 20 7; L 4 17 5.5 17; O 8 17 2.5; L 10.5 17 20 17"),
     PLAY("F 7.5 5.5 18.5 12 7.5 18.5"),
+    INFO("O 12 12 8.8; L 12 11 12 16.5; L 12 7.6 12 7.8"),
     PAUSE("L 8.5 5 8.5 19; L 15.5 5 15.5 19"),
     TICK("L 7.5 12.3 10.7 15.6 16.6 8.8"),
     /** What was on can be watched again. */

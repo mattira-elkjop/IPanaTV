@@ -67,7 +67,15 @@ For Android TV, Google TV, and Android phones and tablets the app is on the same
 The app tells when there is a new version and installs it if you want, also automatically after you close it.
 
 ### Samsung TV (from 2020 or newer)
-An Android phone or tablet puts it on the TV: in IPanaTV there, open **Settings**, **Samsung TV** and follow the three steps. You need a free Samsung account, and both have to be in the same network. This version is new and has less than the others: no recording, no pausing of live TV and no skipping of intros.
+An Android phone or tablet puts it on the TV: in IPanaTV there, open **Settings**, **Samsung TV** and follow the three steps. You need a free Samsung account, and both have to be in the same network.
+
+The first step is the TV's developer mode, which is well hidden:
+1. Open **Apps** on the TV. On newer TVs, where Apps is a tab of the home screen, scroll all the way down and open **App Settings**. On older ones stay in Apps.
+2. Type **12345** with the remote. If it has no number keys, its **123** button shows numbers on the screen.
+3. In the window that opens, turn on **Developer mode** and type the phone's address, which the app shows.
+4. Hold the remote's power button until the TV restarts. Leave developer mode on: turning it off can remove the app.
+
+This version is new and has less than the others: no recording, no pausing of live TV and no skipping of intros.
 
 ### "Windows protected your PC"
 Windows shows this the first time you start a downloaded program that has no paid signature. To open it anyway, choose **More info**, then **Run anyway**.

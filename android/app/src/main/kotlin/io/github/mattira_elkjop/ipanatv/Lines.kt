@@ -28,6 +28,8 @@ class Lines(context: Context, private val height: Float, private val gap: Float 
     var skip: (Int) -> Boolean = { false }
     var press: (Int) -> Unit = {}
     var hold: (Int) -> Unit = {}
+    /** A finger has touched an entry, so far from its right side. Whether that was all, so that it is not pressed. */
+    var tapped: (Int, Float) -> Boolean = { _, _ -> false }
     var moved: (Int) -> Unit = {}
     /** Called at an edge, with -1 to the left and 1 to the right. */
     var edge: (Int) -> Unit = {}
@@ -126,6 +128,8 @@ class Lines(context: Context, private val height: Float, private val gap: Float 
 
     override fun onSizeChanged(w: Int, h: Int, oldW: Int, oldH: Int) {
         if (w != oldW) post { resized() }
+        // What is told above the list takes room from its top. The entries stay where they were.
+        if (touched && oldH > 0 && w == oldW) top = (top + oldH - h).coerceIn(0f, bottom())
         if (cell > 0) top = goal()
     }
 
@@ -200,6 +204,8 @@ class Lines(context: Context, private val height: Float, private val gap: Float 
 
     // A finger, for phones and tablets.
 
+    /** Its room changes because of a finger. */
+    var touched = false
     private var dragged = false
     private val rolls = android.widget.OverScroller(context)
     private fun bottom() = maxOf(0f, ((count + columns - 1) / columns) * step - gap * dp - getHeight())
@@ -209,7 +215,11 @@ class Lines(context: Context, private val height: Float, private val gap: Float 
             return if (n in 0 until count && !skip(n)) n else -1
         }
 
+        /** The finger came down to stop the list, and means none of the entries. */
+        private var stops = false
+
         override fun onDown(e: MotionEvent): Boolean {
+            stops = !rolls.isFinished && abs(rolls.finalY - top) > 2 * dp
             rolls.forceFinished(true)
             return true
         }
@@ -222,18 +232,19 @@ class Lines(context: Context, private val height: Float, private val gap: Float 
         }
 
         override fun onSingleTapUp(e: MotionEvent): Boolean {
+            if (stops) return true
             val n = under(e)
             carry?.let { move ->
                 // It goes to where the finger is, and stays when it is touched itself.
                 if (n == at) move(0) else if (n >= 0) repeat(abs(n - at)) { move(if (n > at) 1 else -1) }
                 return true
             }
-            if (n >= 0) { at = n; requestFocus(); invalidate(); press(n) }
+            if (n >= 0) { at = n; requestFocus(); invalidate(); if (!tapped(n, width - e.x)) press(n) }
             return true
         }
 
         override fun onLongPress(e: MotionEvent) {
-            if (carry == null) under(e).let { if (it >= 0) { performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS); at = it; requestFocus(); invalidate(); hold(it) } }
+            if (carry == null && !stops) under(e).let { if (it >= 0) { performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS); at = it; requestFocus(); invalidate(); hold(it) } }
         }
 
         override fun onScroll(from: MotionEvent?, e: MotionEvent, x: Float, y: Float): Boolean {

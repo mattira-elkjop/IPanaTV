@@ -142,7 +142,7 @@ What AVPlay can and cannot do:
 
 #### Getting it to people
 Easier than thought at first, by what others do (December 2026, read and not tried):
-- **Without the store**: free installers do the hard part. The user turns on developer mode on the TV (Apps, type 12345), enters the address of the phone or computer, restarts the TV, and presses Install on the phone or computer. The installer finds the TV and makes its certificate, which mostly takes a free Samsung account
+- **Without the store**: free installers do the hard part. The user turns on developer mode on the TV (Apps, and App Settings at the bottom of it on newer TVs, type 12345), enters the address of the phone or computer, restarts the TV, and presses Install on the phone or computer. The installer finds the TV and makes its certificate, which mostly takes a free Samsung account
   - [Apps2Samsung](https://github.com/Apps2Samsung/Apps2Samsung): Windows, macOS, Linux and Android phones, for TVs from 2015 on. It installs from a catalogue, a file, or a GitHub repository given as a source. Its [catalogue](https://github.com/Apps2Samsung/tizen-community-packages) takes open source apps by a pull request
   - [TV Installer](https://github.com/sunic007/tvinstaller): an Android phone alone, and a reminder before the certificate ends. Small and new
   - [TizenBrew](https://github.com/reisxd/TizenBrew): a host on the TV that loads web apps from the network, which then update by themselves. But the code is fetched anew, outside our control, and updates of the host have broken it. Not the first choice

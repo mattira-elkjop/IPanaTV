@@ -1,6 +1,7 @@
 //! Age ratings and scores from public film databases, for the title that the user stays on. Off unless
 //! turned on, because it sends the names of those titles. Both services want a free key of the user's own:
-//! TMDB for the age ratings of each country, OMDb for the scores of IMDb and Rotten Tomatoes.
+//! TMDB for the age ratings of each country, OMDb for the scores of IMDb and Rotten Tomatoes and for the
+//! age ratings of single episodes.
 use crate::accounts::escape;
 use crate::finder::{self, About};
 use crate::wiki;
@@ -57,6 +58,10 @@ impl Look {
     fn wants_scores(&self) -> bool {
         self.scores && !self.omdb.is_empty()
     }
+    /// The only source for the ages of single episodes is the one of the scores.
+    fn wants_episodes(&self) -> bool {
+        self.ages && self.wants_scores()
+    }
 }
 
 /// What is known of a film or series.
@@ -70,6 +75,9 @@ pub struct Rated {
     pub tomatoes: String,
     /// The score of each episode at IMDb, by season and number.
     pub seasons: BTreeMap<u16, BTreeMap<u16, String>>,
+    /// The age rating of an episode in the United States, by season and number, and when it was asked for.
+    /// Empty if it has none. Other countries rate whole series only.
+    pub episodes: BTreeMap<u16, BTreeMap<u16, (String, i64)>>,
     /// What IMDb calls it.
     id: String,
     /// When each was asked for.
@@ -82,24 +90,25 @@ impl Rated {
     /// What there is to say about it. `place` is that of an episode, and `own` what the provider tells.
     pub fn facts(&self, look: &Look, region: &str, place: Option<(u16, u16)>, own: &str) -> Vec<String> {
         let mut out = vec![];
+        let whole = if place.is_some() { " for the series" } else { "" };
+        let abroad = |c: &str| if c == region { String::new() } else { format!(" in {}", country(c)) };
         if look.ages {
-            let other = || OTHERS.iter().find_map(|c| self.ages.get_key_value(*c)).or_else(|| self.ages.iter().next());
-            out.extend(match self.ages.get(region) {
-                Some(age) => Some(format!("Rated {age}")),
-                None => match other() {
-                    Some((c, age)) => Some(format!("Rated {age} in {}", country(c))),
-                    None if is_rating(own) => Some(format!("Rated {own} by your provider")),
-                    None => None,
-                },
+            if let Some((age, _)) = place.and_then(|p| self.episode(p)).filter(|e| !e.0.is_empty()) {
+                out.push(format!("Rated {age}{}", abroad("US")));
+            }
+            let any = self.ages.get_key_value(region).or_else(|| OTHERS.iter().find_map(|c| self.ages.get_key_value(*c))).or_else(|| self.ages.iter().next());
+            out.extend(match any {
+                Some((c, age)) => Some(format!("Rated {age}{}{whole}", abroad(c))),
+                None if is_rating(own) => Some(format!("Rated {own}{whole} by your provider")),
+                None => None,
             });
         }
         if look.scores {
-            match place.map(|(s, n)| self.seasons.get(&s).and_then(|e| e.get(&n))) {
-                Some(Some(score)) => out.push(format!("IMDb {score}")),
-                // Better that of the whole series than none, if it says so.
-                Some(None) if !self.imdb.is_empty() => out.push(format!("IMDb {} for the series", self.imdb)),
-                None if !self.imdb.is_empty() => out.push(format!("IMDb {}", self.imdb)),
-                _ => {}
+            if let Some(score) = place.and_then(|(s, n)| self.seasons.get(&s)?.get(&n)) {
+                out.push(format!("IMDb {score}"));
+            }
+            if !self.imdb.is_empty() {
+                out.push(format!("IMDb {}{whole}", self.imdb));
             }
             if place.is_none() && !self.tomatoes.is_empty() {
                 out.push(format!("Rotten Tomatoes {}", self.tomatoes.replace('%', " %")));
@@ -108,12 +117,34 @@ impl Rated {
         out
     }
 
-    fn lacks(&self, look: &Look, season: Option<u16>) -> bool {
-        let old = |at: i64| now() - at > OLD;
-        look.wants_ages() && old(self.aged) || look.wants_scores() && (old(self.scored) || self.lacks_season(season))
+    fn episode(&self, (season, number): (u16, u16)) -> Option<&(String, i64)> {
+        self.episodes.get(&season)?.get(&number)
     }
-    fn lacks_season(&self, season: Option<u16>) -> bool {
-        season.is_some_and(|s| !self.id.is_empty() && now() - self.counted.get(&s).copied().unwrap_or(0) > OLD)
+
+    /// What is still looked for or was not found, for whoever wonders why `facts` doesn't tell it.
+    pub fn sought(&self, look: &Look, place: Option<(u16, u16)>, own: &str, waits: bool) -> Vec<String> {
+        let mut gone = vec![];
+        if look.wants_ages() && self.ages.is_empty() && !is_rating(own) && place.and_then(|p| self.episode(p)).is_none_or(|e| e.0.is_empty()) {
+            gone.push(("age rating", self.aged));
+        }
+        let score = place.and_then(|(s, n)| self.seasons.get(&s)?.get(&n)).is_some() || !self.imdb.is_empty() || place.is_none() && !self.tomatoes.is_empty();
+        if look.wants_scores() && !score {
+            gone.push(("scores", self.scored));
+        }
+        let names = |asked: Option<bool>, word: &str| gone.iter().filter(|g| asked.is_none_or(|a| a == (g.1 > 0))).map(|g| g.0).collect::<Vec<_>>().join(word);
+        let told = if waits { vec![("Looking for ", names(None, " and "), "…")] } else { vec![("No ", names(Some(true), " or "), " found"), ("Couldn't look up ", names(Some(false), " and "), "")] };
+        told.into_iter().filter(|t| !t.1.is_empty()).map(|(a, b, c)| format!("{a}{b}{c}")).collect()
+    }
+
+    fn lacks(&self, look: &Look, place: Option<(u16, u16)>) -> bool {
+        let old = |at: i64| now() - at > OLD;
+        look.wants_ages() && old(self.aged) || look.wants_scores() && (old(self.scored) || self.lacks_season(place)) || look.wants_episodes() && self.lacks_episode(place)
+    }
+    fn lacks_episode(&self, place: Option<(u16, u16)>) -> bool {
+        place.is_some_and(|p| !self.id.is_empty() && self.episode(p).is_none_or(|e| e.0.is_empty() && now() - e.1 > OLD))
+    }
+    fn lacks_season(&self, place: Option<(u16, u16)>) -> bool {
+        place.is_some_and(|(s, _)| !self.id.is_empty() && now() - self.counted.get(&s).copied().unwrap_or(0) > OLD)
     }
 }
 
@@ -156,6 +187,12 @@ pub fn read_scores(json: &[u8], about: Option<&About>) -> Option<(String, String
     Some((score(&v["imdbRating"]), tomatoes.into(), v["imdbID"].as_str().unwrap_or("").into()))
 }
 
+/// The age rating in an answer about one episode, or nothing.
+pub fn read_age(json: &[u8]) -> String {
+    let v: Value = serde_json::from_slice(json).unwrap_or_default();
+    v["Rated"].as_str().map(str::trim).filter(|a| is_rating(a)).unwrap_or("").into()
+}
+
 /// The scores of a season's episodes, by number.
 pub fn read_season(json: &[u8]) -> Option<BTreeMap<u16, String>> {
     let v: Value = serde_json::from_slice(json).ok()?;
@@ -169,8 +206,8 @@ pub struct Ask {
     pub about: About,
     /// The number at TMDB, if the provider tells it, or 0.
     pub tmdb: u64,
-    /// The season of the episode that is looked at.
-    pub season: Option<u16>,
+    /// The season and number of the episode that is looked at.
+    pub place: Option<(u16, u16)>,
 }
 
 impl Ask {
@@ -209,8 +246,8 @@ fn fetch(ask: &Ask, look: &Look, had: &mut Rated) -> Problem {
             Err(e) => problem = refused(e, NO_TMDB),
         }
     }
+    let link = |rest: String| format!("{}/?apikey={}&{rest}", server("https://www.omdbapi.com"), escape(&look.omdb));
     if look.wants_scores() {
-        let link = |rest: String| format!("{}/?apikey={}&{rest}", server("https://www.omdbapi.com"), escape(&look.omdb));
         if now() - had.scored > OLD {
             match scores(ask, &had.id, &link) {
                 Ok(found) => {
@@ -225,7 +262,7 @@ fn fetch(ask: &Ask, look: &Look, had: &mut Rated) -> Problem {
                 Err(e) => problem = refused(e, NO_OMDB).or(problem),
             }
         }
-        if let Some(s) = ask.season.filter(|s| had.lacks_season(Some(*s))) {
+        if let Some((s, _)) = ask.place.filter(|p| had.lacks_season(Some(*p))) {
             match net::fetch_bytes(&link(format!("i={}&Season={s}", escape(&had.id)))) {
                 Ok(answer) => {
                     had.counted.insert(s, now());
@@ -235,6 +272,12 @@ fn fetch(ask: &Ask, look: &Look, had: &mut Rated) -> Problem {
                 }
                 Err(e) => problem = refused(e, NO_OMDB).or(problem),
             }
+        }
+    }
+    if look.wants_episodes() && let Some((s, n)) = ask.place.filter(|p| had.lacks_episode(Some(*p))) {
+        match net::fetch_bytes(&link(format!("i={}&Season={s}&Episode={n}", escape(&had.id)))) {
+            Ok(answer) => drop(had.episodes.entry(s).or_default().insert(n, (read_age(&answer), now()))),
+            Err(e) => problem = refused(e, NO_OMDB).or(problem),
         }
     }
     problem
@@ -288,8 +331,8 @@ struct Job {
 struct State {
     had: Option<Arc<Rated>>,
     waits: bool,
-    /// The seasons it was asked for, so that a failure is not repeated at once.
-    tried: HashSet<Option<u16>>,
+    /// The episodes it was asked for, so that a failure is not repeated at once.
+    tried: HashSet<Option<(u16, u16)>>,
 }
 
 pub struct Ratings {
@@ -309,7 +352,7 @@ impl Ratings {
             let id = job.ask.id(&job.look);
             let path = info::file(&id);
             let mut rated: Rated = info::load(&path).unwrap_or_default();
-            let ask = !job.saved && rated.lacks(&job.look, job.ask.season);
+            let ask = !job.saved && rated.lacks(&job.look, job.ask.place);
             let mut problem = None;
             if ask {
                 let before = rated.clone();
@@ -360,10 +403,10 @@ impl Ratings {
         }
         let state = self.known.entry(what.id(look)).or_default();
         let first = state.had.is_none();
-        let lacks = || state.had.as_ref().is_some_and(|h| h.lacks(look, what.season));
-        if !state.waits && (first || ask && !state.tried.contains(&what.season) && lacks()) {
+        let lacks = || state.had.as_ref().is_some_and(|h| h.lacks(look, what.place));
+        if !state.waits && (first || ask && !state.tried.contains(&what.place) && lacks()) {
             if !first {
-                state.tried.insert(what.season);
+                state.tried.insert(what.place);
             }
             state.waits = self.jobs.send(Job { ask: what.clone(), look: look.clone(), saved: first }).is_ok();
         }

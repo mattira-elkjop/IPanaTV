@@ -61,6 +61,9 @@ class Images(private val folder: File, private val ready: () -> Unit) {
     /** Those that could not be loaded get another chance. */
     fun again() = missing.clear()
 
+    /** What became of looking for a cover elsewhere, if there is none. */
+    fun sought(url: String) = if ('\n' !in url || resting) "" else if (url in missing) "No cover found" else if (url in asked) "Looking for a cover…" else ""
+
     fun get(url: String): Bitmap? {
         if (url.isEmpty()) return null
         known.get(url)?.let { return it }

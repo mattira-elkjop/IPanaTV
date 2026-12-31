@@ -117,8 +117,8 @@ class SamsungPage(private val activity: Activity, private val room: Room) {
         val own = Handover.own()
         val text = room.page(18f)
         if (own == null) { text.text = "This phone isn't connected to your home network. Turn on Wi-Fi, then come back here."; return }
-        val before = "On the TV:\n\n1. Open Apps.\n2. Type 12345 with the remote. If it has no numbers, open the numbers on the screen with its 123 button.\n3. Turn on Developer mode, and type this phone's address there:\n\n"
-        val after = "\n\n4. Choose OK.\n5. Hold the power button on the remote until the TV restarts. Turning it off and on is not enough.\n\nThen go back and find your TV. If this phone gets another address later, do this again with the new one."
+        val before = "On the TV:\n\n1. Open Apps. If it is part of the home screen, as on newer TVs, scroll all the way down and open App Settings.\n2. Type 12345 with the remote. If it has no numbers, open the numbers on the screen with its 123 button. A window for developer mode opens.\n3. Turn on Developer mode, and type this phone's address there:\n\n"
+        val after = "\n\n4. Choose OK.\n5. Hold the power button on the remote until the TV restarts. Turning it off and on is not enough.\n\nLeave developer mode on afterwards: turning it off can remove the app from the TV.\n\nThen go back and find your TV. If this phone gets another address later, do this again with the new one."
         text.text = SpannableString(before + own + after).apply { setSpan(RelativeSizeSpan(2f), before.length, before.length + own.length, 0) }
     }
 

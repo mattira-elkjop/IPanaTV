@@ -202,6 +202,8 @@ struct App {
     scroll_to: Option<usize>,
     /// The row to bring to the top of the list.
     jump: Option<usize>,
+    /// An episode was chosen since the series was opened.
+    picked: bool,
     group_search: String,
     status: String,
     /// The page of the settings that is open instead of the lists.
@@ -383,6 +385,7 @@ impl App {
             seasons: vec![],
             seasons_at: None,
             jump: None,
+            picked: false,
             entered: None,
             extras: Default::default(),
             after: Default::default(),
@@ -868,6 +871,7 @@ impl App {
                 let search = std::mem::take(&mut self.search);
                 self.back = Some((self.view.clone(), search, self.selected));
                 self.entered = Some(Instant::now());
+                self.picked = false;
                 self.view = View::Show(show);
                 self.update_rows();
                 self.to_next(show);
@@ -938,6 +942,7 @@ impl App {
                 if self.selected != Some(row) {
                     self.programme = None;
                 }
+                self.picked = true;
                 self.selected = Some(row).filter(|r| *r < self.rows.len());
                 if let Some(Row::Aired(n)) = self.rows.get(row) {
                     // That programme is what it tells about.

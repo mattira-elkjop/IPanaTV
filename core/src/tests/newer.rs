@@ -328,7 +328,18 @@ fn ages_and_scores_are_read() {
     let look = Look { ages: true, scores: true, ..Default::default() };
     assert_eq!(rated.facts(&look, "FI", None, "PG"), ["Rated K-12", "IMDb 7.8", "Rotten Tomatoes 91 %"]);
     assert_eq!(rated.facts(&look, "NO", None, "")[0], "Rated PG-13 in the United States");
-    assert_eq!(rated.facts(&look, "FI", Some((1, 1)), "")[1..], ["IMDb 8.1"]);
+    assert_eq!(rated.facts(&look, "FI", Some((1, 1)), ""), ["Rated K-12 for the series", "IMDb 8.1", "IMDb 7.8 for the series"]);
+    rated.episodes = [(1, [(1, ("TV-14".to_string(), 1)), (2, (String::new(), 1))].into())].into();
+    assert_eq!(rated.facts(&look, "FI", Some((1, 1)), "")[..2], ["Rated TV-14 in the United States", "Rated K-12 for the series"]);
+    assert_eq!(rated.facts(&look, "US", Some((1, 1)), "")[..2], ["Rated TV-14", "Rated PG-13 for the series"]);
+    assert_eq!((ratings::read_age(br#"{"Rated":"TV-MA"}"#), ratings::read_age(br#"{"Rated":"N/A"}"#), ratings::read_age(b"?")), ("TV-MA".to_string(), String::new(), String::new()));
+    // What is still looked for, wasn't found or couldn't be asked is told too, but nothing that is not wanted.
+    let keyed = Look { omdb: "k".into(), ..look.clone() };
+    let none = Rated::default();
+    assert_eq!(none.sought(&keyed, None, "", true), ["Looking for age rating and scores…"]);
+    assert_eq!(none.sought(&keyed, None, "", false), ["Couldn't look up age rating and scores"]);
+    assert_eq!((none.sought(&look, None, "", true), none.sought(&look, None, "16", true)), (vec!["Looking for age rating…".to_string()], vec![]));
+    assert!(none.sought(&Look::default(), None, "", true).is_empty() && rated.sought(&keyed, Some((1, 2)), "", true).is_empty());
     assert_eq!(rated.facts(&look, "FI", Some((1, 2)), "")[1..], ["IMDb 7.8 for the series"]);
     assert_eq!(Rated::default().facts(&look, "FI", None, "16"), ["Rated 16 by your provider"]);
     assert!(Rated::default().facts(&look, "FI", None, "N/A").is_empty() && rated.facts(&Look::default(), "FI", None, "16").is_empty());
@@ -348,6 +359,7 @@ pub fn ages_and_scores_are_asked_for() {
             l if l.starts_with("/3/search/tv") => r#"{"results":[{"id":1,"name":"Alexandra"},{"id":4,"name":"Alex","first_air_date":"2019-01-01"}]}"#.into(),
             l if l.starts_with("/3/tv/4?") => r#"{"external_ids":{"imdb_id":"tt4"},"content_ratings":{"results":[{"iso_3166_1":"FI","rating":"12"}]}}"#.into(),
             l if l.starts_with("/3/tv/99?") => return Err(404),
+            l if l.contains("i=tt4&Season=1&Episode=2") => r#"{"Rated":"TV-14","Response":"True"}"#.into(),
             l if l.contains("i=tt4&Season=1") => r#"{"Episodes":[{"Episode":"2","imdbRating":"8.4"}]}"#.into(),
             l if l.contains("i=tt4") => r#"{"Title":"Whatever","Year":"2019–","imdbRating":"7.1","imdbID":"tt4","Response":"True"}"#.into(),
             l if l.contains("t=Alex&type=series") => r#"{"Title":"Alex","Year":"2019–2022","imdbRating":"7.1","imdbID":"tt4","Response":"True"}"#.into(),
@@ -355,7 +367,7 @@ pub fn ages_and_scores_are_asked_for() {
         })
     });
     unsafe { std::env::set_var("IPANATV_FINDER", &server) };
-    let ask = |tmdb: u64, season| Ask { about: About::show("Alex").unwrap(), tmdb, season };
+    let ask = |tmdb: u64, place| Ask { about: About::show("Alex").unwrap(), tmdb, place };
     let look = |ages: &str, scores: &str| Look { ages: true, scores: true, tmdb: ages.into(), omdb: scores.into() };
     let mut r = Ratings::new(|| ());
     let get = |r: &mut Ratings, ask: &Ask, look: &Look, may: bool| {
@@ -375,14 +387,14 @@ pub fn ages_and_scores_are_asked_for() {
     get(&mut r, &ask(0, None), &look("good", "good"), false);
     assert!(asked.lock().unwrap().is_empty());
     // The provider's number is wrong here, so the name is looked for.
-    let found = get(&mut r, &ask(99, Some(1)), &look("good", "good"), true);
-    assert_eq!(found.facts(&look("good", "good"), "FI", Some((1, 2)), ""), ["Rated 12", "IMDb 8.4"]);
-    // Each is asked once: the wrong number, the name, the title, its scores and the season.
-    assert_eq!(asked.lock().unwrap().len(), 5, "{:?}", asked.lock().unwrap());
-    get(&mut r, &ask(99, Some(1)), &look("good", "good"), true);
+    let found = get(&mut r, &ask(99, Some((1, 2))), &look("good", "good"), true);
+    assert_eq!(found.facts(&look("good", "good"), "FI", Some((1, 2)), ""), ["Rated TV-14 in the United States", "Rated 12 for the series", "IMDb 8.4", "IMDb 7.1 for the series"]);
+    // Each is asked once: the wrong number, the name, the title, its scores, the season and the episode.
+    assert_eq!(asked.lock().unwrap().len(), 6, "{:?}", asked.lock().unwrap());
+    get(&mut r, &ask(99, Some((1, 2))), &look("good", "good"), true);
     let mut again = Ratings::new(|| ());
-    get(&mut again, &ask(0, Some(1)), &look("good", "good"), true);
-    assert_eq!(asked.lock().unwrap().len(), 5);
+    get(&mut again, &ask(0, Some((1, 2))), &look("good", "good"), true);
+    assert_eq!(asked.lock().unwrap().len(), 6);
     // Nothing but the name and the user's own key goes out.
     assert!(asked.lock().unwrap().iter().all(|a| !a.contains("h.test") && !a.contains("password")));
     // With one of the two keys only, and with one that is refused.
@@ -392,6 +404,7 @@ pub fn ages_and_scores_are_asked_for() {
     info::forget();
     let mut r = Ratings::new(|| ());
     assert!(get(&mut r, &ask(0, None), &look("bad", ""), true).ages.is_empty() && r.problem.unwrap().contains("TMDB"));
+    assert_eq!(get(&mut r, &ask(0, None), &look("bad", ""), true).sought(&look("bad", ""), None, "", false), ["Couldn't look up age rating"]);
     let before = asked.lock().unwrap().len();
     get(&mut r, &ask(0, None), &look("bad", ""), true);
     assert_eq!(asked.lock().unwrap().len(), before, "a refused key is tried again and again");
@@ -533,4 +546,21 @@ pub fn begins_with_the_last_channel() {
     tv.lib.toggle_lock(&group);
     tv.lib.lock();
     assert!(tv.first_channel().is_none());
+}
+
+/// A touch chooses films and episodes first, and an opened series tells about itself.
+pub fn what_a_touch_starts() {
+    afresh();
+    let mut tv = Tv::default();
+    let list = format!("{}#EXTINF:-1 group-title=\"TV\",Channel\nhttp://h.test/live/u/p/9.ts\n", series(&[(1, "Alex S01E01"), (2, "Alex S01E02")]).trim_end().to_string() + "\n");
+    tv.lib = library(&list);
+    tv.go(Place::Series);
+    assert!(!tv.starts(0) && tv.about_opened(false).title.is_empty());
+    assert!(matches!(tv.press(0), Some(Then::Opened(_))));
+    let at = tv.lib.rows.iter().position(|r| !r.is_heading()).unwrap();
+    assert!(tv.starts(at) && !tv.starts(99));
+    assert_eq!((tv.about_opened(false).title.as_str(), tv.about(at, false).title.as_str() != "Alex"), ("Alex", true));
+    tv.leave_show();
+    tv.go(Place::Live);
+    assert!(!tv.lib.rows.is_empty() && !tv.starts(0));
 }

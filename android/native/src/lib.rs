@@ -468,13 +468,14 @@ export! {
 export! {
     /// What a row says: key, number, title, beside it, at the right, below, how far in thousandths,
     /// favourite, new, whether there is room for a picture, its address, watched to the end, and what
-    /// its cover says at the corner. Null while the core is busy.
+    /// its cover says at the corner, whether the provider keeps what it shows, and whether it starts a film,
+    /// an episode or a recording. Null while the core is busy.
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_row(env, n: jint) -> jstring, or NOTHING, {
         let row = quickly(|tv| {
             let l = tv.line(row_from(n))?;
             let part = l.part.map_or(String::new(), |p| ((p * 1000.0) as i32).to_string());
             let logo = l.logo.as_deref().map_or(String::new(), |own| tv.picture(row_from(n), own));
-            Some(fields([&tv.key_at(row_from(n)), &l.number, &l.title, &l.sub, &l.end, l.text.as_deref().unwrap_or(""), &part, yes(l.star == Some(true)), yes(l.new), yes(l.logo.is_some()), &logo, yes(l.done), &l.badge, yes(l.keeps)]))
+            Some(fields([&tv.key_at(row_from(n)), &l.number, &l.title, &l.sub, &l.end, l.text.as_deref().unwrap_or(""), &part, yes(l.star == Some(true)), yes(l.new), yes(l.logo.is_some()), &logo, yes(l.done), &l.badge, yes(l.keeps), yes(tv.starts(row_from(n)))]))
         });
         match row {
             Some(row) => give(&env, &row.unwrap_or_default()),
@@ -489,11 +490,11 @@ fn about(env: &JNIEnv, a: About) -> jstring {
 }
 
 export! {
-    /// What a title is about: title, facts, text, whether more is on its way, and how far a programme
-    /// has come in thousandths. The provider may be asked, so only when the user stays on the title.
+    /// What a title is about, or the open series if the row is less than nothing: title, facts, text,
+    /// whether more is on its way, and how far a programme has come in thousandths. The provider may be asked, so only when the user stays on the title.
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_about(env, row: jint, key: JString, whole: jboolean) -> jstring, or NOTHING, {
         let key = text(&mut env, &key);
-        about(&env, with(|tv| { let row = tv.meant(row_from(row), &key); tv.about(row, whole != 0) }))
+        about(&env, with(|tv| if row < 0 { tv.about_opened(whole != 0) } else { let row = tv.meant(row_from(row), &key); tv.about(row, whole != 0) }))
     }
 }
 
@@ -1186,7 +1187,7 @@ export! {
         let all = with(|tv| {
             let (what, row) = tv.synced(&key).map_or((0, 0), |(c, row)| (c.lists as i32 + 2 * c.settings as i32 + 4 * c.accounts as i32, row as i32));
             tv.share(|| ());
-            [tv.sync.waits() as i32, what, row]
+            [(tv.sync.waits() || tv.is_resumed()) as i32, what, row]
         });
         numbers(&env, &all)
     }

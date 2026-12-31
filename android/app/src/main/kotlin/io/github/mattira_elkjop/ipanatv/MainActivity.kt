@@ -578,6 +578,13 @@ class MainActivity : Activity(), Around {
     private lateinit var columns: LinearLayout
     /** Everything beside the categories. */
     private lateinit var body: LinearLayout
+    /** By touch, what can be done with the chosen title: below what is told about it. */
+    private lateinit var offer: LinearLayout
+    private lateinit var info: View
+    /** The user has chosen a title in this list. Until then an opened series tells about itself. */
+    private var picked = false
+    private var shownList = ""
+    private fun telling() = series.isNotEmpty() && !picked
     /** The name of what is shown and the room for the picture, in one column. */
     private lateinit var head: TextView
     private lateinit var stage: View
@@ -629,13 +636,18 @@ class MainActivity : Activity(), Around {
             list = Lines(context, ROW, 2f, ::drawRow)
             details = object : View(context) {
                 override fun onDraw(c: Canvas) = drawDetails(c, width.toFloat())
-            }.apply { visibility = View.GONE }
+            }.apply {
+                visibility = View.GONE
+                if (touch) setOnClickListener { tellAll() }
+            }
             search = searchField()
             guide = Timeline(context, look, ::drawChannel).apply { visibility = View.GONE }
             phoneSlot = FrameLayout(this@MainActivity)
             empty = label("", 17f, look.muted).apply { setPadding(px(8), px(10), 0, 0); visibility = View.GONE }
             purpose = label("", 16f, look.muted).apply { setPadding(px(14), px(6), px(14), px(2)); setLines(2); ellipsize = android.text.TextUtils.TruncateAt.END; visibility = View.GONE }
             star = starButton()
+            info = infoButton()
+            offer = LinearLayout(context).apply { setPadding(px(8), px(4), px(8), px(8)); visibility = View.GONE }
             head = label("", 21f).apply { setPadding(px(10), px(10), px(10), px(10)); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END; setOnClickListener { headed() } }
             stage = View(context)
             body = LinearLayout(context).apply {
@@ -643,6 +655,7 @@ class MainActivity : Activity(), Around {
                 addView(title, LinearLayout.LayoutParams(MATCH_PARENT, px(38)))
                 addView(search, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = px(8) })
                 addView(details, LinearLayout.LayoutParams(MATCH_PARENT, px(DETAILS)))
+                addView(offer, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
                 addView(empty, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
                 addView(phoneSlot, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = px(18); leftMargin = px(8) })
                 addView(list, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
@@ -667,7 +680,8 @@ class MainActivity : Activity(), Around {
             columns.addView(sideColumn, LinearLayout.LayoutParams(px(226), MATCH_PARENT).apply { leftMargin = px(if (touch) RAIL else 6) })
             columns.addView(FrameLayout(context).apply {
                 addView(body, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-                addView(star, FrameLayout.LayoutParams(px(STAR), px(STAR), Gravity.TOP or Gravity.END))
+                addView(star, FrameLayout.LayoutParams(px(STAR), px(STAR), Gravity.TOP or Gravity.END).apply { rightMargin = px(STAR + 4) })
+                addView(info, FrameLayout.LayoutParams(px(STAR), px(STAR), Gravity.TOP or Gravity.END))
             }, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f).apply { leftMargin = px(14) })
             addView(FrameLayout(context).apply {
                 addView(columns, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
@@ -679,7 +693,7 @@ class MainActivity : Activity(), Around {
         lists = root.getChildAt(0)
         railed(false)
         rail.setOnFocusChangeListener { _, on -> if (on) railed(true) }
-        for (v in listOf(side, list, guide, search, star)) {
+        for (v in listOf(side, list, guide, search, star, info)) {
             val before = v.onFocusChangeListener
             v.setOnFocusChangeListener { of, on ->
                 before?.onFocusChange(of, on)
@@ -721,6 +735,17 @@ class MainActivity : Activity(), Around {
         list.hold = { n ->
             val more = settings?.getOrNull(n)?.more ?: ""
             if (more.isEmpty()) openMenu(if (settings == null) row(n) else null, -1) else { hint(more, 60_000); explained = hint }
+        }
+        list.tapped = tapped@{ n, right ->
+            val r = row(n)
+            // Without what is told above there is nothing to choose it for.
+            if (settings != null || r?.starts != true || said[5].isEmpty() || player != null) return@tapped false
+            if (!covers && right < PLAYS * dp) return@tapped false
+            // Touched once more it makes room for the list again.
+            if (narrow && series.isEmpty() && offer.visibility == View.VISIBLE && chosen == n) return@tapped true.also { unpick() }
+            chosen = n
+            moved(n)
+            true
         }
         list.edge = { if (it < 0) side.requestFocus() else if (settings == null) toStar() }
         list.moved = ::moved
@@ -863,6 +888,7 @@ class MainActivity : Activity(), Around {
             look.icon(c, if (loved == 1) Icon.STAR_FULL else Icon.STAR, r.centerX(), r.centerY(), 25f, if (loved == 1 || isFocused) look.accentLine else look.muted)
         }
         override fun onKeyDown(code: Int, event: KeyEvent): Boolean {
+            if (code == KeyEvent.KEYCODE_DPAD_RIGHT && info.visibility == View.VISIBLE) return true.also { info.requestFocus() }
             if (code != KeyEvent.KEYCODE_DPAD_LEFT && code != KeyEvent.KEYCODE_DPAD_DOWN) return code == KeyEvent.KEYCODE_DPAD_RIGHT || code == KeyEvent.KEYCODE_DPAD_UP || super.onKeyDown(code, event)
             if (event.repeatCount == 0) into()
             return true
@@ -882,7 +908,44 @@ class MainActivity : Activity(), Around {
     }
 
     private fun toStar() {
-        if (star.visibility == View.VISIBLE) star.requestFocus()
+        if (star.visibility == View.VISIBLE) star.requestFocus() else if (info.visibility == View.VISIBLE) info.requestFocus()
+    }
+
+    /** The row that was touched last. */
+    private var chosen = -1
+    private fun unpick() {
+        picked = false
+        offered()
+    }
+
+    /** Opens the page with everything about what is told above the list. */
+    private fun tellAll() = if (guiding) openAbout(here, "", guide.start) else openAbout(if (telling()) -1 else here, row(here)?.key ?: "", 0)
+
+    /** Beside the star: all there is to tell about the chosen title. */
+    private fun infoButton() = object : View(this) {
+        private val r = RectF()
+        override fun onDraw(c: Canvas) {
+            r.set(0f, 0f, width.toFloat(), height.toFloat())
+            if (isFocused) {
+                look.fill(c, r, look.raised, 9f)
+                look.frame(c, r, look.accentLine, 2f, 9f)
+            }
+            look.icon(c, Icon.INFO, r.centerX(), r.centerY(), 25f, if (isFocused) look.accentLine else look.muted)
+        }
+        override fun onKeyDown(code: Int, event: KeyEvent): Boolean {
+            if (code == KeyEvent.KEYCODE_DPAD_LEFT && star.visibility == View.VISIBLE) return true.also { star.requestFocus() }
+            if (code != KeyEvent.KEYCODE_DPAD_LEFT && code != KeyEvent.KEYCODE_DPAD_DOWN) return code == KeyEvent.KEYCODE_DPAD_RIGHT || code == KeyEvent.KEYCODE_DPAD_UP || super.onKeyDown(code, event)
+            if (event.repeatCount == 0) into()
+            return true
+        }
+    }.apply {
+        isFocusable = true
+        isFocusableInTouchMode = false
+        defaultFocusHighlightEnabled = false
+        contentDescription = "About this title"
+        visibility = View.GONE
+        setOnFocusChangeListener { v, _ -> v.invalidate() }
+        setOnClickListener { tellAll() }
     }
 
     /** What the star stands for has changed: 1 is a favourite, and -1 has no star. */
@@ -891,6 +954,9 @@ class MainActivity : Activity(), Around {
         star.contentDescription = if (series.isEmpty()) "Favourite" else "Favourite series"
         star.visibility = if (now >= 0 && settings == null && !guiding && player == null && places[0] != SEARCH && (series.isNotEmpty() || details.visibility == View.VISIBLE)) View.VISIBLE else View.GONE
         star.invalidate()
+        info.visibility = if (!touch && settings == null && !guiding && player == null && list.count > 0 && details.visibility == View.VISIBLE) View.VISIBLE else View.GONE
+        // A series keeps its star in the corner where there is nothing else.
+        (star.layoutParams as? FrameLayout.LayoutParams)?.let { val room = if (info.visibility == View.VISIBLE) px(STAR + 4) else 0; if (it.rightMargin != room) { it.rightMargin = room; star.layoutParams = it } }
     }
 
     private fun searchField() = EditText(this).apply {
@@ -948,10 +1014,14 @@ class MainActivity : Activity(), Around {
         if (!built || settings != null || watching) return
         val (at, key) = here to (if (guiding) "" else row(here)?.key ?: "")
         val start = if (guiding) guide.start else 0
-        later({ Triple(if (guiding) Core.programme(at, start) else Core.about(at, key, false), Core.news(), Core.starred(at)) }) { (text, count, loved) ->
-            if (!built || settings != null || at != here || guiding && start != guide.start) return@later
+        val whole = telling()
+        later({ Triple(if (guiding) Core.programme(at, start) else Core.about(if (whole) -1 else at, key, false), Core.news(), Core.starred(at)) }) { (text, count, loved) ->
+            if (!built || settings != null || at != here || whole != telling() || guiding && start != guide.start) return@later
             starred(loved)
-            about = About(text)
+            offered()
+            // What is on the device is there in a moment. Until then it doesn't say that it looks for more.
+            val new = About(text)
+            if (!new.waiting || times > 0) about = new
             details.invalidate()
             if (count != news) {
                 // The names of episodes, for example, have come.
@@ -959,7 +1029,7 @@ class MainActivity : Activity(), Around {
                 rows.evictAll()
                 list.invalidate()
             }
-            if (about!!.waiting && times < 60) {
+            if (new.waiting && times < 60) {
                 main.removeCallbacks(resting)
                 main.postDelayed({ if (at == here) ask(times + 1) }, if (times < 5) 80 else 300)
             }
@@ -1061,7 +1131,7 @@ class MainActivity : Activity(), Around {
                     if (text.compoundDrawables[1] == null) above(text, f[3])
                     text.text = "On your phone or PC, open\n\n${f[2]}\n\nand enter\n\n${f[1]}\n\nIPanaTV only sees its own encrypted files in your Google Drive. This page closes when you are done."
                 }
-                "failed" -> { (text.parent as? LinearLayout)?.removeViewAt(1); text.text = "Google sign-in failed: ${f[1]}\n\nPress Back, and try again."; return@later }
+                "failed" -> { (text.parent as? LinearLayout)?.run { removeViews(1, childCount - 1) }; text.text = "Google sign-in failed: ${f[1]}\n\nPress Back, and try again."; return@later }
                 "done" -> { closeMenu(); google = null; turned(); openSettings(here); share(0); return@later }
             }
             main.postDelayed({ look() }, 1000)
@@ -1081,9 +1151,14 @@ class MainActivity : Activity(), Around {
         scroll.setOnClickListener(null)
         scroll.isClickable = false
         scroll.removeView(text)
-        text.text = "Sign in on Google's page. If it asks for a code, paste this one:\n\n$code\n\nIt is copied when you open the page. IPanaTV only sees its own encrypted files in your Google Drive. Come back here when you are done."
-        val open = button("Open Google's page", true) {
+        text.text = "Paste this code on Google's page, then sign in:"
+        val copy = {
             (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("Code", code))
+        }
+        val own = button(code, false) { copy(); hint("Copied", 2500) }.apply { setTextSize(TypedValue.COMPLEX_UNIT_PX, 28f * dp); contentDescription = "Copy the code $code" }
+        val tells = label("Tap the code to copy it. The button below copies it too.\n\nIPanaTV only sees its own encrypted files in your Google Drive. Come back here when you are done.", 17f, look.muted)
+        val open = button("Open Google's page", true) {
+            copy()
             visiting = true
             runCatching { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(link))) }
                 .onFailure { visiting = false; hint("There is no browser here. Open google.com/device on another device and enter the code.", 10_000) }
@@ -1091,6 +1166,8 @@ class MainActivity : Activity(), Around {
         scroll.addView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(text)
+            addView(own, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = px(14); bottomMargin = px(14) })
+            addView(tells)
             addView(open, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = px(22) })
         })
         open.requestFocus()
@@ -1381,7 +1458,10 @@ class MainActivity : Activity(), Around {
         phoneSlot.visibility = if (searching && search.text.isBlank()) View.VISIBLE else View.GONE
         // The small picture needs its room, whatever the list has to tell.
         val high = if (guiding || player != null) BOX_HEIGHT + 8 else DETAILS
-        if (details.layoutParams.height != px(high)) details.layoutParams = details.layoutParams.apply { height = px(high) }
+        tall(high)
+        val name = if (series.isEmpty()) "${places[0]} ${l.list[2]}" else series
+        if (name != shownList) picked = false
+        shownList = name
         details.visibility = if (narrow) View.GONE else if (said[5].isNotEmpty() && !searching && l.list[0] > 0) View.VISIBLE else if (player != null) View.INVISIBLE else View.GONE
         heading.text = if (series.isEmpty()) "‹  " + PLACES[places[0]].second.let { if (it == "Live") "Live TV" else it } else "Seasons"
         title.text = series
@@ -1406,9 +1486,40 @@ class MainActivity : Activity(), Around {
         })
         status.invalidate()
         about = null
+        offered()
         starred(l.loved)
         tellAbout()
         looked()
+    }
+
+    private fun tall(high: Int) {
+        if (details.layoutParams.height != px(high)) details.layoutParams = details.layoutParams.apply { height = px(high) }
+    }
+
+    /** By touch: shows what is told about the chosen title, and the buttons for it. */
+    private fun offered() {
+        if (!touch) return
+        val r = if (settings == null && list.count > 0 && !guiding && player == null && said[5].isNotEmpty()) row(list.at) else null
+        val starts = r?.starts == true && (!narrow || picked || series.isNotEmpty())
+        list.touched = true
+        if (narrow) {
+            tall(TOLD)
+            details.visibility = if (starts || r != null && series.isNotEmpty()) View.VISIBLE else View.GONE
+        }
+        offer.visibility = if (starts) View.VISIBLE else View.GONE
+        if (!starts) return
+        val (n, own) = list.at to r!!
+        val play = (if (own.part >= 0 && !own.done) "Resume" else "Play") + if (telling()) " episode ${own.number}".trimEnd() else ""
+        // The buttons stay while they are the same: a finger may be on one.
+        val same = "$n $play ${own.key}"
+        if (offer.tag == same) return
+        offer.tag = same
+        offer.removeAllViews()
+        for ((name, press) in listOf(
+            "▶  $play" to { later({ Core.press(n, own.key) }) { act(it) } },
+            "About" to ::tellAll,
+            "More" to { openMenu(own, -1) },
+        )) offer.addView(button(name, offer.childCount == 0, press).apply { gravity = Gravity.CENTER; setPadding(px(18), px(9), px(18), px(9)) }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { rightMargin = px(8) })
     }
 
     /** What was told has been read. */
@@ -1438,6 +1549,8 @@ class MainActivity : Activity(), Around {
 
     private fun moved(n: Int) {
         if (settings != null) return hinted()
+        picked = true
+        if (touch) offered()
         if (series.isEmpty()) row(n)?.let { starred(if (it.star) 1 else 0) }
         else Core.sideAt(n).let { if (it >= 0) side.choose(it) }
         tellAbout()
@@ -1503,7 +1616,7 @@ class MainActivity : Activity(), Around {
         followPlans()
         when (what) {
             LISTS -> update { row }
-            PLAY, PLAY_FROM_START -> later({ Core.play(row, what == PLAY_FROM_START) }) { play(it, true) }
+            PLAY, PLAY_FROM_START -> { picked = true; later({ Core.play(row, what == PLAY_FROM_START) }) { play(it, true) } }
             OPENED -> update({ list.requestFocus(); if (list.count == 0) askEpisodes() }) { row }
             // Colours reach everything on screen.
             SETTINGS_AGAIN -> {
@@ -1892,6 +2005,7 @@ class MainActivity : Activity(), Around {
         val (name, lines) = pages.getOrNull(n) ?: return
         title.text = name
         settings = lines
+        offer.visibility = View.GONE
         list.fill(lines.size, at.coerceIn(lines.indices), 1, if (touch) 84f else 44f)
         hinted()
     }
@@ -2226,6 +2340,10 @@ class MainActivity : Activity(), Around {
             if (event.action == KeyEvent.ACTION_UP) if (list.isFocused) list.hold(list.at) else if (guide.isFocused) guide.hold(guide.at) else if (side.isFocused) side.hold(side.at) else openMenu(null, -1)
             return true
         }
+        if (event.keyCode == KeyEvent.KEYCODE_INFO && built && !watching && menu == null && settings == null && (list.isFocused && list.count > 0 || guide.isFocused)) {
+            if (event.action == KeyEvent.ACTION_UP) tellAll()
+            return true
+        }
         if (player?.small == true && menu == null && event.keyCode == KeyEvent.KEYCODE_MEDIA_STOP) {
             if (event.action == KeyEvent.ACTION_UP) closePlayer(false)
             return true
@@ -2245,7 +2363,7 @@ class MainActivity : Activity(), Around {
             guide.isFocused && strayed && player != null -> toFront()
             guide.isFocused -> if (!guide.toNow()) side.requestFocus()
             series.isNotEmpty() -> update({ list.requestFocus() }) { Core.leave().coerceAtLeast(0) }
-            star.isFocused -> into()
+            star.isFocused || info.isFocused -> into()
             list.isFocused -> if (places[0] == SEARCH) search.requestFocus() else side.requestFocus()
             search.isFocused -> rail.requestFocus()
             side.isFocused -> rail.requestFocus()
@@ -2261,6 +2379,7 @@ class MainActivity : Activity(), Around {
             picking -> pick(false)
             series.isNotEmpty() -> update({ list.requestFocus() }) { Core.leave().coerceAtLeast(0) }
             player?.small == true -> closePlayer(false)
+            narrow && picked && offer.visibility == View.VISIBLE -> unpick()
             else -> { fresh = true; moveTaskToBack(true) }
         }
     }
@@ -2294,7 +2413,7 @@ class MainActivity : Activity(), Around {
         runCatching { work.submit {}.get(2, TimeUnit.SECONDS) }
         leaving?.await()
         shows = false
-        if (choosing || visiting) { visiting = false; return }
+        if (choosing || visiting || google?.isAttachedToWindow == true) { visiting = false; return }
         closeMenu()
         work.execute { if (built) Waker.arm(this); Core.lock(); Core.lastCall() }
     }
@@ -2378,12 +2497,20 @@ class MainActivity : Activity(), Around {
 
     private fun drawDetails(c: Canvas, whole: Float) {
         val a = about ?: return
-        val w = if (player?.small == true) whole - columns.translationX - (BOX_WIDTH + 14) * dp else if (star.visibility == View.VISIBLE) whole - (STAR + 6) * dp else whole
+        val w = if (player?.small == true) whole - columns.translationX - (BOX_WIDTH + 14) * dp else if (narrow) whole else whole - listOf(star, info).count { it.visibility == View.VISIBLE } * (STAR + 5) * dp
         val x = 8 * dp
-        look.text(c, x, 15 * dp, w - 2 * x, a.title, 20f, look.text, true)
+        if (narrow) {
+            look.text(c, x, 15 * dp, w - 2 * x, a.title, 19f, look.text, true)
+            look.lines(c, x, 29 * dp, w - 2 * x, a.facts, 14f, look.muted, 2)
+            val high = look.high(w - 2 * x, a.facts, 14f, 2)
+            return look.lines(c, x, 33 * dp + high, w - 2 * x, a.text, 14.5f, look.text, if (high > 24 * dp) 3 else 4)
+        }
+        // The name of an opened series stands above already.
+        val up = if (telling()) 26 else 0
+        if (up > 0) c.translate(0f, -up * dp) else look.text(c, x, 15 * dp, w - 2 * x, a.title, 20f, look.text, true)
         look.text(c, x, 39 * dp, w - 2 * x, a.facts, 14.5f, look.muted)
         if (a.part >= 0) look.progress(c, x, 52 * dp, w - x, a.part, look.accentLine)
-        look.lines(c, x, (if (a.part >= 0) 60 else 52) * dp, w - 2 * x, a.text, 14.5f, look.text, if (guiding) 4 else 2)
+        look.lines(c, x, (if (a.part >= 0) 60 else 52) * dp, w - 2 * x, a.text, 14.5f, look.text, if (guiding) 4 else if (up > 0) 3 else 2)
     }
 
     private fun drawRow(c: Canvas, r: RectF, n: Int, on: Boolean) = drawRow(c, r, n, on, false)
@@ -2414,6 +2541,14 @@ class MainActivity : Activity(), Around {
             x += 76 * dp
         }
         var right = r.right - 14 * dp
+        if (touch && !over && row.starts && said[5].isNotEmpty()) {
+            // Starts it at once. Everywhere else a touch only chooses.
+            box.set(right - 34 * dp, y - 17 * dp, right, y + 17 * dp)
+            look.fill(c, box, if (on) look.accent else look.raised, 17f)
+            if (!on) look.frame(c, box, look.line, 1f, 17f)
+            look.icon(c, Icon.PLAY, box.centerX() + dp, y, 18f, if (on) look.ink else look.text)
+            right -= 46 * dp
+        }
         if (row.star) {
             look.icon(c, Icon.STAR_FULL, right - 9 * dp, y, 18f, look.accentLine)
             right -= 32 * dp
@@ -2444,7 +2579,9 @@ class MainActivity : Activity(), Around {
         if (image == null) {
             look.fill(c, r, look.raised.let { if (it == look.bg) look.line else it }, 6f)
             val letter = row.title.firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: ""
-            return look.textMiddle(c, r.centerX(), r.centerY(), letter, minOf(r.width(), r.height()) / dp * 0.5f, look.muted)
+            look.textMiddle(c, r.centerX(), r.centerY(), letter, minOf(r.width(), r.height()) / dp * 0.5f, look.muted)
+            if (r.width() >= 100 * dp) look.textMiddle(c, r.centerX(), r.bottom - 14 * dp, images.sought(row.logo), 11f, look.muted)
+            return
         }
         val k = minOf(r.width() / image.width, r.height() / image.height)
         val (w, h) = image.width * k / 2 to image.height * k / 2
@@ -2529,6 +2666,10 @@ class MainActivity : Activity(), Around {
         const val DETAILS = 108
         /** The width and height of the star. */
         const val STAR = 40
+        /** The same height for all by touch in an upright screen, so that the list stays where it is. */
+        const val TOLD = 134
+        /** So wide is the button of a row that starts it. */
+        const val PLAYS = 60f
         /** Where a channel plays beside the guide. */
         const val BOX_WIDTH = 256
         const val BOX_HEIGHT = 144
