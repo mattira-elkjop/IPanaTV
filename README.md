@@ -1,6 +1,6 @@
 # IPanaTV
 
-A light IPTV player for Windows 10 and 11 (64-bit). The VLC engine is included, so nothing else needs to be installed.
+A light IPTV player for Windows 10 and 11 (64-bit), with a trial for Android TV, phones and tablets. The VLC engine is included, so nothing else needs to be installed.
 
 > **IPanaTV is only a player.** It includes no channels, films, playlists or other content, and it is not connected to or working with any IPTV provider. You add your own playlist, from a provider whose content you have the right to watch.
 
@@ -26,6 +26,7 @@ A light IPTV player for Windows 10 and 11 (64-bit). The VLC engine is included, 
 - Follow events, such as the matches of your team, by the words in their names: they are among the favourites for as long as your provider lists them, the next one first. If you want, the app tells when there is a new one
 - Watch next: a mark for single films and episodes, which goes by itself when you have watched them to the end
 - Record a channel to a folder, a USB drive or a shared folder in your network, and watch it meanwhile with the same connection
+- Pause live channels and go back in them, if you turn it on, within the time and room that you allow
 - Plan recordings from the TV guide or by time. The device may sleep: it is woken for them
 - Missing covers and descriptions, and age ratings, found without any account, if you turn them on
 - On a TV: type long links, logins and passwords on your phone, through a QR code
@@ -48,6 +49,8 @@ Links and logins are encrypted on your computer and are sent only to your own pr
 
 If you turn on **Backup and sync**, the watch history, favourites, what you want to watch next, the words you follow, categories and settings are encrypted with your own password and written to the folder that you choose, or to your Google Drive: one file, `IPanaTV.sync`, and restore points beside it, `IPanaTV before <day>.backup`. The app can reach nothing else in the Drive. Links and logins go along only if you tick that. When you untick it, they are taken out of the file and the restore points too. Nobody can open it without the password, and nobody can bring that back.
 
+**What is kept of a live channel** so that you can pause it or go back is an ordinary file too, in the place that you choose. It is deleted when you leave the channel, or at the next start if the app was closed by force.
+
 **Recordings** are ordinary video files in the folder that you choose. They are not encrypted, so that any player opens them. The login of a shared folder in your network is kept encrypted on the device where you typed it, and goes only to the device that has the folder.
 
 The [privacy policy](PRIVACY.md) has all of this in detail, also for Google Drive.
@@ -59,7 +62,7 @@ If you turn on **Look in public film databases** in Settings (on Android TV **Lo
 ## Install
 Download `IPanaTV-<version>.zip` from the [latest release](https://github.com/mattira-elkjop/IPanaTV/releases/latest), unpack it anywhere and start `IPanaTV.exe`. Keep the `vlc` folder next to it.
 
-For Android TV and Google TV there is a trial of the app on the same page, `IPanaTV-TV-<version>.apk`. See [its notes](android/README.md).
+For Android TV, Google TV, and Android phones and tablets there is a trial of the app on the same page, `IPanaTV-TV-<version>.apk`: one file for all of them. See [its notes](android/README.md).
 
 The app tells when there is a new version and installs it if you want, also automatically after you close it.
 

@@ -1,5 +1,22 @@
 # Changes
 
+## 1.21.0
+
+- **Pause live channels, and go back in them**: Settings, **Playback**. Off until you turn it on
+  - **Pause only** writes from the moment that you pause. **Pause and rewind** writes all the time, so that you can also go back in what you have watched. It wears out small memory sooner
+  - You choose how far it may reach back, from 15 to 120 minutes, and where it is kept: this device, a USB drive or a folder in your network
+  - Some room is always left free: 1 GB or a tenth of the drive, whichever is more. Where less than about ten minutes would fit it is not offered, and the settings say so
+  - While a channel is paused the app tells how long that can last. Before the room runs out it plays on by itself, and nothing that you have not seen is thrown away
+  - The player shows how far behind live you are, and has **Go to live**
+  - It takes no second connection, also while the channel is being recorded. What was kept is deleted when you leave the channel, or at the next start after a crash
+
+On Android also:
+- All of this is here too. With it turned on, OK shows the bar first and pauses when it is pressed again, and left and right go back and forward
+- **Pages for phones and tablets**, in the same app: the sections at the bottom of a phone, the categories behind the name at the top, and the picture above the list. A tablet looks like the TV and the PC
+  - Over the picture: tap for the controls, tap twice at the sides to go back or forward and in the middle to pause. Swipe sideways to another moment or channel, up and down at the left for the brightness and at the right for the volume
+  - The picture goes on in a small window when you leave the app
+  - The app finds out by itself which pages suit the device. If it is wrong: Settings, **Appearance**, **This device is used by**. On a TV everything is as before
+
 ## 1.20.0
 
 - **Mini player**: a small window with only the video, which stays above all others while you do something else. Its button is beside the one for full screen, or press **M**
