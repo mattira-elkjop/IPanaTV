@@ -61,7 +61,7 @@ class Updates(private val activity: Activity, private val changed: () -> Unit) {
     fun check(asked: Boolean) {
         if (busy) return
         busy = true
-        if (asked) tell("Looking for a new version…")
+        if (asked) tell("Checking for updates…")
         thread(isDaemon = true) {
             try {
                 val app = activity.packageManager.getApplicationInfo(activity.packageName, PackageManager.GET_META_DATA)
@@ -73,9 +73,9 @@ class Updates(private val activity: Activity, private val changed: () -> Unit) {
                 val own = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
                 val newer = new.code > own
                 main.post { found = new.takeIf { newer } }
-                if (newer || asked) tell(if (newer) "" else "You have the newest version.")
+                if (newer || asked) tell(if (newer) "" else "You have the latest version.")
             } catch (e: Exception) {
-                if (asked) tell("Could not look for a new version: ${e.message}.")
+                if (asked) tell("Couldn't check for updates: ${e.message}.")
             }
             busy = false
         }
@@ -87,18 +87,18 @@ class Updates(private val activity: Activity, private val changed: () -> Unit) {
         if (busy) return
         // Android closes the app for it.
         if (Core.recording().isNotEmpty()) {
-            tell("A recording is running. Install ${v.name} when it is done.")
+            tell("A recording is running. Install ${v.name} when it is finished.")
             return
         }
         if (!activity.packageManager.canRequestPackageInstalls()) {
             // The user has to allow this once, on a page of Android's own.
-            tell("Allow IPanaTV to install apps on the page that opens, then choose this again. Android may close IPanaTV: open it again then.")
+            tell("On the next page, allow IPanaTV to install apps, then choose this again. If IPanaTV closes, just reopen it.")
             runCatching { activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}"))) }
-                .onFailure { tell("Allow IPanaTV to install apps first: Android's settings, Apps, Security, Unknown sources.") }
+                .onFailure { tell("First allow IPanaTV to install apps in Android's settings: Apps, Security, Unknown sources.") }
             return
         }
         busy = true
-        tell("Fetching ${v.name}…")
+        tell("Downloading ${v.name}…")
         thread(isDaemon = true) {
             val file = File(activity.cacheDir, "update.apk")
             try {
@@ -113,19 +113,19 @@ class Updates(private val activity: Activity, private val changed: () -> Unit) {
                             to.write(part, 0, n)
                             digest.update(part, 0, n)
                             had += n
-                            if (had > v.size + 1000) throw Exception("the file is not what it should be")
+                            if (had > v.size + 1000) throw Exception("the file is wrong")
                             if (had * 100 / v.size > told) {
                                 told = had * 100 / v.size
-                                tell("Fetching ${v.name}… $told %")
+                                tell("Downloading ${v.name}… $told %")
                             }
                         }
                     }
                 }
-                if (digest.digest().joinToString("") { "%02x".format(it) } != v.sha256) throw Exception("the file came damaged")
-                tell("Installing ${v.name}. Android asks first. The app closes then: open it again.", true)
+                if (digest.digest().joinToString("") { "%02x".format(it) } != v.sha256) throw Exception("the file is damaged")
+                tell("Installing ${v.name}. Confirm when Android asks. The app then closes, so open it again.", true)
                 hand(file)
             } catch (e: Exception) {
-                tell("The update did not work: ${e.message}. Nothing has changed.")
+                tell("The update failed: ${e.message}. Your version still works.")
             }
             file.delete()
             busy = false
@@ -163,8 +163,8 @@ class Updates(private val activity: Activity, private val changed: () -> Unit) {
             }
             PackageInstaller.STATUS_SUCCESS -> tell("")
             PackageInstaller.STATUS_FAILURE_ABORTED -> tell("The new version was not installed.")
-            PackageInstaller.STATUS_FAILURE_STORAGE -> tell("The update did not work: there is no room on the device.")
-            else -> tell("The update did not work: Android refused it (${intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)}). Nothing has changed.")
+            PackageInstaller.STATUS_FAILURE_STORAGE -> tell("The update failed: the device is full. Free up space and try again.")
+            else -> tell("The update failed: Android refused it (${intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)}). Your version still works.")
         }
     }
 

@@ -96,7 +96,7 @@ impl App {
             }
         });
         ui.add_space(6.0);
-        for text in ["Links and logins are encrypted and stay on this computer. They are only sent to your own provider.", "IPanaTV is only a player. It includes no channels or other content and is not connected to any provider."] {
+        for text in ["Links and logins are saved encrypted on this computer and sent only to your provider.", "IPanaTV is only a player. It includes no channels or other content and is not connected to any provider."] {
             ui.add(Label::new(RichText::new(text).weak()).wrap());
         }
     }
@@ -112,15 +112,15 @@ impl App {
             field(ui, "Password", &mut a.password, !w.show, "");
         } else if a.kind == Kind::Portal {
             field(ui, "Portal", &mut a.link, !w.show, "http://example.com:8080/c");
-            field(ui, "MAC address that your provider knows", &mut a.user, !w.show, "00:1A:79:12:34:56");
+            field(ui, "MAC address registered with your provider", &mut a.user, !w.show, "00:1A:79:12:34:56");
         } else {
             field(ui, "Link, or the path to a file", &mut a.link, !w.show, "http://…");
         }
-        field(ui, "Extra TV guide (EPG) links, separated by spaces", &mut a.guide, !w.show, "Optional: the provider's own guide is found automatically");
+        field(ui, "Extra TV guide (EPG) links, separated by spaces", &mut a.guide, !w.show, "Optional. Your provider's own guide is found automatically");
         ui.add_space(4.0);
         // Portals let in only TV boxes, so the app is one there by itself.
         if a.kind != Kind::Portal {
-            ui.label("At the provider, the app calls itself");
+            ui.label("App name your provider sees");
             let named = net::CALLED.iter().find(|c| c.1 == a.agent).map_or(OTHER, |c| if w.other { OTHER } else { c.0 });
             egui::ComboBox::from_id_salt("called").width(220.0).selected_text(named).show_ui(ui, |ui| {
                 for (name, agent) in net::CALLED {
@@ -131,9 +131,9 @@ impl App {
                 w.other |= ui.selectable_label(named == OTHER, OTHER).clicked();
             });
             if named == OTHER {
-                field(ui, "The User-Agent", &mut a.agent, false, "A line of text from your provider");
+                field(ui, "User-Agent", &mut a.agent, false, "Text from your provider");
             }
-            ui.add(Label::new(RichText::new("Only for providers that let in certain apps, and refuse the list or the streams otherwise.").weak()).wrap());
+            ui.add(Label::new(RichText::new("Change only if your provider asks for it.").weak()).wrap());
             ui.add_space(4.0);
         }
         ui.checkbox(&mut w.show, "Show links and login");

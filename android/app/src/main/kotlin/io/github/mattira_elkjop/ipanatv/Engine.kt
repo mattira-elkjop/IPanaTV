@@ -73,7 +73,7 @@ class Wish(val audio: String?, val subtitle: String?)
 class Levels(val times: LongArray, val peaks: FloatArray)
 
 /** The picture's shape on the screen. */
-enum class Shape(val title: String) { OWN("As it is"), FILL("Fill, cut at the edges"), STRETCH("Stretch to the edges"), WIDE("16:9"), OLD("4:3") }
+enum class Shape(val title: String) { OWN("Original"), FILL("Fill screen, cuts the edges"), STRETCH("Stretch to fill screen"), WIDE("16:9"), OLD("4:3") }
 
 /** How the user wants it played. Delays in milliseconds: more is later. Media3 has none. */
 class Tune(val rate: Float, val volume: Int, val shape: Shape, val sound: Long, val text: Long)
@@ -574,7 +574,7 @@ class Media3(context: Context, view: SurfaceView, words: Words, link: String, li
             val language = f.language?.takeIf { it != "und" }?.let { Locale.forLanguageTag(it).getDisplayLanguage(Locale.ENGLISH) } ?: ""
             val own = f.label ?: ""
             val known = language.ifEmpty { own.ifEmpty { "Track ${g + 1}" } }
-            val more = listOf(own.takeIf { it != known }, sound(f.channelCount).takeIf { f.channelCount > 0 }, "for the hard of hearing".takeIf { f.roleFlags and C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND != 0 }, "only what is foreign".takeIf { f.selectionFlags and C.SELECTION_FLAG_FORCED != 0 })
+            val more = listOf(own.takeIf { it != known }, sound(f.channelCount).takeIf { f.channelCount > 0 }, "for hard of hearing".takeIf { f.roleFlags and C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND != 0 }, "foreign parts only".takeIf { f.selectionFlags and C.SELECTION_FLAG_FORCED != 0 })
             Track("$g/$t", (listOf(known) + more).filterNot { it.isNullOrEmpty() }.joinToString(", "), known, group.isTrackSelected(t))
         }
     }

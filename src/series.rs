@@ -88,7 +88,7 @@ impl App {
     fn join_series(&mut self, key: &str, with: &str) {
         if let Some(name) = self.lib.join_series(key, with) {
             self.take_playlist(None);
-            self.status = format!("Joined as \"{name}\". A right click on it can undo this.");
+            self.status = format!("Joined as \"{name}\". Right-click it to undo.");
         }
     }
 
@@ -128,7 +128,7 @@ impl App {
                     field(ui, text, "Find a series in the same category");
                     let found = self.partners(n, text);
                     if found.is_empty() {
-                        ui.weak("No such series in this category.");
+                        ui.weak("No series found in this category.");
                     }
                     egui::ScrollArea::vertical().max_height(320.0).auto_shrink([false, true]).show_rows(ui, 32.0, found.len(), |ui, range| {
                         for o in &found[range] {
@@ -138,7 +138,7 @@ impl App {
                             }
                         }
                     });
-                    ui.add(egui::Label::new(RichText::new("Their episodes become one series with the name you choose here. What you have watched stays.").weak()).wrap());
+                    ui.add(egui::Label::new(RichText::new("Their episodes become one series with this name. Your watch history is kept.").weak()).wrap());
                     open &= !look::button(ui, &look, None, "Cancel", false).clicked();
                 }
             }

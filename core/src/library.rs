@@ -611,7 +611,7 @@ impl Library {
     /// Whether that would work, as far as is known, or why not.
     pub fn can_hold(&self, key: &str) -> Result<(), String> {
         if self.settings.rewind == Mode::Off {
-            return Err("Pausing channels is off. It can be turned on in Settings".into());
+            return Err("Turn on Pause live TV in Settings first".into());
         }
         Rewind::the().check(&self.pause_want(key, ""), &self.recorder)
     }
@@ -1041,7 +1041,7 @@ impl Library {
                 all.push((o.show.clone(), Undo::Name, format!("Back to the name “{}”", o.base)));
             }
             if !o.join.is_empty() && o.show != key && show.also.contains(&o.base) && self.find_show(&o.show) == Some(n) {
-                all.push((o.show.clone(), Undo::Join, format!("Take out “{}”", if o.name.is_empty() { &o.base } else { &o.name })));
+                all.push((o.show.clone(), Undo::Join, format!("Separate “{}”", if o.name.is_empty() { &o.base } else { &o.name })));
             }
         }
         all
@@ -1662,10 +1662,10 @@ impl Library {
     /// Follows these words. Says what is wrong if that can't be.
     pub fn follow(&mut self, follow: Follow) -> Result<(), &'static str> {
         if !follow.is_enough() {
-            return Err("At least one word needs two letters or more");
+            return Err("Use at least one word with two letters or more");
         }
         if self.follows().contains(&follow) {
-            return Err("You follow that already");
+            return Err("You already follow that");
         }
         let all = &mut self.own_picks().follows;
         all.push(follow);
@@ -1925,8 +1925,8 @@ impl Library {
                     facts.push(recorder::size(r.size));
                 }
                 match &r.how {
-                    _ if !r.there() => facts.push(if crate::place::far(&r.folder) { "Its network folder can't be reached now" } else { "Not there now. Is its drive connected?" }.into()),
-                    How::Broken(why) => facts.push(format!("Ended too soon: {why}")),
+                    _ if !r.there() => facts.push(if crate::place::far(&r.folder) { "Network folder not available" } else { "Not available. Check that its drive is connected" }.into()),
+                    How::Broken(why) => facts.push(format!("Ended too early: {why}")),
                     _ => {}
                 }
                 let long = length((r.length / 1000) as u32);
@@ -1934,11 +1934,11 @@ impl Library {
             }
             Row::Plan(n) => {
                 let (p, time) = (&self.plans[n], now());
-                let name = if p.trial { "Nothing is recorded".into() } else { p.name.clone() };
+                let name = if p.trial { "Test only, nothing is recorded".into() } else { p.name.clone() };
                 let (end, more) = match &p.state {
                     State::Missed(why) => ("Not recorded".into(), format!("{}  ·  {why}", when(p.start, "%a %d %b, %H:%M"))),
                     State::Told(what) => ("Done".into(), what.clone()),
-                    _ if p.trial => (day(p.start, time), "Turn the device off as you usually do, and look here afterwards".into()),
+                    _ if p.trial => (day(p.start, time), "Turn the device off as usual, then check here".into()),
                     _ => (day(p.start, time), format!("{} to {}", when(p.start, "%a %d %b, %H:%M"), when(p.stop, "%H:%M"))),
                 };
                 Line { logo: logo(), title: p.title().into(), text: text(&format!("{name}  ·  {more}")), end, ..Default::default() }

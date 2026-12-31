@@ -375,7 +375,7 @@ pub fn recording_on_a_tv(dir: &Path) {
     assert!(matches!(&tv.menu()[0].what, Deed::Record { until, title, .. } if *until == stop + 300 && title == "Today"));
     assert_eq!(pick(&mut tv, "Until I stop", 0), Then::Menu);
     assert!(tv.menu().len() == 2 && tv.begin_recording(|| ()) == false);
-    assert_eq!(pick(&mut tv, "Record, and end", 0), Then::Record);
+    assert_eq!(pick(&mut tv, "Record and stop", 0), Then::Record);
     tv.played(&two.key, 1);
     assert!(tv.begin_recording(|| ()) && tv.recording().unwrap().0 == "One: Today");
     until("the recording", 5, || tv.lib.recorder.running().unwrap().1.length > 40_000);
@@ -388,7 +388,7 @@ pub fn recording_on_a_tv(dir: &Path) {
     find(&tv, "Stop recording");
     find(&tv, "Record until");
     assert!(tv.step(&one.key, true).unwrap().url.is_empty() && tv.menu().len() == 3);
-    assert_eq!(pick(&mut tv, "Go on", 0), Then::Lists(0));
+    assert_eq!(pick(&mut tv, "Keep recording", 0), Then::Lists(0));
     assert_eq!(asked.lock().unwrap().len(), 1);
     tv.play(1, false);
     assert_eq!(pick(&mut tv, "Try both", 0), Then::Play(1, false));
@@ -444,13 +444,13 @@ pub fn recording_on_a_tv(dir: &Path) {
     // It is deleted with its file, and then nothing tells of it.
     tv.menu_of_row(row);
     assert_eq!(pick(&mut tv, "Delete the recording", row), Then::Menu);
-    pick(&mut tv, "Delete it for good", row);
+    pick(&mut tv, "Delete permanently", row);
     assert!(tv.lib.history.get(&rec.key).is_none() && std::fs::read_dir(&folder).unwrap().count() == 0);
     tv.go(crate::tv::Place::Live);
     assert!(!tv.has(Place::Recordings) && tv.place() == Place::Live);
 
     // On the other drive. With two connections nothing is asked.
-    let line = tv.settings().iter().position(|s| s.name == "Keep recordings on").unwrap();
+    let line = tv.settings().iter().position(|s| s.name == "Where to save recordings").unwrap();
     assert!(tv.settings()[line].value.as_ref().unwrap().contains("free, about"));
     assert_eq!(tv.change(line), Then::Menu);
     pick(&mut tv, "USB drive", 0);
@@ -465,7 +465,7 @@ pub fn recording_on_a_tv(dir: &Path) {
     tv.menu_of_row(1);
     pick(&mut tv, "Record", 1);
     assert_eq!(pick(&mut tv, "For an hour", 1), Then::Lists(1));
-    assert!(tv.status()[1].contains("One at a time"));
+    assert!(tv.status()[1].contains("Only one recording"));
     tv.lib.recorder.stop();
     assert!(tv.lib.recorder.await_end(Duration::from_secs(5)) && std::fs::read_dir(dir.join("rec4")).unwrap().count() == 1);
     assert_eq!(crate::net::read_connections(br#"{"user_info":{"max_connections":"3"}}"#), 3);
@@ -509,7 +509,7 @@ fn over_the_network(folder: &Path, dir: &Path, set: &dyn Fn(bool)) {
     // watched all the time.
     set(false);
     let key = r.start(order(), || {}).unwrap();
-    until("the trouble", 60, || problem().contains("meanwhile"));
+    until("the trouble", 60, || problem().contains("for now"));
     until("a file here", 30, || here() == 1);
     let live = r.live_address("a/live/5").unwrap();
     let watching = std::thread::spawn(move || {
@@ -625,11 +625,11 @@ fn chosen_on_a_tv(folder: &Path, login: &crate::share::Login, dir: &Path) {
     use crate::tv::{Then, Tv};
     let mut tv = Tv::default();
     tv.places = vec![("This device".into(), dir.join("here"))];
-    let line = tv.settings().iter().position(|s| s.name == "Keep recordings on").unwrap();
+    let line = tv.settings().iter().position(|s| s.name == "Where to save recordings").unwrap();
     let find = |tv: &Tv, name: &str| tv.menu().iter().position(|o| o.name.starts_with(name)).unwrap_or_else(|| panic!("no {name} in {:?}", tv.menu().iter().map(|o| &o.name).collect::<Vec<_>>()));
     let wait = |tv: &mut Tv| { let t = Instant::now(); loop { if let Some(said) = tv.visited() { return said; } assert!(t.elapsed().as_secs() < 30); std::thread::sleep(Duration::from_millis(20)); } };
     assert_eq!(tv.change(line), Then::Menu);
-    let n = find(&tv, "A folder in your network");
+    let n = find(&tv, "Network folder");
     assert_eq!(tv.choose(n, 0), Then::Ask);
     assert!(tv.question().fields.len() == 3 && tv.question().typed.is_empty());
     assert!(tv.answer("\n\n", 0).is_err());
@@ -647,7 +647,7 @@ fn chosen_on_a_tv(folder: &Path, login: &crate::share::Login, dir: &Path) {
     }
     assert_eq!(wait(&mut tv).1, Then::Menu);
     assert!(tv.lib.settings.record_folder.is_empty());
-    let n = find(&tv, "Keep them in a new folder");
+    let n = find(&tv, "Save in a new folder");
     assert_eq!(tv.choose(n, 0), Then::Visit);
     assert_eq!(wait(&mut tv).1, Then::Settings);
     let own = folder.join("IPanaTV");
@@ -662,9 +662,9 @@ fn chosen_on_a_tv(folder: &Path, login: &crate::share::Login, dir: &Path) {
     assert_eq!(tv.choose(n, 0), Then::Settings);
     assert!(tv.lib.settings.record_folder.is_empty() && !tv.lib.settings.share_folder.is_empty());
     tv.change(line);
-    let n = find(&tv, "Forget the folder");
+    let n = find(&tv, "Remove the network folder");
     assert_eq!(tv.choose(n, 0), Then::Menu);
-    let n = find(&tv, "Forget it");
+    let n = find(&tv, "Remove folder");
     assert_eq!(tv.choose(n, 0), Then::Settings);
     assert!(crate::store::Settings::load().shares.is_empty());
     crate::share::know(std::slice::from_ref(login));

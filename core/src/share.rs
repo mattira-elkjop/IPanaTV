@@ -363,12 +363,12 @@ impl Drop for Reader {
 /// Why a device or a folder can't be used, for the user.
 fn trouble(e: &Error) -> &'static str {
     match e.kind() {
-        ErrorKind::PermissionDenied => "The device does not let IPanaTV in. Are the user name and the password right, and may this user write there?",
-        ErrorKind::NotFound => "The device has no shared folder of that name",
-        ErrorKind::HostUnreachable => "No device of that name was found in your network. Its number, such as 192.168.1.20, always works",
-        ErrorKind::StorageFull => "There is no room left in that folder",
-        ErrorKind::InvalidFilename => "That is not the address of a folder in the network",
-        _ => "The device does not answer. Is it on, and does it share folders with Windows computers (SMB)?",
+        ErrorKind::PermissionDenied => "The device refused the login. Check the user name and password, and that this user may write there",
+        ErrorKind::NotFound => "No shared folder with that name on the device",
+        ErrorKind::HostUnreachable => "Device not found. Try its address instead, such as 192.168.1.20",
+        ErrorKind::StorageFull => "That folder is full",
+        ErrorKind::InvalidFilename => "That isn't a network folder's address",
+        _ => "The device doesn't answer. Check that it is on and that Windows file sharing (SMB) is turned on",
     }
 }
 

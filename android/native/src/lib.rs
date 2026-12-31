@@ -1080,9 +1080,9 @@ export! {
 }
 
 export! {
-    /// Name and value of every setting. Without a value it is a heading.
+    /// Name, value, help and more about every setting. Without a value it is a heading.
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_settings(env) -> jobjectArray, or NOTHING, {
-        let all: Vec<String> = with(|tv| tv.settings()).iter().map(|s| s.value.as_ref().map_or(s.name.to_string(), |v| fields([s.name, v]))).collect();
+        let all: Vec<String> = with(|tv| tv.settings()).iter().map(|s| s.value.as_ref().map_or(s.name.to_string(), |v| fields([s.name, v, s.help, s.more()]))).collect();
         strings(&mut env, &all)
     }
 }

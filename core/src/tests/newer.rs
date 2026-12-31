@@ -406,15 +406,15 @@ pub fn ages_and_scores_are_asked_for() {
     let line = tv.settings().iter().position(|s| s.name.starts_with("Show age ratings")).unwrap();
     let value = |tv: &Tv, name: &str| tv.settings().iter().find(|s| s.name.starts_with(name)).unwrap().value.clone().unwrap();
     // No key is needed for the ages, and a score can't be had without one.
-    assert_eq!((value(&tv, "Show IMDb"), tv.change(line)), ("Needs a free key".into(), Then::Settings));
+    assert_eq!((value(&tv, "IMDb"), tv.change(line)), ("Needs a key".into(), Then::Settings));
     assert!(tv.lib.settings.ages);
-    let key = tv.settings().iter().position(|s| s.name.starts_with("Your own TMDB key")).unwrap();
-    assert_eq!((value(&tv, "Your own TMDB"), tv.change(key)), ("Not needed".into(), Then::Ask));
+    let key = tv.settings().iter().position(|s| s.name.starts_with("TMDB key")).unwrap();
+    assert_eq!((value(&tv, "TMDB key"), tv.change(key)), ("Not entered".into(), Then::Ask));
     assert!(tv.answer("no key!", 0).is_err());
     assert!(tv.answer("eyJhbGciOi.eyJhdWQi.abc", 0).unwrap_err().contains("API Key"));
     assert_eq!((tv.answer(" good ", 0), tv.lib.settings.ages, tv.lib.settings.tmdb_key.as_str()), (Ok(Then::Settings), true, "good"));
     let region = &tv.settings()[line + 1];
-    assert_eq!(region.value.as_deref(), Some("As this device: Finland"));
+    assert_eq!(region.value.as_deref(), Some("Same as this device: Finland"));
     let about = loop {
         let a = tv.about(0, false);
         if !a.waiting {
@@ -434,7 +434,7 @@ pub fn ages_and_scores_are_asked_for() {
     assert_eq!((tv.change(key), tv.answer("", 0), on(&tv)), (Then::Ask, Ok(Then::Settings), (false, true, false)));
     tv.lib.settings.ages = false;
     assert_eq!((tv.change(key), tv.answer("one", 0), on(&tv)), (Then::Ask, Ok(Then::Settings), (true, true, false)));
-    let omdb = tv.settings().iter().position(|s| s.name.starts_with("Your own OMDb")).unwrap();
+    let omdb = tv.settings().iter().position(|s| s.name.starts_with("OMDb key")).unwrap();
     assert_eq!((tv.change(omdb), tv.answer("three", 0), on(&tv)), (Then::Ask, Ok(Then::Settings), (true, true, true)));
 }
 
@@ -481,7 +481,7 @@ pub fn the_tv_looks_for_missing_covers() {
     tv.lib = library(&series(&[(1, "Alex (2019) S01E01"), (2, "Alex (2019) S01E02")]));
     tv.go(Place::Series);
     assert_eq!((tv.picture(0, "https://img.test/a.jpg"), tv.picture(0, "")), ("https://img.test/a.jpg".into(), String::new()));
-    let line = tv.settings().iter().position(|s| s.name.starts_with("Look for missing covers")).unwrap();
+    let line = tv.settings().iter().position(|s| s.name.starts_with("Find missing covers")).unwrap();
     assert_eq!((tv.change(line), tv.lib.settings.find_covers, tv.lib.settings.ages), (Then::Settings, true, false));
     let both = tv.picture(0, "https://img.test/a.jpg");
     let (own, what) = both.split_once('\n').unwrap();

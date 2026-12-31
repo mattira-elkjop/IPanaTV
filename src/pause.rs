@@ -1,7 +1,7 @@
 //! Pausing and rewinding live channels: what the player does with what the core keeps of them.
 use crate::look;
 use crate::player_page::Playing;
-use crate::settings::{note, title};
+use crate::settings::{more, note, title};
 use crate::vlc::{Command, State, Status};
 use crate::App;
 use eframe::egui::{Label, Ui};
@@ -78,7 +78,7 @@ impl App {
             // The channel can't be kept after all.
             if p.holding {
                 p.holding = false;
-                self.status = "This channel can't be paused. Play goes on live.".into();
+                self.status = "This channel can't be paused. Play continues live.".into();
             }
             return;
         };
@@ -115,7 +115,7 @@ impl App {
     /// The settings for it.
     pub(crate) fn pause_settings(&mut self, ui: &mut Ui) {
         let look = self.look;
-        title(ui, &look, "Pausing live channels");
+        title(ui, &look, "Pause live TV");
         ui.horizontal(|ui| {
             for (mode, name) in rewind::MODES {
                 if look::chip(ui, &look, name, self.settings.rewind == mode).clicked() {
@@ -123,16 +123,13 @@ impl App {
                 }
             }
         });
-        note(ui, match self.settings.rewind {
-            Mode::Off => "Play after a pause shows what is on at that time.",
-            Mode::Pause => "The channel is kept on the drive from the pause on, and plays on from there. A second or two can be missing at that place, because most providers allow one connection only.",
-            Mode::Both => "The channel is kept on the drive all the time, so you can also go back in it. That writes some 2 to 4 GB an hour, which wears out a USB stick or memory card sooner. A drive in the computer does not mind.",
-        });
+        note(ui, "Pause only saves while paused. Pause and rewind saves all the time you watch live TV, so it uses the storage more.");
+        more(ui, crate::tv::MORE_PAUSE);
         if self.settings.rewind == Mode::Off {
             return;
         }
         ui.horizontal(|ui| {
-            look::label(ui, "For up to", Some(70.0), 28.0);
+            look::label(ui, "Longest pause", Some(110.0), 28.0);
             for m in rewind::MINUTES {
                 if look::chip(ui, &look, &format!("{m} min"), self.settings.rewind_minutes == m).clicked() {
                     self.settings.rewind_minutes = m;
@@ -140,7 +137,7 @@ impl App {
             }
         });
         let folder = self.lib.pause_folder();
-        ui.add(Label::new(if self.settings.rewind_folder.is_empty() { "Kept on this computer".into() } else { format!("Kept in {}", share::name(&folder)) }).wrap());
+        ui.add(Label::new(if self.settings.rewind_folder.is_empty() { "Saved on this computer".into() } else { format!("Saved in {}", share::name(&folder)) }).wrap());
         // Asking a drive takes a moment when it sleeps.
         let minutes = self.settings.rewind_minutes;
         if self.pause_room.as_ref().is_none_or(|(f, m, at, _)| *f != folder || *m != minutes || place::far(f) || at.elapsed() > Duration::from_secs(10)) {
@@ -149,7 +146,7 @@ impl App {
         ui.weak(self.pause_room.as_ref().map_or("", |r| &r.3));
         ui.horizontal(|ui| {
             if look::small_button(ui, &look, "Choose another folder…").clicked()
-                && let Some(f) = crate::mine::pick_folder(self.window, "What is paused is kept in this folder")
+                && let Some(f) = crate::mine::pick_folder(self.window, "Save paused TV in this folder")
             {
                 self.settings.rewind_folder = f.display().to_string();
             }
@@ -161,6 +158,6 @@ impl App {
                 self.settings.rewind_folder.clear();
             }
         });
-        note(ui, "1 GB or a tenth of the drive always stays free, whichever is more. A pause ends by itself before more would be needed, and tells you a minute before. All of it is deleted when you leave the channel.");
+        note(ui, "Deleted when you leave the channel. Some space is always left free.");
     }
 }

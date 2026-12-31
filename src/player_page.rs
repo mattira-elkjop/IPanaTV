@@ -98,8 +98,8 @@ pub enum Shape {
 }
 
 const SHAPES: [(Shape, &str, &str); 5] = [
-    (Shape::Own, "As it is", ""), (Shape::Fill, "Fill", "No black edges: a little is cut off instead"), (Shape::Stretch, "Stretch", "No black edges: the picture is pulled wide or tall instead"),
-    (Shape::Wide, "16:9", "For a picture that is squeezed together"), (Shape::Old, "4:3", "For an old programme that is pulled wide"),
+    (Shape::Own, "Original", ""), (Shape::Fill, "Fill", "No black bars, but the edges are cut off"), (Shape::Stretch, "Stretch", "No black bars, but the picture is stretched"),
+    (Shape::Wide, "16:9", "If the picture looks squeezed"), (Shape::Old, "4:3", "If an old programme looks too wide"),
 ];
 
 /// The width of the list over the picture.
@@ -375,26 +375,26 @@ impl App {
             match self.recording_source(&r.key) {
                 Some(Source::File(f)) => f.into(),
                 Some(Source::Link(l)) => l.into(),
-                None => return self.status = "That recording can't be reached now.".into(),
+                None => return self.status = "The recording can't be opened now.".into(),
             }
         } else if let Some(n) = self.item_at(row) {
             let key = self.key_of(Row::Item(n));
             if self.lib.disturbs(&key) {
-                return self.status = "Something is being recorded, and another program would take its connection.".into();
+                return self.status = "Not possible while recording. Another program would use its connection.".into();
             }
             // The one that is recorded comes from there.
             self.lib.recorder.live_address(&key).unwrap_or_else(|| self.lib.recorder.for_player(self.playlist.item(n).url)).into()
         } else {
             return;
         };
-        // Most providers allow one stream at a time.
+        // Many providers allow only one stream at a time.
         if self.playing.is_some() {
             self.close_player();
         }
         let program = self.settings.other_player.clone();
         self.status = match std::process::Command::new(&program).arg(to).spawn() {
             Ok(_) => String::new(),
-            Err(_) => "That program can't be opened. Choose it again in Settings, Playback.".into(),
+            Err(_) => "The program couldn't be opened. Choose it again in Settings, Playback.".into(),
         };
     }
 
@@ -684,9 +684,9 @@ impl App {
                     p.message = Some("The stream stopped. Reconnecting…".into());
                 } else if p.replay.is_some() && !p.played {
                     p.retries = 6;
-                    p.message = Some("Your provider sends no catch-up for this programme.".into());
+                    p.message = Some("No catch-up available for this programme.".into());
                 } else {
-                    p.message = Some("The stream does not play. Press Play to try again.".into());
+                    p.message = Some("This can't be played. Press Play to try again.".into());
                 }
             }
             _ => {}
@@ -1185,11 +1185,11 @@ impl App {
         let stops = p.flow.stops(Instant::now());
         let slow = stops >= 2 && matches!(p.origin, Origin::Link(_));
         let short = s.arriving > 0.0 && s.arriving < s.needed * 0.95;
-        let what = if live { "channel" } else { "film" };
+        let what = if live { "channel" } else { "title" };
         let notice = if short {
-            format!("This {what} needs {}, but only {} arrives. That is why it keeps stopping.", media::speed(s.needed), media::speed(s.arriving))
+            format!("This {what} needs {}, but only {} is coming in, so it keeps stopping.", media::speed(s.needed), media::speed(s.arriving))
         } else {
-            format!("This {what} has stopped {stops} times to wait for more video.")
+            format!("This {what} has stopped {stops} times to load.")
         };
         let (key, p_title) = (p.key.clone(), p.title.clone());
         let (running, tracks, fullscreen) = (s.state == State::Playing && !p.paused_live, p.tracks, p.fullscreen);
@@ -1268,18 +1268,18 @@ impl App {
                     }
                 }
                 if !live {
-                    download = look::small_button(ui, &look, "Download and play when ready").on_hover_text("Stops now, and goes on from here once enough is there").clicked();
+                    download = look::small_button(ui, &look, "Download and play when ready").on_hover_text("Continues from here when enough is downloaded").clicked();
                 }
                 if let Some(seconds) = self.lib.settings.larger_buffer(p.brisk(), p.ahead.map(|a| a.0)) {
-                    let tip = if short { "Helps only if the slow moment passes. The picture starts again" } else { "The picture starts again, and stops less often" };
-                    if look::small_button(ui, &look, &format!("Fetch {seconds} s ahead")).on_hover_text(tip).clicked() {
+                    let tip = if short { "Helps with short slow moments. The video reloads" } else { "Fewer stops. The video reloads" };
+                    if look::small_button(ui, &look, &format!("Raise buffer to {seconds} s")).on_hover_text(tip).clicked() {
                         buffer = Some(seconds);
                     }
                 }
             });
         }
         if !slow && let Some(seconds) = p.told() {
-            ui.add(Label::new(RichText::new(format!("This channel kept stopping, so {seconds} s are fetched ahead now, until you change the channel.")).color(look.muted)).wrap());
+            ui.add(Label::new(RichText::new(format!("The channel kept stopping, so the buffer is now {seconds} s until you change channel.")).color(look.muted)).wrap());
         }
         ui.horizontal(|ui| {
             let size = if fullscreen { 38.0 } else { 34.0 };
@@ -1304,10 +1304,10 @@ impl App {
                     jump = Some(at + 30_000);
                 }
                 if behind.is_some() {
-                    to_live = look::small_button(ui, &look, "Go to live").on_hover_text("What the channel shows now (End)").clicked();
+                    to_live = look::small_button(ui, &look, "Go to live").on_hover_text("What is on now (End)").clicked();
                 }
                 if aired.is_some() {
-                    to_live = look::small_button(ui, &look, "Go to live").on_hover_text("The channel as it is now (L). Your place in this programme is kept").clicked();
+                    to_live = look::small_button(ui, &look, "Go to live").on_hover_text("What is on now (L). Your place in this programme is kept").clicked();
                 }
             }
             if self.next_episode().is_some() && button(ui, Icon::NextEpisode, "Next episode", false) {
@@ -1315,7 +1315,7 @@ impl App {
             }
             if let Some(n) = item.filter(|_| live) {
                 if let Some((title, start, stop)) = begins.take()
-                    && button(ui, Icon::Again, "Watch this programme from its beginning", false)
+                    && button(ui, Icon::Again, "Watch this programme from the beginning", false)
                 {
                     acts.push(Act::Replay(n, title, start, stop));
                 }
@@ -1471,7 +1471,7 @@ impl App {
         };
         row(ui, "Sound", &mut |ui| {
             for (by, text) in [(-100, "−0.1 s"), (100, "+0.1 s")] {
-                if look::small_button(ui, look, text).on_hover_text("When the voices do not fit the lips. It counts for this title").clicked()
+                if look::small_button(ui, look, text).on_hover_text("If the voices don't match the lips. Only for this title").clicked()
                     && let Some(p) = &mut self.playing
                 {
                     p.sound_delay = (p.sound_delay + by).clamp(-5_000, 5_000);
@@ -1480,7 +1480,7 @@ impl App {
                 }
             }
             let ms = self.playing.as_ref().map_or(0, |p| p.sound_delay);
-            look::label(ui, &if ms == 0 { "on time".into() } else { format!("{:.1} s {}", ms.abs() as f64 / 1000.0, if ms > 0 { "later" } else { "earlier" }) }, None, 30.0);
+            look::label(ui, &if ms == 0 { "no delay".into() } else { format!("{:.1} s {}", ms.abs() as f64 / 1000.0, if ms > 0 { "later" } else { "earlier" }) }, None, 30.0);
         });
         if !live {
             row(ui, "Speed", &mut |ui| {
@@ -1503,10 +1503,10 @@ impl App {
         });
         let channel = self.playing.as_ref().map(|p| self.channel_of(p)).filter(|k| k.contains("/live/") && self.plays_from(&self.account.id));
         if let Some(key) = channel {
-            row(ui, "Loudness", &mut |ui| {
+            row(ui, "Channel volume", &mut |ui| {
                 let now = self.volume_of(&key);
                 for (by, text) in [(-10, "−10 %"), (10, "+10 %")] {
-                    if look::small_button(ui, look, text).on_hover_text("Of this channel only, for one that is louder or quieter than the others. It is remembered").clicked() {
+                    if look::small_button(ui, look, text).on_hover_text("Only for this channel. It is remembered").clicked() {
                         self.set_volume_of(&key, now + by);
                         self.send_volume();
                     }

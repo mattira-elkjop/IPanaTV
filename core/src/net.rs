@@ -110,7 +110,7 @@ pub fn fetch_with(url: &str, name: &str, headers: &[(&str, &str)]) -> Result<Vec
     let request = headers.iter().fold(AGENT.get(encode(url)).header("User-Agent", name), |r, (k, v)| r.header(*k, *v));
     let response = request.config().timeout_global(Some(Duration::from_secs(60))).build().call().map_err(|e| reason(&e))?;
     if !response.status().is_success() {
-        return Err(format!("the server refused the link ({})", response.status().as_u16()));
+        return Err(format!("the server refused the link ({}). Check the link and your subscription", response.status().as_u16()));
     }
     let mut bytes = vec![];
     response.into_body().into_reader().take(300_000_000).read_to_end(&mut bytes).map_err(|_| LOST)?;
@@ -156,15 +156,15 @@ fn encode(url: &str) -> String {
 /// Never includes the address, because it usually contains the login.
 fn reason(e: &ureq::Error) -> String {
     match e {
-        ureq::Error::Timeout(_) => "the server did not answer in time",
-        ureq::Error::HostNotFound => "server name not found",
-        ureq::Error::ConnectionFailed | ureq::Error::Io(_) => "could not connect",
-        ureq::Error::BadUri(_) | ureq::Error::Http(_) => "the link is not valid",
+        ureq::Error::Timeout(_) => "the server didn't answer in time",
+        ureq::Error::HostNotFound => "the server wasn't found. Check the address",
+        ureq::Error::ConnectionFailed | ureq::Error::Io(_) => "couldn't connect to the server",
+        ureq::Error::BadUri(_) | ureq::Error::Http(_) => "the link isn't valid",
         #[cfg(windows)]
-        ureq::Error::NativeTls(_) => "no secure connection could be made",
+        ureq::Error::NativeTls(_) => "a secure connection failed",
         #[cfg(not(windows))]
-        ureq::Error::Rustls(_) => "no secure connection could be made",
-        ureq::Error::Tls(_) => "no secure connection could be made",
+        ureq::Error::Rustls(_) => "a secure connection failed",
+        ureq::Error::Tls(_) => "a secure connection failed",
         _ => "network error",
     }
     .to_string()
@@ -176,7 +176,7 @@ pub fn source(link: &str) -> Result<Box<dyn Read>, String> {
     }
     let response = get(link, 0)?;
     if !response.status().is_success() {
-        return Err(format!("the server refused the link ({})", response.status().as_u16()));
+        return Err(format!("the server refused the link ({}). Check the link and your subscription", response.status().as_u16()));
     }
     Ok(Box::new(response.into_body().into_reader()))
 }
@@ -208,7 +208,7 @@ pub fn fetch_playlist(account: &Account) -> Result<data::Playlist, String> {
     let direct = if portal::has(account) {
         portal::playlist(account).and_then(|(text, whole)| {
             // A list without its films would make the app forget them, so the earlier one stays.
-            if !whole && account.playlist_file().exists() { Err("the portal did not give its whole list".into()) } else { playlist(text.into_bytes()) }
+            if !whole && account.playlist_file().exists() { Err("the portal sent only part of its list".into()) } else { playlist(text.into_bytes()) }
         })
     } else {
         fetch_bytes(&account.playlist_link()).and_then(playlist)
@@ -357,7 +357,7 @@ pub fn read_playlist(account: &Account) -> Result<data::Playlist, String> {
 fn playlist(bytes: Vec<u8>) -> Result<data::Playlist, String> {
     let text = String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
     let list = data::parse_playlist(text);
-    if list.len() == 0 { Err("there are no titles in it".into()) } else { Ok(list) }
+    if list.len() == 0 { Err("the playlist is empty".into()) } else { Ok(list) }
 }
 
 /// Notes whether the connection broke, which must not pass for the end of the guide.
@@ -402,7 +402,7 @@ pub fn send(method: &str, url: &str, token: Option<&str>, kind: &str, body: &[u8
 pub fn fetch_guides(account: &Account, links: &[String]) -> Result<Guide, String> {
     let kept = Kept::load(account).guides;
     let mut all: Option<Guide> = None;
-    let mut problem = "the playlist names no guide".to_string();
+    let mut problem = "the playlist has no TV guide".to_string();
     for (n, link) in links.iter().enumerate() {
         let got = fetch_guide(account, link, &account.guide_file(n), kept.clone()).or_else(|e| { problem = e; read_guide(account, n).ok_or(()) });
         if let Ok(g) = got {
@@ -595,7 +595,7 @@ fn attempt(url: &str, path: &Path, progress: &Mutex<Progress>, cancel: &AtomicBo
     let full: u64 = range.rsplit('/').next().and_then(|n| n.parse().ok()).unwrap_or(0);
     let (mut bytes, total) = match response.status().as_u16() {
         206 if range.split('-').next().and_then(|n| n.trim().parse().ok()) == Some(have) => (have, if full > 0 { full } else { have + length }),
-        206 => return Err(GiveUp("the server resumed at the wrong place".into())),
+        206 => return Err(GiveUp("the server continued at the wrong place".into())),
         416 if have > 0 && full == have => return Ok(true),
         200 if have > 0 && length == have => return Ok(true),
         200 => (0, length), // no resume support: start over

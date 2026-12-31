@@ -31,12 +31,12 @@ A light IPTV player for Windows 10 and 11 (64-bit), with a trial for Android TV,
 - Missing covers and descriptions, and age ratings, found without any account, if you turn them on
 - On a TV: type long links, logins and passwords on your phone, through a QR code
 - Age ratings for your country, and scores from IMDb and Rotten Tomatoes, if you turn them on
-- Texts and everything else in the size you want
-- Begin with the channel that you watched last, if you like
+- Text and buttons in the size you want
+- Start with the channel that you watched last, if you like
 - Favourites as the first category of live, movies and series, categories of your own, and the provider's in your own order or hidden
 - A PIN for chosen categories or the whole app, and a private mode without history
 - The same history and favourites on several devices, through your Google Drive or a folder that you share between them. That is your backup too, with restore points from the last days and months. Or save it all to an encrypted file
-- A channel that keeps stopping gets a larger buffer by itself, until you change the channel
+- A larger buffer for a channel that keeps stopping, until you change the channel
 - Speed check, other versions of a title, and downloads that start playing as soon as they can be watched without stops
 - What a programme is about and what comes after it, over the picture while you watch
 - Continue has what you watched, the latest first: films resume where you stopped, a series goes on with the right episode and comes to the top when it has new ones, live channels are always live. A green tick marks what you have finished
@@ -45,7 +45,7 @@ A light IPTV player for Windows 10 and 11 (64-bit), with a trial for Android TV,
 - Downloads that continue after an interruption
 
 ## Privacy
-Links and logins are encrypted on your computer and are sent only to your own provider. Covers and logos come from the image servers named in your playlist; you can turn them off in Settings, **Covers and texts**. Descriptions of programmes come from your TV guide. For those of films, series and episodes, for the names of series whose titles have none, and for the end of your subscription, your own provider is asked with the login you already use there. The answers are kept encrypted, and you can turn descriptions off in the same place. To look for a new version the app asks GitHub for the latest release, without sending anything about you; you can turn that off in Settings, **Updates**. Nothing else is sent anywhere.
+Links and logins are encrypted on your computer and are sent only to your own provider. Covers and logos come from the image servers named in your playlist; you can turn them off in Settings, **Covers and descriptions**. Descriptions of programmes come from your TV guide. For those of films, series and episodes, for the names of series whose titles have none, and for the end of your subscription, your own provider is asked with the login you already use there. The answers are kept encrypted, and you can turn descriptions off in the same place. To look for a new version the app asks GitHub for the latest release, without sending anything about you; you can turn that off in Settings, **Updates**. Nothing else is sent anywhere.
 
 If you turn on **Backup and sync**, the watch history, favourites, what you want to watch next, the words you follow, categories and settings are encrypted with your own password and written to the folder that you choose, or to your Google Drive: one file, `IPanaTV.sync`, and restore points beside it, `IPanaTV before <day>.backup`. The app can reach nothing else in the Drive. Links and logins go along only if you tick that. When you untick it, they are taken out of the file and the restore points too. Nobody can open it without the password, and nobody can bring that back.
 
@@ -55,7 +55,7 @@ If you turn on **Backup and sync**, the watch history, favourites, what you want
 
 The [privacy policy](PRIVACY.md) has all of this in detail, also for Google Drive.
 
-If you turn on **Look in public film databases** in Settings (on Android TV **Look for missing covers and texts**), the names of titles without a cover or description of their own are sent to [TVmaze](https://www.tvmaze.com) and [Wikipedia](https://en.wikipedia.org), which need no account, or to [TMDB](https://www.themoviedb.org) if you add your own key. It is off until you do. Your playlist, links, logins and history are never sent. This product uses the TMDB API but is not endorsed or certified by TMDB.
+If you turn on **Find missing covers and descriptions** in Settings, the names of titles without a cover or description of their own are sent to [TVmaze](https://www.tvmaze.com) and [Wikipedia](https://en.wikipedia.org), which need no account, or to [TMDB](https://www.themoviedb.org) if you add your own key. It is off until you do. Your playlist, links, logins and history are never sent. This product uses the TMDB API but is not endorsed or certified by TMDB.
 
 **Age ratings** and **scores** are off too until you turn them on. Then the names of films and series that you stay on are sent to Wikipedia and [Wikidata](https://www.wikidata.org) for the ratings, or to [TMDB](https://www.themoviedb.org) if you add your own key, and to [OMDb](https://www.omdbapi.com) for the scores at IMDb and Rotten Tomatoes, with a free key of your own. The country for the ratings comes from the settings of your device, or you choose it. Where you are is never looked up. IPanaTV has nothing to do with any of these services.
 

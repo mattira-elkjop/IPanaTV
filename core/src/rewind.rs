@@ -76,13 +76,13 @@ impl Now {
     /// What a paused channel tells.
     pub fn paused(&self) -> String {
         if !self.lost.is_empty() {
-            return format!("Paused. Nothing more can be kept: {}", self.lost);
+            return format!("Paused. Saving has stopped: {}", self.lost);
         }
         if self.left <= WARNING {
-            return format!("Paused. It plays on in {} s, because no more can be kept", self.left / 1000);
+            return format!("Paused. Continues in {} s, because the space is used up", self.left / 1000);
         }
         let problem = if self.problem.is_empty() { String::new() } else { format!(". {}", self.problem) };
-        format!("Paused, for up to another {}{problem}", minutes(self.left as f64 / 1000.0))
+        format!("Paused. You can pause for another {}{problem}", minutes(self.left as f64 / 1000.0))
     }
 }
 
@@ -234,7 +234,7 @@ impl Rewind {
     /// Whether a channel can be kept, as far as is known, or why not.
     pub fn check(&self, want: &Want, recorder: &Recorder) -> Result<(), String> {
         if self.is_refused(&want.channel) {
-            return Err("This channel comes in a form that can't be paused".into());
+            return Err("This channel's format can't be paused".into());
         }
         // What is there of the one before will be free.
         let held = self.job().iter().chain(lock(&self.0.ending).iter()).filter(|j| j.want.folder == want.folder).map(|j| lock(&j.state).held()).sum();
@@ -668,7 +668,7 @@ impl Taker for Line<'_> {
         let begins = self.stream.take(bytes, &mut out);
         let mut s = lock(&self.job.state);
         if s.written == 0 && self.stream.junk > 2_000_000 {
-            return Err(Stop::Never("this channel comes in a form that can't be kept".into()));
+            return Err(Stop::Never("this channel's format can't be saved".into()));
         }
         if out.is_empty() {
             return Ok(());
@@ -768,8 +768,8 @@ fn room_for(folder: &Path, rate: u64, held: u64) -> Option<i64> {
 
 fn fits(folder: &Path, rate: u64, held: u64) -> Result<(), String> {
     match room_for(folder, rate, held) {
-        None if !place::far(folder) => Err("The place for paused television can't be reached. Is the drive connected?".into()),
-        Some(ms) if ms < FEWEST => Err(format!("There is too little room to pause: {} stay free, and what is left is enough for less than 10 minutes", recorder::size(left_free(if place::far(folder) { 0 } else { space(folder).map_or(0, |s| s.1) })))),
+        None if !place::far(folder) => Err("The folder for paused TV isn't available. Check that its drive is connected".into()),
+        Some(ms) if ms < FEWEST => Err(format!("Not enough space to pause for 10 minutes. {} must stay free", recorder::size(left_free(if place::far(folder) { 0 } else { space(folder).map_or(0, |s| s.1) })))),
         _ => Ok(()),
     }
 }
@@ -779,11 +779,11 @@ pub fn about(folder: &Path, minutes: u32) -> String {
     const HD: u64 = 750_000;
     let need = recorder::size(HD * minutes as u64 * 60);
     match room_for(folder, HD, 0) {
-        None if place::far(folder) => format!("{minutes} minutes in HD take about {need}"),
-        None => "This place can't be reached now".into(),
-        Some(ms) if ms < FEWEST => "There is too little room here, so it is not offered".into(),
-        Some(ms) if ms < minutes as i64 * 60_000 => format!("There is room for about {} minutes in HD", ms / 60_000),
-        Some(_) => format!("There is room. {minutes} minutes in HD take about {need}"),
+        None if place::far(folder) => format!("{minutes} minutes in HD use about {need}"),
+        None => "Not available now".into(),
+        Some(ms) if ms < FEWEST => "Not enough space to pause".into(),
+        Some(ms) if ms < minutes as i64 * 60_000 => format!("Space for about {} minutes in HD", ms / 60_000),
+        Some(_) => format!("{minutes} minutes in HD use about {need}"),
     }
 }
 

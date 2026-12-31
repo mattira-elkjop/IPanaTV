@@ -452,7 +452,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             val k = keeps(p)
             if (holding && begun && k == null) {
                 goLive(p)
-                return tell("This channel can't be paused, so it goes on live")
+                return tell("This channel can't be paused. Back to live")
             }
             // No more can be kept.
             if (k != null && k.left <= 0) return pauseLive(p)
@@ -590,11 +590,11 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         telling = now() + 20_000
         if (more > 0) {
             ahead = more.toInt()
-            told = "This channel kept stopping, so ${more / 1000} s are fetched ahead now"
+            told = "The channel kept stopping, so the buffer is now ${more / 1000} s"
             if (!e.ahead(ahead)) reopen()
             return
         }
-        val no = "This channel keeps stopping, and fetching more ahead is no help"
+        val no = "The channel keeps stopping, even with a larger buffer"
         val lead = "$no. Hold OK for a lighter version"
         told = if (lighter.isNullOrEmpty()) no else lead
         if (lighter == null) {
@@ -640,13 +640,13 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         if (refused && tries == 2) around.replayed(p, false)
         if (refused && tries >= 3) {
             tries = 6
-            message = "Your provider sends no catch-up for this programme. ▼ leads back to live"
+            message = "No catch-up available for this programme. Press ▼ to go to live"
         } else if (tries < 6) {
-            message = if (good > 0) "The stream stopped. Connecting again…" else "The provider sends nothing. Trying again…"
+            message = if (good > 0) "The stream stopped. Reconnecting…" else "No answer from the provider. Trying again…"
             // A recording that has ended leaves the connection to the channel itself.
             again = now() + if (p.live && link.startsWith("http://127.")) 300 else if (p.live && tries == 1 && good > 0) 500 else tries * 2000
         } else {
-            message = "This does not play" + (if (e.problem.isEmpty()) "" else ": it ${e.problem}") + ". Press OK to try again."
+            message = "This can't be played" + (if (e.problem.isEmpty()) "" else ": it ${e.problem}") + ". Press OK to try again."
         }
     }
 
@@ -735,7 +735,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             if (p.live && (paused || (keeps(p)?.behind ?: 0) > 0)) "Go to live" to { goLive(p) } else null,
             skip?.let { it.name to { skipIt() } },
             if (p.next.isNotEmpty()) "Next episode" to { around.beside(p, true) } else null,
-            if (p.earlier) "Earlier episode" to { around.beside(p, false) } else null,
+            if (p.earlier) "Previous episode" to { around.beside(p, false) } else null,
             if (e != null && e.texts.isNotEmpty()) "Subtitles" to { chooseText() } else null,
             if (e != null && e.sounds.size > 1) "Sound" to { chooseSound() } else null,
             if (good > 0 && length > 0) "From the beginning" to { button = -1; to(0) } else null,
@@ -853,7 +853,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
                 sound.setStreamVolume(AudioManager.STREAM_MUSIC, Math.round(to * sound.getStreamMaxVolume(AudioManager.STREAM_MUSIC)), 0)
                 saysSwipe = "Volume ${(to * 100).toInt()} %"
             }
-            Swipe.CHANNEL -> saysSwipe = if (abs(swiped) < 0.15f) "" else if (swiped < 0) "Next channel" else "Earlier channel"
+            Swipe.CHANNEL -> saysSwipe = if (abs(swiped) < 0.15f) "" else if (swiped < 0) "Next channel" else "Previous channel"
             else -> {}
         }
         bar.invalidate()
@@ -942,9 +942,9 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
 
     private fun chooseShape() = around.choose("Picture", Shape.entries.map { s -> Entry(s.title, on = s == shape) { shape = s; tuned() } })
 
-    private fun late(ms: Long) = if (ms == 0L) "as it is" else String.format(Locale.ROOT, "%.1f s %s", abs(ms) / 1000f, if (ms > 0) "later" else "earlier")
+    private fun late(ms: Long) = if (ms == 0L) "original" else String.format(Locale.ROOT, "%.1f s %s", abs(ms) / 1000f, if (ms > 0) "later" else "earlier")
 
-    private fun chooseDelays() = around.choose("Sound and subtitles in time", listOf(
+    private fun chooseDelays() = around.choose("Sound and subtitle delay", listOf(
         Entry("Sound: ${late(delays.first)}", more = true) { chooseDelay("Sound", delays.first) { delays = it to delays.second } },
         Entry("Subtitles: ${late(delays.second)}", more = true) { chooseDelay("Subtitles", delays.second) { delays = delays.first to it } },
     ))
@@ -981,7 +981,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             if (e != null && e.texts.isNotEmpty()) Entry("Subtitles: ${e.texts.firstOrNull { it.on }?.name ?: "off"}", more = true) { chooseText() } else null,
             if (!p.live) Entry("Speed: ${name(rate).lowercase()}", more = true) { chooseRate() } else null,
             Entry("Picture: ${shape.title.substringBefore(',').lowercase()}", more = true) { chooseShape() },
-            if (e != null) Entry("Sound and subtitles in time", more = true) { chooseDelays() } else null,
+            if (e != null) Entry("Sound and subtitle delay", more = true) { chooseDelays() } else null,
             Entry("Sleep timer: " + if (sleepAtEnd) "when this ends" else if (sleep > 0) "in ${(sleep - now()) / 60_000 + 1} min" else "off", more = true) { chooseSleep() },
             // Each plays some things that the other can't, or misses a sound or subtitles.
             if (e != null) Entry("Play it with ${if (vlc) "Media3" else "VLC"} instead") { tries = 0; vlc = !vlc; if (!vlc) delays = 0L to 0L; reopen() } else null,
@@ -1062,7 +1062,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             paused && play?.live == true -> play?.let(::keeps)?.paused ?: "Paused"
             (engine?.first ?: 0) == 0L -> {
                 val s = (engine?.waited ?: 0) / 1000
-                val slow = if (s >= 15) "The provider has not answered yet" else "Connecting…"
+                val slow = if (s >= 15) "No answer from the provider yet" else "Connecting…"
                 if (s > 0) "$slow $s s" else slow
             }
             stuck > 0 && time - stuck > 1500 -> "Waiting for the provider… ${(time - stuck) / 1000} s"
@@ -1140,7 +1140,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             val on = now.takeIf { !timed }
             // A finger finds the buttons without going to them.
             val choosing = button >= 0 || touch
-            if (touch) buttons = actions(p).filter { it.first != "More" && it.first != "Next episode" && it.first != "Earlier episode" && it.first != skip?.name }
+            if (touch) buttons = actions(p).filter { it.first != "More" && it.first != "Next episode" && it.first != "Previous episode" && it.first != skip?.name }
             val aired = aired(p)
             // What a channel shows is told here, too, so that nobody has to look for it.
             val told = if (p.live && on != null && on.text.isNotEmpty()) look.high(width - 80 * dp, on.text, 15f, if (touch) 2 else 3) + 14 * dp else 0f
@@ -1244,7 +1244,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             val head = if (p.follow && alone >= ALONE) "Still watching?" else if (p.follow) "The next episode starts in ${(after - time) / 1000 + 1} s" else "Next episode"
             look.text(c, x, box.top + 34 * dp, room, head, 17f, look.accentLine, true)
             look.text(c, x, box.top + 72 * dp, room, p.next, 21f, look.text, true)
-            look.text(c, x, box.top + 116 * dp, room, if (touch) "Tap here to play it now" else "OK plays it now. Back goes to the lists.", 15f, look.muted)
+            look.text(c, x, box.top + 116 * dp, room, if (touch) "Tap here to play it now" else "Press OK to play now, Back to go to the lists.", 15f, look.muted)
         }
     }
 

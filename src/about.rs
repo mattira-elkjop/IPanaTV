@@ -87,8 +87,8 @@ impl App {
             let Some(row) = row else {
                 ui.weak(match &self.view {
                     _ if self.settings.accounts.is_empty() || self.page.is_some() => "",
-                    View::Show(_) => "Choose an episode to see what it is about.",
-                    _ => "Choose a title to see what it is about. A double click or Enter plays it.",
+                    View::Show(_) => "Choose an episode to see its description.",
+                    _ => "Choose a title to see its description. Double-click to play it.",
                 });
                 ui.allocate_space(ui.available_size());
                 return;
@@ -125,7 +125,7 @@ impl App {
                                     }
                                 });
                             }
-                            None if ipanatv_core::past::read_key(&self.key_of(row)).is_some() => drop(ui.weak("Your provider does not keep this programme any more.")),
+                            None if ipanatv_core::past::read_key(&self.key_of(row)).is_some() => drop(ui.weak("This programme is no longer available.")),
                             None => drop(ui.weak("This title is no longer in your playlist.")),
                         }
                     }
@@ -293,9 +293,9 @@ impl App {
         if !plot.is_empty() {
             ui.add(Label::new(RichText::new(plot).color(look.text)).wrap());
         } else if asked {
-            ui.weak("Your provider has no description of this title.");
+            ui.weak("No description from your provider.");
         } else if series && self.settings.descriptions && self.playing.is_some() && self.account.status_link().is_some() {
-            ui.weak("What this series is about is fetched when nothing is playing, so that the stream keeps its speed.");
+            ui.weak("The description loads when nothing is playing, to keep the stream fast.");
         }
         for (name, text) in [("Director", &info.director), ("With", &info.cast)] {
             if !text.is_empty() {
@@ -442,25 +442,25 @@ impl App {
         let running = self.speed.as_ref().is_some_and(|c| c.result.lock().unwrap().is_none());
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
-            if look::chip(ui, &look, "Watch next", self.is_next(n)).on_hover_text("Puts it under Watch next, until it has been watched to its end (W)").clicked() {
+            if look::chip(ui, &look, "Watch next", self.is_next(n)).on_hover_text("Adds it to Watch next until you have watched it (W)").clicked() {
                 acts.push(Act::Next(n));
             }
             let free = !running && self.playing.is_none() && self.download.is_none();
             let button = ui.add_enabled_ui(free, |ui| look::small_button(ui, &look, "Check speed")).inner;
-            let button = button.on_hover_text("Whether your connection is fast enough for this title. Takes 8 seconds");
-            if button.on_disabled_hover_text("Stop the video and the download first: they would share the speed").clicked() {
+            let button = button.on_hover_text("Tests if your connection is fast enough for this title. Takes 8 seconds");
+            if button.on_disabled_hover_text("Stop the video and the download first, for a correct result").clicked() {
                 acts.push(Act::CheckSpeed(n));
             }
             match check.map(|c| c.result.lock().unwrap().clone()) {
                 None => {}
                 Some(None) => drop(ui.weak("Checking…")),
-                Some(Some(Err(e))) => drop(ui.weak(format!("Could not check: {e}."))),
+                Some(Some(Err(e))) => drop(ui.weak(format!("Couldn't check: {e}."))),
                 Some(Some(Ok(s))) => {
                     let watched = self.history.get(&key).map_or(0, |e| e.length);
                     let length = if let media::Length::Ms(ms) = s.length { ms } else { watched };
                     ui.label(media::verdict(s.rate, s.size, length));
                     if s.length == media::Length::AtEnd {
-                        ui.label("A download of this file only plays once it is complete.");
+                        ui.label("This file can only be watched when the download is complete.");
                     }
                     if s.rate < media::needed(s.size, length) * 1.3 && ui.add_enabled_ui(free, |ui| look::small_button(ui, &look, "Download and play when ready")).inner.clicked() {
                         acts.push(Act::DownloadAndPlay(n));

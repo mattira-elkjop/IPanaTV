@@ -103,7 +103,7 @@ fn sign_in(tell: &dyn Fn(Step), stop: &AtomicBool) -> Result<String, String> {
         let next = Instant::now() + pause;
         while Instant::now() < next {
             if stop.load(Ordering::Relaxed) {
-                return Err("The sign-in was stopped".into());
+                return Err("Sign-in cancelled".into());
             }
             std::thread::sleep(Duration::from_millis(200));
         }
@@ -116,16 +116,16 @@ fn sign_in(tell: &dyn Fn(Step), stop: &AtomicBool) -> Result<String, String> {
         match text(&v, "error").as_str() {
             "authorization_pending" => {}
             "slow_down" => pause += Duration::from_secs(5),
-            "access_denied" => return Err("The access was not allowed".into()),
+            "access_denied" => return Err("Access was not allowed. Sign in again and allow it".into()),
             "expired_token" => break,
             e => return Err(format!("Google refused the sign-in ({e})")),
         }
     }
-    Err("The code is too old now. Try again".into())
+    Err("The code has expired. Try again".into())
 }
 
 /// Says that the user has to sign in again.
-pub const SIGN_IN: &str = "Google asks for a new sign-in";
+pub const SIGN_IN: &str = "Sign in to Google again";
 
 /// A copy of what was shared, from before a day.
 #[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq, Debug)]
@@ -157,7 +157,7 @@ impl Drive {
             (401, _) => Err(SIGN_IN.into()),
             (status, answer) => {
                 let full = String::from_utf8_lossy(&answer).contains("storageQuotaExceeded");
-                Err(if full { "The Drive is full".into() } else { format!("Google Drive refused it ({status})") })
+                Err(if full { "Your Google Drive is full".into() } else { format!("Google Drive refused it ({status})") })
             }
         }
     }

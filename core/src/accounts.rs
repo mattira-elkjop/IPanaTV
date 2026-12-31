@@ -107,9 +107,9 @@ impl Account {
             }
             self.link = crate::portal::tidy(&self.link);
             if !is_web_link(&self.link) {
-                return Err("The portal must be an address such as http://example.com:8080/c");
+                return Err("Type the portal's address, such as http://example.com:8080/c");
             }
-            self.user = crate::portal::mac(&self.user).ok_or("The MAC address must have twelve digits, such as 00:1A:79:12:34:56.")?;
+            self.user = crate::portal::mac(&self.user).ok_or("A MAC address has twelve characters, such as 00:1A:79:12:34:56.")?;
             // It takes the place of the password in the addresses of titles.
             self.password = "portal".into();
         } else if self.kind == Kind::Xtream {
@@ -121,16 +121,16 @@ impl Account {
             }
             self.link.truncate(self.link.trim_end_matches('/').len());
             if !is_web_link(&self.link) {
-                return Err("The server must be an address such as http://example.com:8080");
+                return Err("Type the server's address, such as http://example.com:8080");
             }
             if self.user.is_empty() || self.password.is_empty() {
-                return Err("Fill in both the username and the password.");
+                return Err("Type both the username and the password.");
             }
         } else if !is_web_link(&self.link) && !Path::new(&self.link).is_file() {
-            return Err("The playlist must be a link starting with http:// or https://, or an existing file.");
+            return Err("Type a playlist link that starts with http:// or https://, or choose a file.");
         }
         if self.own_guides().iter().any(|g| !is_web_link(g) && !Path::new(g).is_file()) {
-            return Err("Each TV guide must be a link starting with http:// or https://, or an existing file.");
+            return Err("Type TV guide links that start with http:// or https://, or choose a file.");
         }
         Ok(())
     }

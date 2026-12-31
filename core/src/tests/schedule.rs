@@ -137,9 +137,9 @@ fn plans_survive_trouble() {
 
 #[test]
 fn trials_tell_what_they_saw() {
-    assert_eq!(trial_result(500, 3, Some(4)), "It was asleep, and woke up in time");
-    assert!(trial_result(2, 3, Some(4)).contains("had not fallen asleep") && trial_result(-900, 3, Some(4)).contains("restarted"));
-    assert!(trial_result(500, 3, Some(70)).ends_with("needed 70 seconds") && trial_result(500, 3, None).contains("could not be reached"));
+    assert_eq!(trial_result(500, 3, Some(4)), "It works: the device was asleep and woke up in time");
+    assert!(trial_result(2, 3, Some(4)).contains("never slept") && trial_result(-900, 3, Some(4)).contains("restarted"));
+    assert!(trial_result(500, 3, Some(70)).ends_with("took 70 seconds") && trial_result(500, 3, None).contains("no connection"));
     assert!(trial_result(500, 300, Some(1)).contains("5 minutes too late"));
 }
 
@@ -175,7 +175,7 @@ pub fn planned_for_real(dir: &Path) {
     all.follow("a", |k| (k == "a/live/5").then(|| new.clone()), |_, title, start| (title == "News" && start == t + 5000).then_some((t + 5600, t + 6600)));
     let p = all.get(id).unwrap();
     assert_eq!((p.start, p.stop, &p.url), (t + 5600, t + 6600, &new));
-    assert!(all.take_news().unwrap().starts_with("News has moved in the TV guide"));
+    assert!(all.take_news().unwrap().starts_with("News has a new time in the TV guide"));
     all.follow("b", |_| Some("x".into()), |_, _, _| Some((1, 2)));
     assert_eq!(all.get(id).unwrap(), p);
 
@@ -219,7 +219,7 @@ pub fn planned_for_real(dir: &Path) {
     // Only at the second try: a drive can be slow to wake up.
     let id = all.add(Plan { why: "no drive".into(), folder: dir.join("file").join("no"), ..made(t - 10, t + 4000) });
     until("the other place", 5, || { all.tick(now()); matches!(all.get(id).unwrap().state, State::Running(_)) });
-    assert!(all.take_news().unwrap().ends_with("in the usual place instead") && all.recorder().running().unwrap().0.folder == second);
+    assert!(all.take_news().unwrap().ends_with("in the usual folder instead") && all.recorder().running().unwrap().0.folder == second);
     // Until the user stops it, it is a recording like any other.
     all.set_end(0);
     assert_eq!((all.list(), all.recorder().running().map(|r| (r.0.key, r.0.until)).unwrap().1), (vec![], 0));
@@ -241,7 +241,7 @@ pub fn planned_for_real(dir: &Path) {
     let id = all.try_waking(&format!("{server}{secret}"));
     assert!(all.get(id).unwrap().start >= t + TRIAL && all.clashes(0, i64::MAX).is_empty());
     all.tick(now() + TRIAL + 1);
-    assert!(matches!(all.get(id).unwrap().state, State::Told(ref s) if s.contains("had not fallen asleep")));
+    assert!(matches!(all.get(id).unwrap().state, State::Told(ref s) if s.contains("never slept")));
     assert!(asked.lock().unwrap()[before..].iter().all(String::is_empty), "no stream for the trial");
     all.add(made(t + 9000, t + 9900));
     all.remove_account("a");
@@ -279,20 +279,20 @@ pub fn planned_on_a_tv(dir: &Path) {
 
     // A programme of the guide, and then another at that time.
     assert_eq!(tv.press_programme(0, t + 3600), Then::Menu);
-    pick(&mut tv, "Record it");
+    pick(&mut tv, "Record");
     let film = tv.lib.schedule.list()[0].clone();
     assert_eq!((film.from(), film.until(), film.folder.clone(), film.guided), (t + 3480, t + 7500, dir.join("planned"), true));
     assert!(tv.status()[1].starts_with("A Film will be recorded "), "{:?}", tv.status());
     tv.press_programme(0, t + 3600);
-    assert_eq!(tv.menu()[1].name, "Do not record it");
+    assert_eq!(tv.menu()[1].name, "Don't record");
     tv.press_programme(1, t + 3600);
-    assert_eq!(pick(&mut tv, "Record it"), Then::Menu);
-    assert!(tv.menu()[0].name.starts_with("Keep only A Film, "));
-    pick(&mut tv, "Record this one instead");
+    assert_eq!(pick(&mut tv, "Record"), Then::Menu);
+    assert!(tv.menu()[0].name.starts_with("Record only A Film, "));
+    pick(&mut tv, "Record only this one");
     assert_eq!(tv.lib.schedule.list().iter().map(|p| p.title()).collect::<Vec<_>>(), ["A Match"]);
     tv.press_programme(0, t + 3600);
-    pick(&mut tv, "Record it");
-    pick(&mut tv, "Plan both");
+    pick(&mut tv, "Record");
+    pick(&mut tv, "Record both");
     assert_eq!(tv.lib.schedule.list().len(), 2);
 
     // The provider moves the film and has another address.
@@ -304,7 +304,7 @@ pub fn planned_on_a_tv(dir: &Path) {
     // Any time, with a few presses.
     tv.menu_of_row(0);
     pick(&mut tv, "Record");
-    assert_eq!(pick(&mut tv, "At another time"), Then::Menu);
+    assert_eq!(pick(&mut tv, "Choose a time"), Then::Menu);
     assert_eq!((tv.menu().len() / 2, tv.menu()[1].name.as_str()), (7, "Tomorrow"));
     pick(&mut tv, "Tomorrow");
     assert_eq!((tv.menu()[0].name.as_str(), tv.menu().len()), ("00:00", 24));
@@ -323,10 +323,10 @@ pub fn planned_on_a_tv(dir: &Path) {
     assert_eq!((tv.line(1).unwrap().title, tv.line(3).unwrap().end), ("A Match".into(), "Tomorrow 21:35".into()));
     assert!(tv.about(2, true).text.contains("This device") && tv.about(2, true).title == "A Film");
     assert_eq!(tv.press(3), Some(Then::Menu));
-    pick(&mut tv, "Do not record it");
+    pick(&mut tv, "Don't record");
     assert_eq!(tv.lib.rows.len(), 3);
     // Another place counts for them too.
-    let line = tv.settings().iter().position(|s| s.name == "Keep recordings on").unwrap();
+    let line = tv.settings().iter().position(|s| s.name == "Where to save recordings").unwrap();
     tv.change(line);
     pick(&mut tv, "USB drive");
     assert!(tv.lib.schedule.list().iter().all(|p| p.folder == dir.join("planned2")));
@@ -340,7 +340,7 @@ pub fn planned_on_a_tv(dir: &Path) {
     let Soon::Asks(text) = tv.planned("a/live/2") else { panic!("nothing asked") };
     assert!(text.starts_with("A Film on One will be recorded at ") && tv.menu().len() == 4, "{text}");
     assert_eq!(tv.planned("a/live/2"), Soon::Nothing);
-    assert!(matches!(tv.menu()[1].what, Deed::Channel(0)) && pick(&mut tv, "Record it") == Then::Lists(0));
+    assert!(matches!(tv.menu()[1].what, Deed::Channel(0)) && pick(&mut tv, "Record") == Then::Lists(0));
     // No answer is a yes: the time comes, and the player has to let go.
     tv.lib.schedule.change(film, |p| p.start = now());
     // The clock does not jump like this otherwise, so the schedule may look only every 20 s by now.
@@ -361,7 +361,7 @@ pub fn planned_on_a_tv(dir: &Path) {
     tv.menu_of_row(1);
     pick(&mut tv, "Record");
     if pick(&mut tv, "Until I stop it") == Then::Menu {
-        pick(&mut tv, "Record, and end");
+        pick(&mut tv, "Record and stop");
     }
     assert!(tv.begin_recording(|| ()));
     let mut plan = tv.lib.plan(0, "Late", now() + 200, now() + 900, dir);
@@ -377,15 +377,15 @@ pub fn planned_on_a_tv(dir: &Path) {
     assert!(again - id < 2);
     let id = again;
     let Soon::Asks(text) = tv.planned("") else { panic!("nothing asked about the second") };
-    assert!(text.contains("but A Match is being recorded") || text.contains("but Two is being recorded"), "{text}");
-    pick(&mut tv, "End it at ");
+    assert!(text.contains("but A Match is still recording") || text.contains("but Two is still recording"), "{text}");
+    pick(&mut tv, "Stop it at ");
     assert_eq!(tv.lib.recorder.running().unwrap().0.until, from);
     tv.lib.schedule.remove(id);
     tv.lib.stop_recording();
     assert!(tv.lib.recorder.await_end(Duration::from_secs(5)));
 
     // The trial, from the settings.
-    let line = tv.settings().iter().position(|s| s.name.starts_with("Try whether")).unwrap();
+    let line = tv.settings().iter().position(|s| s.name.starts_with("Test wake-up")).unwrap();
     assert_eq!(tv.change(line), Then::Settings);
     assert!(tv.status()[1].starts_with("Turn the TV off now") && tv.lib.schedule.list()[0].trial);
 }

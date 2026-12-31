@@ -193,7 +193,7 @@ def test_larger_buffer_picture():
         return 'skipped: this emulator is too slow for it'
     channel(2)
     plays()
-    say(see(r'kept stopping, so \d+ s are fetched ahead', 150)[0])
+    say(see(r'kept stopping, so the buffer is now \d+ s', 150)[0])
     provider.steady.add(2)
     time.sleep(8)
     plays()
@@ -204,7 +204,7 @@ def test_larger_buffer_sound():
     if slow():
         return 'skipped: this emulator is too slow for it'
     channel(3)
-    say(see(r'kept stopping, so \d+ s are fetched ahead', 150)[0])
+    say(see(r'kept stopping, so the buffer is now \d+ s', 150)[0])
     assert len(requests('/live/u/p/3.ts')) == 1, 'it connected again'
 
 
@@ -274,16 +274,16 @@ def pausing(n):
     keys(BACK, wait=1)
     keys(*[LEFT] * 4, *[DOWN] * 6, OK, wait=0.5)
     for _ in range(16):
-        if 'only writes' in look():
+        if 'Longest pause' in look():
             break
         keys(DOWN, wait=1)
-    see('only writes')
+    see('Longest pause')
     keys(RIGHT, wait=0.8)
     keys(OK, wait=1.5)
     keys(*[UP] * 3, *[DOWN] * n, OK, wait=0.5)
     # The value of the chosen line is hard to read, so another one is chosen.
     keys(DOWN, wait=0.8)
-    see(('Off', r'Pause only(?! writes)', 'Pause and rewind')[n])
+    see(('Off', r'Pause only(?! saves)', 'Pause and rewind')[n])
     keys(BACK, wait=1)
     to_channels()
 
@@ -379,7 +379,7 @@ def plan():
     see('Record')
     # After the star and Play.
     keys(DOWN, DOWN, OK, wait=1)
-    see('At another time')
+    see('Choose a time')
     keys(*[DOWN] * 12, OK, wait=0.3)
     see('Tomorrow')
     now = device_time()
@@ -525,7 +525,7 @@ def test_catchup():
     plays()
     keys(BACK, wait=1.5)
     menu()
-    see('from its beginning')
+    see('from the beginning')
     # With a guide it is the first.
     keys(OK)
     wait_for(lambda: any(r[1].startswith('/past/') for r in provider.seen), 15, 'the past was not asked for')
@@ -654,7 +654,7 @@ def test_touch_lists():
     keys(BACK, wait=1)
     tap('Settings')
     tap('Appearance')
-    see('Size of everything')
+    see('Text and button size')
     keys(BACK, wait=1)
     see('Playback')
     tap('Movies')

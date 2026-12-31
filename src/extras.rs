@@ -107,7 +107,7 @@ impl App {
             After::Ask => {
                 self.extras.next_at = None;
                 if let Some(p) = &mut self.playing {
-                    p.message = Some("Still watching? Move the mouse to go on with the next episode.".into());
+                    p.message = Some("Still watching? Move the mouse to continue with the next episode.".into());
                 }
             }
             After::Wait => {
@@ -118,7 +118,7 @@ impl App {
                     self.extras.alone += 1;
                     self.play_next_episode();
                 } else if let Some(p) = &mut self.playing {
-                    p.message = Some(format!("The next episode starts in {} s.", left.as_secs() + 1));
+                    p.message = Some(format!("Next episode in {} s.", left.as_secs() + 1));
                 }
             }
         }
@@ -152,7 +152,7 @@ impl App {
                 look::label(ui, &format!("Stops in {}", data::clock(t.saturating_duration_since(Instant::now()).as_millis() as i64)), None, 30.0);
             }
         });
-        if self.next_episode().is_some() && ui.checkbox(&mut self.settings.next_episode, "Play the next episode by itself").changed() {
+        if self.next_episode().is_some() && ui.checkbox(&mut self.settings.next_episode, "Autoplay next episode").changed() {
             self.settings.save();
         }
     }
@@ -160,7 +160,7 @@ impl App {
     /// Switches between the two channels watched last.
     pub(crate) fn play_last_channel(&mut self) {
         let Some(n) = self.extras.last_channel().and_then(|k| self.find(k)) else {
-            self.status = "There is no earlier channel to go back to.".into();
+            self.status = "No previous channel yet.".into();
             return;
         };
         if let Some(row) = self.rows.iter().position(|r| *r == Row::Item(n)) {

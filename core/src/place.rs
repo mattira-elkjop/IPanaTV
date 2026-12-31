@@ -553,9 +553,9 @@ impl Far {
 /// Why it can't be written there now.
 fn why(e: &std::io::Error) -> String {
     match e.kind() {
-        ErrorKind::PermissionDenied => "the network folder does not let IPanaTV in",
+        ErrorKind::PermissionDenied => "the network folder refused the login",
         ErrorKind::StorageFull => "the network folder is full",
-        ErrorKind::NotFound => "the network folder was not found",
-        _ => "the network folder can't be reached",
+        ErrorKind::NotFound => "the network folder wasn't found",
+        _ => "the network folder isn't available",
     }.into()
 }

@@ -435,7 +435,7 @@ impl Player {
 fn load() -> Result<Api, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let dll = exe.parent().unwrap_or(Path::new(".")).join("vlc").join("libvlc.dll");
-    let missing = "The player files are missing. Keep the \"vlc\" folder next to the app.";
+    let missing = "Player files are missing. Keep the \"vlc\" folder next to the app, or download IPanaTV again.";
     if !dll.exists() {
         return Err(missing.into());
     }
@@ -500,7 +500,7 @@ fn work(window: isize, inbox: mpsc::Receiver<Command>, shared: &Mutex<Status>, l
     unsafe {
         let vlc = (api.new)(args.len() as c_int, args.as_ptr());
         if vlc.is_null() {
-            return Err("The built-in player could not start.".into());
+            return Err("The player couldn't start. Restart the app.".into());
         }
         let player = (api.media_player_new)(vlc);
         (api.event_attach)((api.media_player_event_manager)(player), BUFFERING, filling, std::ptr::null_mut());

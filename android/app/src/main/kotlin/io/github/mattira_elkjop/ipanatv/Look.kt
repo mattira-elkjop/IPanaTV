@@ -172,6 +172,7 @@ var touch = false
 /** The core and the pages speak of a remote control. */
 fun worded(s: String) = if (!touch) s else s.replace("Hold OK on", "Press and hold").replace("Holding OK on", "Pressing and holding").replace("holding OK on", "pressing and holding")
     .replace("Hold OK", "Press and hold").replace("Press OK on its name", "Tap its name").replace("Press OK", "Tap").replace("press OK", "tap here").replace("Press Back", "Go back")
+    .replace("TV refresh rate", "screen refresh rate")
 
 /** The PC app's own icons, `src/icons.rs`, on a field of 24 by 24: lines, closed and full shapes, and
  *  boxes with the radius of their corners. */

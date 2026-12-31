@@ -134,16 +134,16 @@ pub fn minutes(seconds: f64) -> String {
 pub fn verdict(rate: f64, size: u64, length: i64) -> String {
     let need = needed(size, length);
     if size == 0 || need == 0.0 {
-        return format!("Your provider sends {}. This file doesn't tell how much it needs.", speed(rate));
+        return format!("Speed from your provider: {}. This file doesn't say how much it needs.", speed(rate));
     }
-    let facts = format!("Your provider sends {}, and this film needs {} on average.", speed(rate), speed(need));
+    let facts = format!("Speed from your provider: {}. This title needs {} on average.", speed(rate), speed(need));
     let advice = if rate >= need * 1.3 {
         "It should play well.".to_string()
     } else if rate >= need {
-        "That is just enough. A larger buffer helps, or download it first.".into()
+        "Just fast enough. If it stops, raise the buffer or download it first.".into()
     } else {
         let wait = wait(0, size, rate, length, 0).map(minutes).unwrap_or_default();
-        format!("It will stop to buffer. Choose a lighter version, or download it: it can be watched after about {wait}.")
+        format!("Too slow to play without stops. Choose a lighter version, or download it: you can start watching after about {wait}.")
     };
     format!("{facts} {advice}")
 }

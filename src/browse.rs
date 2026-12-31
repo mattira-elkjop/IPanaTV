@@ -151,7 +151,7 @@ impl App {
         }
         if self.confirm_clear {
             egui::Modal::new(egui::Id::unique("clear")).show(ui.ctx(), |ui| {
-                ui.label("Clear the whole watch history of this playlist, with films, series and channels? You also lose the places where you stopped.");
+                ui.label("Clear all watch history for this playlist? You also lose where you stopped in movies and episodes.");
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     if look::button(ui, &look, None, "Clear history", true).clicked() {
@@ -310,7 +310,7 @@ impl App {
             self.heading(ui, "Recordings", |_| ());
             look::entry(ui, &look, "All recordings", &look::count(self.lib.count()), true, height);
             ui.add_space(6.0);
-            if look::small_button(ui, &look, "Where they go…").clicked() {
+            if look::small_button(ui, &look, "Change folder…").clicked() {
                 self.page = Some(Page::Recordings);
             }
             return;
@@ -332,7 +332,7 @@ impl App {
                         acts.push(Act::Categories(Change::Order(order)));
                     }
                 }
-            }).response.on_hover_text("The order of the categories. When you move one, the order becomes your own");
+            }).response.on_hover_text("Order of the categories. Moving one switches to your own order");
             ui.add_space(4.0);
         }
         self.playlist_choice(ui);
@@ -348,7 +348,7 @@ impl App {
             }
             if section == Section::Live {
                 button.context_menu(|ui| {
-                    if ui.button("Follow events by words…").clicked() {
+                    if ui.button("Follow events…").clicked() {
                         acts.push(Act::Ask(Ask::follow("", vec![], String::new())));
                     }
                     self.unfollow_menu(ui, self.follows(), acts);
@@ -363,7 +363,7 @@ impl App {
             acts.push(Act::Show(View::All));
         }
         for f in self.folders_in(section) {
-            let button = look::entry(ui, &look, &f.name, "Yours", here == View::Own(f.name.clone()), height).on_hover_text("Your own category. Right-click a title to put it in or take it out");
+            let button = look::entry(ui, &look, &f.name, "Yours", here == View::Own(f.name.clone()), height).on_hover_text("Your own category. Right-click a title to add or remove it");
             if button.clicked() {
                 acts.push(Act::Show(View::Own(f.name.clone())));
             }
@@ -371,7 +371,7 @@ impl App {
                 if ui.button("Rename…").clicked() {
                     acts.push(Act::Ask(Ask::Rename(f.name.clone())));
                 }
-                if ui.button("Delete the category").on_hover_text("Its titles stay in the playlist").clicked() {
+                if ui.button("Delete the category").on_hover_text("The titles stay in the playlist").clicked() {
                     acts.push(Act::RemoveFolder(f.name.clone()));
                 }
             });
@@ -382,20 +382,20 @@ impl App {
     /// What a right click on a category offers beyond its place.
     fn group_menu(&self, ui: &mut Ui, name: &str, section: Section, acts: &mut Vec<Act>) {
         let locked = self.is_locked(name);
-        if ui.button(if locked { "Open it without the PIN" } else { "Lock with a PIN…" }).clicked() {
+        if ui.button(if locked { "Remove PIN lock" } else { "Lock with a PIN…" }).clicked() {
             acts.push(Act::Lock(name.into()));
         }
         if matches!(section, Section::Live | Section::All) {
-            ui.menu_button("Move its times in the TV guide", |ui| {
-                if let Some(m) = crate::mine::shift_choice(ui, self.shift_of(None, name), Some("As in the settings")) {
+            ui.menu_button("Fix wrong guide times", |ui| {
+                if let Some(m) = crate::mine::shift_choice(ui, self.shift_of(None, name), Some("Same as in Settings")) {
                     acts.push(Act::Shift(None, name.into(), m));
                 }
             });
         }
-        if section == Section::Live && ui.button("Follow events by words…").on_hover_text("Channels with these words in their names are then among your favourites, for as long as your provider lists them").clicked() {
+        if section == Section::Live && ui.button("Follow events…").on_hover_text("Channels with these words in their name are added to your favourites").clicked() {
             acts.push(Act::Ask(Ask::follow("", vec![], name.into())));
         }
-        if ui.button("A new category of your own…").clicked() {
+        if ui.button("New category…").clicked() {
             acts.push(Act::Ask(Ask::Folder(None)));
         }
     }
@@ -415,11 +415,11 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
                 for f in self.follows() {
-                    if look::small_button(ui, &look, &format!("{}  ×", f.text())).on_hover_text("Every channel with all of these words in its name is here. Click to stop following them").clicked() {
+                    if look::small_button(ui, &look, &format!("{}  ×", f.text())).on_hover_text("Channels with all of these words in their name. Click to stop following").clicked() {
                         acts.push(Act::Unfollow(f.clone()));
                     }
                 }
-                if look::small_button(ui, &look, "Follow events by words…").on_hover_text("For channels that come and go, such as one for each match of your team").clicked() {
+                if look::small_button(ui, &look, "Follow events…").on_hover_text("For channels that come and go, such as your team's matches").clicked() {
                     acts.push(Act::Ask(Ask::follow("", vec![], String::new())));
                 }
             });
@@ -428,7 +428,7 @@ impl App {
         let here = matches!(self.view, View::All | View::Group(_)) && matches!(self.section(), Section::Live | Section::All);
         if here && typed.is_enough() && !self.follows().contains(&typed) && self.rows.iter().any(|r| matches!(r, Row::Item(n) if self.playlist.item(*n).is_live())) {
             ui.horizontal(|ui| {
-                if look::small_button(ui, &look, "Follow these words…").on_hover_text("Channels with these words in their names are then among your favourites, also those that come later").clicked() {
+                if look::small_button(ui, &look, "Follow these words…").on_hover_text("Channels with these words in their name are added to your favourites, new ones too").clicked() {
                     let group = if let View::Group(name) = &self.view { name.clone() } else { String::new() };
                     acts.push(Act::Ask(Ask::follow(self.search.trim(), vec![], group)));
                 }
@@ -457,7 +457,7 @@ impl App {
             });
         }
         let next = if live { 0 } else { self.next_in(section) };
-        if (next > 0 || *here == View::Next) && look::entry(ui, &look, "Watch next", &look::count(next), *here == View::Next, height).on_hover_text("Each goes from here by itself when you have watched it to its end").clicked() {
+        if (next > 0 || *here == View::Next) && look::entry(ui, &look, "Watch next", &look::count(next), *here == View::Next, height).on_hover_text("Removed when you have watched it").clicked() {
             acts.push(Act::Show(View::Next));
         }
         ui.add_space(6.0);
@@ -497,7 +497,7 @@ impl App {
         if self.edit_groups {
             ui.horizontal(|ui| {
                 for (hide, name) in [(true, "Hide all"), (false, "Show all")] {
-                    if look::small_button(ui, &look, name).on_hover_text("Everything in the list below. Use the search to pick, for example, one country").clicked() {
+                    if look::small_button(ui, &look, name).on_hover_text("All categories in the list below. Search first to pick only some, such as one country").clicked() {
                         acts.push(Act::Categories(Change::Hide(shown.iter().map(|(place, _)| *place).collect(), hide)));
                     }
                 }
@@ -706,7 +706,7 @@ impl App {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 for how in order::Loved::EVERY {
                     let line = look::entry(ui, &look, how.name(), "", how == now, 30.0);
-                    let line = if how.news_first() { line.on_hover_text("Series that you had finished come first when they get a new episode") } else { line };
+                    let line = if how.news_first() { line.on_hover_text("Finished series come first when they get a new episode") } else { line };
                     if line.clicked() {
                         acts.push(Act::SortLoved(how));
                     }
@@ -730,9 +730,9 @@ impl App {
             for s in Sort::EVERY {
                 let on = s != Sort::Added || self.numbered;
                 let line = ui.add_enabled_ui(on, |ui| look::entry(ui, &look, name(s), "", s == now, 30.0)).inner;
-                let line = line.on_disabled_hover_text("This playlist does not tell what was added when");
+                let line = line.on_disabled_hover_text("This playlist doesn't say when titles were added");
                 let line = match s {
-                    Sort::Added => line.on_hover_text("By the numbers that the provider gives to new titles"),
+                    Sort::Added => line.on_hover_text("Based on your provider's title numbers"),
                     Sort::Year => line.on_hover_text("If the title has a year, as in \"Film (2024)\""),
                     _ => line,
                 };
@@ -776,7 +776,7 @@ impl App {
                 0 => "Nothing found here.".to_string(),
                 n => format!("{} found here.", look::count(n)),
             });
-            if look::small_button(ui, &look, "Search in everything").clicked() {
+            if look::small_button(ui, &look, "Search everywhere").clicked() {
                 acts.push(Act::Section(Section::All));
             }
         });
@@ -785,22 +785,22 @@ impl App {
     fn nothing(&self, ui: &mut Ui) {
         let text = match &self.view {
             _ if self.loading[0] && self.playlist.len() == 0 => "Loading the playlist…",
-            _ if self.settings.accounts.is_empty() => "Add a playlist under Settings to begin.",
+            _ if self.settings.accounts.is_empty() => "Add a playlist in Settings to start.",
             _ if !self.search.trim().is_empty() => "",
-            _ if self.only != Only::Everything => "Nothing here with this filter.",
-            View::Favourites if self.part == Section::Live && !self.follows().is_empty() => "Your provider lists nothing with the words that you follow right now.",
-            View::Favourites => "Nothing here yet. The star beside a title, or S on the keyboard, adds it to the favourites.",
-            View::Continue if self.begun == Section::Live => "The channels that you have watched are here, the latest first.",
-            View::Continue => "What you watch is listed here, the latest first.",
-            View::Next => "Nothing here any more. Right-click a film or an episode to add it.",
+            _ if self.only != Only::Everything => "Nothing matches this filter.",
+            View::Favourites if self.part == Section::Live && !self.follows().is_empty() => "Nothing with the words you follow right now.",
+            View::Favourites => "No favourites yet. Click the star beside a title, or press S.",
+            View::Continue if self.begun == Section::Live => "Channels you watch appear here.",
+            View::Continue => "What you watch appears here.",
+            View::Next => "Nothing here yet. Right-click a movie or an episode to add it.",
             View::Show(n) if self.lib.unknown(*n).is_some() => match &self.fetching {
-                Some((name, true)) if *name == self.playlist.shows[*n].name => "Asking your provider for the episodes…",
-                _ => "Your provider did not tell any episodes of this series. Open it again to ask once more.",
+                Some((name, true)) if *name == self.playlist.shows[*n].name => "Loading the episodes…",
+                _ => "The episodes couldn't be loaded. Open the series again to retry.",
             },
-            View::Downloads => "Films and episodes that you download are here.",
-            View::Recordings => "Your recordings are here. To make one, right-click a channel and choose Record, or Record it at a programme in the TV guide.",
-            View::Own(_) => "Nothing here yet. Right-click a title to put it into this category.",
-            View::Group(name) if self.is_shut(name) => "This category is locked. Click it to enter the PIN.",
+            View::Downloads => "No downloads yet. Choose a movie or an episode and press Download.",
+            View::Recordings => "No recordings yet. Right-click a channel or a programme and choose Record.",
+            View::Own(_) => "Nothing here yet. Right-click a title to add it to this category.",
+            View::Group(name) if self.is_shut(name) => "This category is locked. Click it and enter the PIN.",
             _ => "There is nothing in this category.",
         };
         ui.add_space(16.0);
@@ -1209,7 +1209,7 @@ impl App {
             acts.push(Act::Play { row: r, start: Start::Resume });
         }
         if let Some(name) = self.other_player().filter(|_| self.item_at(r).is_some() || matches!(row, Row::File(_) | Row::Rec(_)))
-            && ui.button(format!("Play in {name}")).on_hover_text("What you watch there is not known here").clicked()
+            && ui.button(format!("Play in {name}")).on_hover_text("It won't be in your watch history").clicked()
         {
             acts.push(Act::Outside(r));
         }
@@ -1221,13 +1221,13 @@ impl App {
             }
         }
         if let Some(n) = self.item_at(r).filter(|n| !self.playlist.item(*n).is_live())
-            && ui.button(if self.is_next(n) { "Remove from Watch next" } else { "Add to Watch next" }).on_hover_text("It goes from there by itself when you have watched it to its end").clicked()
+            && ui.button(if self.is_next(n) { "Remove from Watch next" } else { "Add to Watch next" }).on_hover_text("Removed when you have watched it").clicked()
         {
             acts.push(Act::Next(n));
         }
         if let Some(n) = self.item_at(r).filter(|n| self.playlist.item(*n).is_live()) {
             self.unfollow_menu(ui, self.follows_of(n), acts);
-            if ui.button("Follow events like this…").on_hover_text("For channels that come and go, such as one for each match of your team").clicked() {
+            if ui.button("Follow events like this…").on_hover_text("For channels that come and go, such as your team's matches").clicked() {
                 let group = self.playlist.groups[self.playlist.item(n).group].name.clone();
                 acts.push(Act::Ask(Ask::follow("", self.words_of(n), group)));
             }
@@ -1259,13 +1259,13 @@ impl App {
         if let Row::Show(n) = row {
             self.naming_menu(ui, n, acts);
         }
-        if self.view == View::Continue && !matches!(row, Row::Item(_)) && ui.button("Remove from Continue").on_hover_text("How far you watched it stays known. It comes back when you watch it again, or when a series that you had finished gets a new episode").clicked() {
+        if self.view == View::Continue && !matches!(row, Row::Item(_)) && ui.button("Remove from Continue").on_hover_text("Keeps the place where you stopped. It comes back when you watch it again").clicked() {
             acts.push(Act::Leave(self.key_of(row)));
         }
         // Also from the ordinary lists, where the watched part is shown.
         let key = if let Row::Show(_) = row { None } else { Some(self.key_of(row)) };
         if let Some(e) = key.and_then(|k| self.history.get(&k)).filter(|e| !e.marked()) {
-            let tip = "Also forgets where you stopped";
+            let tip = "Also deletes the place where you stopped";
             if ui.button("Remove from history").on_hover_text(tip).clicked() {
                 acts.push(Act::Forget(e.key.clone()));
             }
@@ -1301,7 +1301,7 @@ impl App {
             look::progress(ui.painter(), rect, done, look.accent_line, look.line);
             ui.weak(text);
             ui.horizontal(|ui| {
-                if look::small_button(ui, &look, "Stop download").on_hover_text("What is there is kept, and Download goes on from it").clicked() {
+                if look::small_button(ui, &look, "Stop download").on_hover_text("You can continue it later").clicked() {
                     d.stop();
                 }
                 if self.playing.is_none() {
@@ -1333,14 +1333,14 @@ impl App {
                 (_, true) => "No TV guide".into(),
                 _ => format!("TV guide until {}", when(self.guide.end, "%a %d %b")),
             };
-            if again(ui, guide, !self.loading[1], "Fetch the TV guide again") {
+            if again(ui, guide, !self.loading[1], "Refresh the TV guide") {
                 self.refresh_guide();
             }
             let list = if self.loading[0] { "Loading the playlist…".to_string() } else { format!("Playlist updated {}", time(self.account.playlist_file()).unwrap_or("never".into())) };
-            if (wide || self.loading[0]) && again(ui, list, !self.loading[0], "Fetch the playlist again") {
+            if (wide || self.loading[0]) && again(ui, list, !self.loading[0], "Refresh the playlist") {
                 self.refresh_playlist();
             }
-            if self.private && ui.add(egui::Label::new(small("Private mode".into()).color(look.alert)).sense(Sense::click()).selectable(false)).on_hover_text("Nothing is written into the watch history. Click to turn it off").clicked() {
+            if self.private && ui.add(egui::Label::new(small("Private mode".into()).color(look.alert)).sense(Sense::click()).selectable(false)).on_hover_text("Your watch history is not saved. Click to turn it off").clicked() {
                 self.lib.private = false;
             }
             if let Some((text, true)) = self.account.expires.map(|e| subscription(e, now())) {

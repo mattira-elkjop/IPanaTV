@@ -59,14 +59,14 @@ class Handover(private val give: ByteArray?, private val took: (ByteArray) -> Un
         if (!known) {
             // Browsers ask for this picture by themselves.
             if (path != "/favicon.ico") wrong++
-            return send("404 Not Found", "text/plain", "Not here. Is the number at the end right?".toByteArray())
+            return send("404 Not Found", "text/plain", "Page not found. Check the number at the end of the address.".toByteArray())
         }
         when {
             method == "GET" && give != null && path.endsWith(FILE) -> send("200 OK", "application/octet-stream", give, "Content-Disposition: attachment; filename=\"$FILE\"\r\n")
             method == "GET" -> send("200 OK", "text/html; charset=utf-8", page().toByteArray())
             method == "POST" && give == null -> {
                 val size = lines.firstNotNullOfOrNull { l -> l.substringAfter(':').trim().toIntOrNull()?.takeIf { l.startsWith("content-length:", true) } } ?: 0
-                if (size !in 1..MOST) return send("413 Too Large", "text/plain", "This is not a backup of IPanaTV.".toByteArray())
+                if (size !in 1..MOST) return send("413 Too Large", "text/plain", "This isn't an IPanaTV backup.".toByteArray())
                 val all = ByteArrayOutputStream(size)
                 val part = ByteArray(65_536)
                 while (all.size() < size) {
@@ -74,7 +74,7 @@ class Handover(private val give: ByteArray?, private val took: (ByteArray) -> Un
                     if (n < 0) return
                     all.write(part, 0, n)
                 }
-                send("200 OK", "text/plain", "The TV has it. Go on there.".toByteArray())
+                send("200 OK", "text/plain", "Sent. Continue on the TV.".toByteArray())
                 took(all.toByteArray())
             }
             else -> send("405 Not Allowed", "text/plain", ByteArray(0))
@@ -83,8 +83,8 @@ class Handover(private val give: ByteArray?, private val took: (ByteArray) -> Un
 
     private fun page(): String {
         val body = if (give != null) "<p>The backup is encrypted with your password.</p><a href=\"/$code/$FILE\" download>Save the backup</a>" else
-            "<p>Choose the backup that you saved. It stays encrypted on its way.</p><input type=\"file\" id=\"f\"><p id=\"t\"></p>" +
-                "<script>f.onchange=async()=>{t.textContent='Sending…';try{t.textContent=await(await fetch(location.href,{method:'POST',body:f.files[0]})).text()}catch(e){t.textContent='The TV could not be reached. Is its page still open?'}}</script>"
+            "<p>Choose your backup file. It is sent encrypted.</p><input type=\"file\" id=\"f\"><p id=\"t\"></p>" +
+                "<script>f.onchange=async()=>{t.textContent='Sending…';try{t.textContent=await(await fetch(location.href,{method:'POST',body:f.files[0]})).text()}catch(e){t.textContent='The TV could not be reached. Check that its backup page is still open.'}}</script>"
         return "<!DOCTYPE html><html lang=\"en\"><meta name=\"viewport\" content=\"width=device-width\"><title>IPanaTV</title>" +
             "<style>body{font:18px system-ui;background:#14161a;color:#f3f3f4;max-width:30em;margin:3em auto;padding:0 1em}a{color:#ffc24a}</style><h1>IPanaTV</h1>$body</html>"
     }

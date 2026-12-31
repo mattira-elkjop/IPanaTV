@@ -19,7 +19,7 @@ pub enum Page {
     About,
 }
 
-const PAGES: [(Page, &str); 10] = [(Page::Appearance, "Appearance"), (Page::Playback, "Playback"), (Page::Channels, "Channels and guide"), (Page::Playlists, "Playlists"), (Page::Pictures, "Covers and texts"), (Page::Recordings, "Recordings"), (Page::Devices, "Backup and sync"), (Page::Privacy, "Privacy"), (Page::Updates, "Updates"), (Page::About, "About")];
+const PAGES: [(Page, &str); 10] = [(Page::Appearance, "Appearance"), (Page::Playback, "Playback"), (Page::Channels, "Channels and guide"), (Page::Playlists, "Playlists"), (Page::Pictures, "Covers and descriptions"), (Page::Recordings, "Recordings"), (Page::Devices, "Backup and sync"), (Page::Privacy, "Privacy"), (Page::Updates, "Updates"), (Page::About, "About")];
 
 /// How far the download of a new version is.
 fn update_bar(ui: &mut Ui, look: &look::Look, got: u64, size: u64) {
@@ -44,6 +44,11 @@ pub fn title(ui: &mut Ui, look: &look::Look, text: &str) {
 /// A few words of explanation.
 pub fn note(ui: &mut Ui, text: &str) {
     ui.add(Label::new(RichText::new(text).weak()).wrap());
+}
+
+/// What only some want to know, behind a word that opens it.
+pub fn more(ui: &mut Ui, text: &str) {
+    egui::CollapsingHeader::new(RichText::new("More").weak()).id_salt(text).show(ui, |ui| note(ui, text));
 }
 
 /// Opens a page in the user's own browser.
@@ -157,7 +162,7 @@ impl App {
                 }
             });
         }
-        title(ui, &look, "Size of texts and everything else");
+        title(ui, &look, "Text and button size");
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
             // Also what Ctrl and + have set in between.
@@ -168,7 +173,7 @@ impl App {
                 }
             }
         });
-        note(ui, "On top of the size that is set in Windows. Ctrl and + or − change it too, and Ctrl and 0 go back to 100 %.");
+        note(ui, "You can also press Ctrl and + or −. Ctrl and 0 go back to 100 %.");
         title(ui, &look, "Accent");
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
@@ -193,26 +198,26 @@ impl App {
                 ui.weak(format!("#{:02X}{:02X}{:02X}", colour[0], colour[1], colour[2]));
             });
         }
-        note(ui, "The other colours follow from these two, so that texts can always be read.");
-        title(ui, &look, "Rows in the lists");
+        note(ui, "The other colours adjust to these two, so that texts stay readable.");
+        title(ui, &look, "Descriptions");
         ui.horizontal(|ui| {
-            for (compact, name) in [(false, "Roomy, with descriptions"), (true, "Compact")] {
+            for (compact, name) in [(false, "Show descriptions"), (true, "Compact list")] {
                 if look::chip(ui, &look, name, self.settings.compact == compact).clicked() {
                     self.settings.compact = compact;
                 }
             }
         });
-        title(ui, &look, "Channels");
+        title(ui, &look, "Show channels as");
         ui.horizontal(|ui| {
-            for (guide, name) in [(false, "As a list"), (true, "As a TV guide")] {
+            for (guide, name) in [(false, "List"), (true, "TV guide")] {
                 if look::chip(ui, &look, name, self.settings.guide_view == guide).clicked() {
                     self.settings.guide_view = guide;
                 }
             }
         });
-        title(ui, &look, "Movies and series");
+        title(ui, &look, "Show movies and series as");
         ui.horizontal(|ui| {
-            for (list, name) in [(false, "As covers"), (true, "As a list")] {
+            for (list, name) in [(false, "Covers"), (true, "List")] {
                 if look::chip(ui, &look, name, self.settings.film_list == list).clicked() {
                     self.settings.film_list = list;
                 }
@@ -222,9 +227,9 @@ impl App {
 
     fn playback(&mut self, ui: &mut Ui) {
         let look = self.look;
-        title(ui, &look, "How much video is fetched ahead");
+        title(ui, &look, "Buffer");
         let settings = &mut self.settings;
-        for (name, value, choices) in [("Live channels", &mut settings.live_buffer, store::LIVE_BUFFERS), ("Films and episodes", &mut settings.film_buffer, store::FILM_BUFFERS)] {
+        for (name, value, choices) in [("Live TV", &mut settings.live_buffer, store::LIVE_BUFFERS), ("Movies and episodes", &mut settings.film_buffer, store::FILM_BUFFERS)] {
             ui.horizontal_wrapped(|ui| {
                 look::label(ui, name, Some(150.0), 28.0);
                 for &s in choices {
@@ -234,12 +239,13 @@ impl App {
                 }
             });
         }
-        note(ui, "Less starts sooner and changes channels faster: 1 s suits a fast and steady connection, and 0.5 s may stop now and then. More rides out short slow moments, but not a provider that is always too slow. It applies from the next title you play.");
+        note(ui, "Raise this if the picture keeps stopping. Lower it to change channels faster.");
+        more(ui, "The buffer is how many seconds of video are loaded in advance. 1 s suits a fast and steady connection, and 0.5 s may stop now and then. A large buffer doesn't help if your provider is always too slow. Changes apply from the next title you play.");
         self.pause_settings(ui);
         title(ui, &look, "Full screen");
-        ui.checkbox(&mut self.settings.match_rate, "Match the screen's refresh rate to the video");
-        note(ui, "Films and European channels then move more evenly, if your screen has a rate that fits. The screen is black for a moment when it changes, and gets its own rate back after full screen.");
-        title(ui, &look, "Another player");
+        ui.checkbox(&mut self.settings.match_rate, "Match screen refresh rate to video");
+        note(ui, "Makes motion smoother in full screen. The screen may go black for a moment.");
+        title(ui, &look, "Other player");
         ui.horizontal(|ui| {
             ui.set_min_height(28.0);
             if let Some(name) = self.other_player() {
@@ -250,43 +256,47 @@ impl App {
             {
                 self.settings.other_player = f.display().to_string();
             }
-            if !self.settings.other_player.is_empty() && look::small_button(ui, &look, "Use none").clicked() {
+            if !self.settings.other_player.is_empty() && look::small_button(ui, &look, "Remove").clicked() {
                 self.settings.other_player.clear();
             }
         });
-        note(ui, "A right click on a title can then play it there. That program gets the title's link, which usually has your login in it, and what you watch there is not in your history here.");
-        title(ui, &look, "When the app opens");
-        ui.checkbox(&mut self.settings.start_last, "Begin with the channel that was watched last");
-        note(ui, "It plays as soon as the playlist is there, after the PIN if the app asks for one.");
+        note(ui, "Adds a choice to the right-click menu to play a title in that program.");
+        more(ui, "The program gets the title's link, which usually contains your login. What you watch there is not added to your watch history here.");
+        title(ui, &look, "Start");
+        ui.checkbox(&mut self.settings.start_last, "Start with last channel");
+        note(ui, "Plays the channel you watched last when the app opens.");
         title(ui, &look, "Series");
-        ui.checkbox(&mut self.settings.next_episode, "Play the next episode by itself");
+        ui.checkbox(&mut self.settings.next_episode, "Autoplay next episode");
         title(ui, &look, "Intros, recaps and credits");
-        ui.checkbox(&mut self.settings.skip_intro, "Show a button to skip them");
-        note(ui, "The app learns the intro of a series from its sound, while you watch two episodes in which it plays through. The button then comes from the third one on, and nothing is ever skipped by itself. What it keeps is only how loud the intro is, encrypted on this computer. Where a file marks its intro, recap or end credits as a chapter, films too, the button is there at once. In the credits it leads to the next episode.");
+        ui.checkbox(&mut self.settings.skip_intro, "Skip intro button");
+        note(ui, "Shows a button to skip intros. It can take two episodes to learn a new series.");
+        more(ui, crate::tv::MORE_INTRO);
     }
 
     fn pictures(&mut self, ui: &mut Ui) {
         let look = self.look;
         title(ui, &look, "Covers and logos");
-        ui.checkbox(&mut self.settings.images, "Load covers and logos");
-        note(ui, "They come from the image servers that are named in your playlist.");
+        ui.checkbox(&mut self.settings.images, "Show covers and logos");
+        note(ui, "Loaded from the addresses in your playlist.");
         title(ui, &look, "Descriptions");
-        ui.checkbox(&mut self.settings.descriptions, "Ask your provider what films and series are about");
-        note(ui, "The app asks when you stay on a title, once, and keeps the answer encrypted on this computer. It also asks for the names of series whose titles have none. What a programme is about comes with the TV guide and needs no asking.");
-        if look::small_button(ui, &look, "Forget saved descriptions").clicked() {
+        ui.checkbox(&mut self.settings.descriptions, "Get descriptions from provider");
+        note(ui, "Shows what the title you choose is about.");
+        more(ui, "Each description is loaded once and saved encrypted on this computer. Missing series names are loaded the same way. Programme descriptions come with the TV guide.");
+        if look::small_button(ui, &look, "Delete saved descriptions").clicked() {
             crate::info::forget();
             self.infos.clear();
             self.ratings.clear();
-            self.status = "The saved descriptions of films and series are gone.".into();
+            self.status = "Saved descriptions deleted.".into();
         }
-        title(ui, &look, "More from public film databases");
-        note(ui, "Off unless you turn it on. This needs no account and no key: it comes from TVmaze, Wikipedia and Wikidata. They are sent the names of the titles that you look at, for example \"Alex\", and never your playlist, links, login or history.");
-        ui.checkbox(&mut self.settings.find_covers, "Look for covers and descriptions that your provider lacks");
-        ui.checkbox(&mut self.settings.ages, "Show from what age films and series are suitable");
+        title(ui, &look, "Missing information");
+        note(ui, "Searches TVmaze, Wikipedia and Wikidata by title. No account needed.");
+        more(ui, "Only the names and years of titles you look at are sent, never your playlist, links, login or watch history.");
+        ui.checkbox(&mut self.settings.find_covers, "Find missing covers and descriptions");
+        ui.checkbox(&mut self.settings.ages, "Show age ratings");
         if self.settings.ages {
             ui.horizontal(|ui| {
                 look::label(ui, "Country", Some(110.0), 30.0);
-                let own = if self.lib.country.is_empty() { "As in Windows".to_string() } else { format!("As in Windows: {}", ratings::country(&self.lib.country)) };
+                let own = if self.lib.country.is_empty() { "Same as Windows".to_string() } else { format!("Same as Windows: {}", ratings::country(&self.lib.country)) };
                 let region = &mut self.lib.settings.region;
                 egui::ComboBox::from_id_salt("region").width(240.0).selected_text(if region.is_empty() { own.clone() } else { ratings::country(region).to_string() }).show_ui(ui, |ui| {
                     ui.selectable_value(region, String::new(), own);
@@ -295,16 +305,17 @@ impl App {
                     }
                 });
             });
-            note(ui, "The app never asks where the computer is. A title without a rating in that country shows that of another one, by name. Episodes have the rating of their series.");
+            note(ui, "If a title has no rating in this country, another country's rating is shown with its name.");
         }
-        title(ui, &look, "Find more, with a key from TMDB (not needed)");
+        title(ui, &look, "TMDB key (optional)");
         self.key_field(ui, true);
-        note(ui, "TMDB knows more films and series, and the age ratings of more countries. With this key it is asked in place of the others. This product uses the TMDB API but is not endorsed or certified by TMDB.");
-        title(ui, &look, "Scores at IMDb and Rotten Tomatoes, with a key from OMDb");
+        note(ui, "Finds more covers, descriptions and age ratings. This product uses the TMDB API but is not endorsed or certified by TMDB.");
+        title(ui, &look, "IMDb and Rotten Tomatoes scores");
         self.key_field(ui, false);
         let key = !self.settings.omdb_key.trim().is_empty();
-        ui.add_enabled(key, egui::Checkbox::new(&mut self.settings.scores, "Show the scores")).on_disabled_hover_text("Needs the key above");
-        note(ui, "There is no source for these without a key. The free one comes by e-mail and is enough for 1,000 questions a day. Rotten Tomatoes has a score for most films there, but for few series, and for no single episodes. The app has nothing to do with OMDb, IMDb or Rotten Tomatoes.");
+        ui.add_enabled(key, egui::Checkbox::new(&mut self.settings.scores, "Show scores")).on_disabled_hover_text("Enter the key above first");
+        note(ui, "Needs a free OMDb key, which you get by e-mail.");
+        more(ui, "The free key is enough for 1,000 titles a day. Rotten Tomatoes scores are available for most movies, few series and no single episodes. IPanaTV is not connected to OMDb, IMDb or Rotten Tomatoes.");
         if let Some(problem) = self.ratings.problem.filter(|_| self.settings.ages || self.settings.scores) {
             ui.label(RichText::new(problem).color(look.accent_line));
         }
@@ -327,7 +338,7 @@ impl App {
         if tmdb && ratings::is_token(&now) {
             ui.label(RichText::new(ratings::TOKEN).color(look.accent_line));
         } else if tmdb && now.is_empty() {
-            note(ui, "Make an account on that page, and copy the “API Key” that it shows under Settings, API. Only that goes in here, and no user name or password.");
+            note(ui, "Make a free account there, then copy the “API Key” from Settings, API.");
         }
         // A key is entered for what stands below it.
         match (before, now.is_empty(), tmdb) {
@@ -341,10 +352,10 @@ impl App {
     fn update_page(&mut self, ui: &mut Ui) {
         let look = self.look;
         title(ui, &look, "The app");
-        ui.checkbox(&mut self.settings.update_check, "Look for a new version when the app opens");
-        ui.add_enabled(self.settings.update_check, egui::Checkbox::new(&mut self.settings.update_auto, "Update automatically, after I close the app"));
+        ui.checkbox(&mut self.settings.update_check, "Check for updates automatically");
+        ui.add_enabled(self.settings.update_check, egui::Checkbox::new(&mut self.settings.update_auto, "Install updates when I close the app"));
         ui.horizontal(|ui| {
-            if look::small_button(ui, &look, "Look now").clicked() {
+            if look::small_button(ui, &look, "Check now").clicked() {
                 self.updates.dismissed = false;
                 self.look_for_update(true);
             }
@@ -353,7 +364,7 @@ impl App {
                 update::Stage::UpToDate => drop(ui.weak("You have the latest version.")),
                 update::Stage::Available(r) => drop(ui.label(format!("Version {} is available.", r.version))),
                 update::Stage::Downloading(r, _) => drop(ui.label(format!("Downloading version {}…", r.version))),
-                update::Stage::Ready(r) => drop(ui.label(format!("Version {} is installed when you close the app.", r.version))),
+                update::Stage::Ready(r) => drop(ui.label(format!("Version {} will be installed when you close the app.", r.version))),
                 update::Stage::Failed(e) => drop(ui.weak(e)),
             }
         });
@@ -362,10 +373,10 @@ impl App {
             update_bar(ui, &look, *got, r.size);
         }
         ui.horizontal_wrapped(|ui| self.update_buttons(ui, &stage));
-        note(ui, "Updates come from the app's page on GitHub. Nothing about you or your playlists is sent.");
-        title(ui, &look, "The playlist and the TV guide");
+        note(ui, "Updates come from GitHub. Nothing about you or your playlists is sent.");
+        title(ui, &look, "Playlist and TV guide");
         ui.horizontal(|ui| {
-            ui.label("Refresh them");
+            ui.label("Refresh automatically");
             egui::ComboBox::from_id_salt("refresh").width(210.0).selected_text(store::refresh_name(self.settings.refresh_hours)).show_ui(ui, |ui| {
                 for h in store::REFRESH_HOURS {
                     ui.selectable_value(&mut self.settings.refresh_hours, h, store::refresh_name(h));
@@ -380,7 +391,7 @@ impl App {
                 }
             }
         });
-        note(ui, "The time counts from the last refresh, also while the app is closed. It waits while something is playing.");
+        note(ui, "Never while something is playing.");
     }
 
     fn about_page(&mut self, ui: &mut Ui) {
@@ -388,16 +399,16 @@ impl App {
         ui.add_space(10.0);
         ui.label(RichText::new(format!("IPanaTV {}", update::VERSION)).font(bold(15.0)).color(look.text));
         note(ui, "IPanaTV is only a player. It includes no channels or other content and is not connected to any provider.");
-        note(ui, "Links, logins, watch history and favourites are encrypted and stay on this computer. Links and logins are only sent to your own provider.");
+        note(ui, "Your links, logins, watch history and favourites are saved encrypted on this computer. Links and logins are sent only to your provider.");
         if let [Some(window), list] = self.opened {
-            let list = list.map_or(String::new(), |l| format!(", and your playlist after {l:.1} s"));
-            note(ui, &format!("This time the window was ready {window:.1} s after the program started{list}. If it felt longer, the rest was Windows checking the program first."));
+            let list = list.map_or(String::new(), |l| format!(", playlist after {l:.1} s"));
+            note(ui, &format!("Opened in {window:.1} s{list}. If it felt longer, Windows was checking the program first."));
         }
-        title(ui, &look, "Keys");
+        title(ui, &look, "Keyboard shortcuts");
         for (key, what) in [
             ("Enter", "Plays the chosen title, or opens a series"), ("Arrows", "Move in the lists"), ("Ctrl+K", "Search"), ("S", "Favourite"), ("W", "Watch next"),
             ("Backspace", "Back from a series"), ("F", "Full screen"), ("Space", "Pause"), ("← →", "10 seconds back, 30 forward"),
-            ("M", "Mini player, above all other windows"), ("Page Up, Page Down", "Previous and next channel"), ("L", "The last channel"), ("1 2 3 …", "The channel with that number in the list"), ("I", "Skips the intro, recap or credits"), ("Esc", "Leaves full screen, or stops"),
+            ("M", "Mini player, above all other windows"), ("Page Up, Page Down", "Previous and next channel"), ("L", "The last channel"), ("1 2 3 …", "The channel with that number in the list"), ("I", "Skips the intro, recap or credits"), ("Esc", "Leaves full screen or stops"),
             ("In full screen: Enter", "The list over the picture"), ("In full screen: ↑ ↓", "Volume"),
         ] {
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
@@ -421,7 +432,7 @@ impl App {
         let look = self.look;
         match stage {
             Stage::Available(r) if update::can_install() => {
-                for (name, now, tip) in [("Update and restart", true, "Downloads it, then closes the app, installs it and opens the app again"), ("When I close the app", false, "Downloads it now and installs it after you close the app")] {
+                for (name, now, tip) in [("Update and restart", true, "Downloads and installs it, then opens the app again"), ("When I close the app", false, "Downloads it now and installs it when you close the app")] {
                     if look::button(ui, &look, None, name, now).on_hover_text(tip).clicked() {
                         self.updates.now = now;
                         let ctx = ui.ctx().clone();
@@ -431,10 +442,10 @@ impl App {
             }
             Stage::Available(_) => drop(ui.weak(format!("Get it from {}", update::PAGE))),
             Stage::Downloading(..) => {
-                ui.checkbox(&mut self.updates.now, "Restart when it is ready").on_hover_text("If something is playing then, it waits until you stop it");
+                ui.checkbox(&mut self.updates.now, "Restart when it is ready").on_hover_text("Waits if something is playing");
             }
-            Stage::Ready(_) if self.lib.recorder.running().is_some() => drop(ui.weak("It is installed after the recording, when you close the app.")),
-            Stage::Ready(_) if look::button(ui, &look, None, "Restart now", true).on_hover_text("Installs the update and opens the app again. If something is playing, your place is kept").clicked() => {
+            Stage::Ready(_) if self.lib.recorder.running().is_some() => drop(ui.weak("Installed when you close the app, after the recording.")),
+            Stage::Ready(_) if look::button(ui, &look, None, "Restart now", true).on_hover_text("Installs the update and opens the app again. Your place is kept").clicked() => {
                 if self.playing.is_some() {
                     self.close_player();
                 }
@@ -455,7 +466,7 @@ impl App {
         let text = match &stage {
             Stage::Available(r) => format!("IPanaTV {} is available", r.version),
             Stage::Downloading(r, _) => format!("Downloading IPanaTV {}…", r.version),
-            Stage::Ready(r) => format!("IPanaTV {} is installed when you close the app", r.version),
+            Stage::Ready(r) => format!("IPanaTV {} will be installed when you close the app", r.version),
             Stage::Failed(e) => e.clone(),
             Stage::None | Stage::UpToDate => return,
         };

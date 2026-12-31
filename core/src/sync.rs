@@ -84,7 +84,7 @@ pub struct Stranger {
 impl Stranger {
     /// What to tell about it.
     pub fn text(&self) -> String {
-        format!("“{}” from another device is not recognised as a playlist of this one. {} watched there, {} of them in the playlist open here", self.name, crate::library::counted(self.watched, "title"), self.known)
+        format!("Is “{}” on your other device the same playlist as the one open here? {} watched there, {} of them here", self.name, crate::library::counted(self.watched, "title"), self.known)
     }
 }
 
@@ -557,12 +557,12 @@ impl Bundle {
 
     fn open(password: &str, bytes: &[u8]) -> Result<Self, String> {
         if !secret::is_shared(bytes) {
-            return Err("This is not a backup of IPanaTV".into());
+            return Err("This isn't an IPanaTV backup".into());
         }
-        let packed = secret::open_with(password, bytes).ok_or("The password does not fit, or the file is damaged")?;
+        let packed = secret::open_with(password, bytes).ok_or("Wrong password, or the file is damaged")?;
         let mut text = vec![];
         let read = ZlibDecoder::new(&packed[..]).read_to_end(&mut text).ok();
-        read.and_then(|_| serde_json::from_slice(&text).ok()).ok_or("The backup is from a newer version of the app".into())
+        read.and_then(|_| serde_json::from_slice(&text).ok()).ok_or("This backup is from a newer version. Update IPanaTV first".into())
     }
 }
 
@@ -722,13 +722,13 @@ impl Sync {
         match () {
             _ if !self.on() => "Off".into(),
             _ if self.busy() => "Syncing…".into(),
-            _ if !self.problem.is_empty() => format!("{}. It is tried again later", self.problem),
+            _ if !self.problem.is_empty() => format!("{}. Trying again later", self.problem),
             _ if self.state.last == 0 => "Not synced yet".into(),
             _ => {
                 let others = self.state.bundle.devices.keys().filter(|d| **d != self.state.device).count();
                 let with = match others {
-                    _ if !self.strangers.is_empty() => "but a playlist of another device was not recognised".into(),
-                    0 => "no other device seen yet".into(),
+                    _ if !self.strangers.is_empty() => "a playlist needs your answer".into(),
+                    0 => "no other devices yet".into(),
                     n => format!("with {}", crate::library::counted(n, "other device")),
                 };
                 format!("Synced {}, {with}", crate::when(self.state.last, "%a %d %b, %H:%M"))
@@ -777,7 +777,7 @@ impl Sync {
 
     fn save(&mut self) {
         if !store::save_sync(&self.state) {
-            self.problem = "It could not be saved on this device".into();
+            self.problem = "Couldn't save on this device".into();
         }
     }
 
@@ -812,7 +812,7 @@ impl Sync {
             return Err(format!("The password needs at least {SHORTEST} characters"));
         }
         if let Place::Folder(f) = &place && !f.is_dir() {
-            return Err("There is no such folder".into());
+            return Err("Folder not found".into());
         }
         if place == Place::Drive && !self.signed_in() {
             return Err("Sign in to Google first".into());
@@ -957,8 +957,8 @@ impl Sync {
                 let kept = if exact { Some(bundle.seal(&password).ok_or("It could not be encrypted")?) } else { None };
                 match place {
                     Place::Folder(f) => {
-                        let bytes = store::read(&f.join(&id)).map_err(|_| "The earlier copy could not be read")?;
-                        kept.map_or(Ok(()), |k| store::write(&f.join(name), &k)).map_err(|_| "How it is now could not be kept")?;
+                        let bytes = store::read(&f.join(&id)).map_err(|_| "The restore point couldn't be read")?;
+                        kept.map_or(Ok(()), |k| store::write(&f.join(name), &k)).map_err(|_| "The current state couldn't be saved")?;
                         Ok(bytes)
                     }
                     _ => {
@@ -991,14 +991,14 @@ impl Sync {
             known(lib, false, |_| true);
             (self.state.unsent, self.next) = (true, Some(Instant::now()));
             self.save();
-            self.said = "Everything is as it was then, and your other devices follow".into();
+            self.said = "Everything is restored to that day, on your other devices too".into();
             return change;
         }
         let change = bring_in(lib, saved, self.state.bundle.same.clone(), self.state.logins).map_or(Change::default(), |r| r.0);
         self.note(lib);
         self.next = Some(Instant::now());
         self.save();
-        self.said = if change.any() { "What was missing is back, and your other devices get it too" } else { "Nothing was missing: everything in that copy is here already" }.into();
+        self.said = if change.any() { "What was missing is restored, on your other devices too" } else { "Nothing was missing" }.into();
         change
     }
 
@@ -1090,7 +1090,7 @@ fn exchange(place: &Place, password: &str, access: &str, anew: bool, clean: bool
             earlier = earlier_files(folder);
             let own = folder.join(FILE);
             for file in shared_files(folder)?.into_iter().filter(|_| !anew) {
-                let read = store::read(&file).map_err(|_| "The shared file could not be read".to_string()).and_then(|b| {
+                let read = store::read(&file).map_err(|_| "The synced data couldn't be read".to_string()).and_then(|b| {
                     let open = Bundle::open(password, &b);
                     if open.is_ok() && file == own {
                         old = Some(b);
@@ -1114,7 +1114,7 @@ fn exchange(place: &Place, password: &str, access: &str, anew: bool, clean: bool
                 old.get_or_insert(bytes);
             }
         }
-        _ => return Err("There is no place to sync with".into()),
+        _ => return Err("Sync isn't set up".into()),
     }
     for other in &there {
         mine.join(other);
@@ -1190,7 +1190,7 @@ fn exchange(place: &Place, password: &str, access: &str, anew: bool, clean: bool
         }
         let bytes = mine.seal(password).ok_or("It could not be encrypted")?;
         match (place, &drive) {
-            (Place::Folder(folder), _) => store::write(&folder.join(FILE), &bytes).map_err(|_| "The shared file could not be written")?,
+            (Place::Folder(folder), _) => store::write(&folder.join(FILE), &bytes).map_err(|_| "The synced data couldn't be saved")?,
             (_, Some(d)) => {
                 let first = names.first().filter(|_| !clean);
                 d.write(first.map(String::as_str), &bytes)?;
@@ -1255,7 +1255,7 @@ pub const FILE: &str = "IPanaTV.sync";
 
 /// The shared file, and copies that a cloud program has made when two devices wrote at once.
 fn shared_files(folder: &Path) -> Result<Vec<PathBuf>, String> {
-    let list = std::fs::read_dir(folder).map_err(|_| "The shared folder is not there")?;
+    let list = std::fs::read_dir(folder).map_err(|_| "The sync folder wasn't found")?;
     let ours = |p: &PathBuf| p.extension().is_some_and(|e| e == "sync") && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("IPanaTV"));
     Ok(list.flatten().map(|f| f.path()).filter(ours).collect())
 }

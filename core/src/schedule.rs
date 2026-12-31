@@ -138,11 +138,11 @@ pub(crate) fn step(plans: &mut Vec<Plan>, time: i64, running: Option<(String, St
     plans.retain(|p| !over.contains(&p.id) && (p.is_open() || p.until() > time - KEPT));
     for p in plans.iter_mut().filter(|p| p.is_waiting() && p.until() <= time) {
         let why = match &p.why[..] {
-            "" => "the device was off or asleep, or the app was closed by force".to_string(),
+            "" => "the device was off or asleep, or the app was forced to close".to_string(),
             why => why.to_string(),
         };
         if p.trial {
-            p.state = State::Told("The device did not wake up. Turn on “Stay awake for planned recordings”, or leave the device on".into());
+            p.state = State::Told("The device didn't wake up. Turn on “Stay awake for recordings”, or leave the device on".into());
         } else {
             p.state = State::Missed(why);
         }
@@ -382,7 +382,7 @@ impl Schedule {
             && !plan.why.is_empty() && !plan.spare.as_os_str().is_empty() && plan.spare != plan.folder
             && let Ok(key) = self.0.recorder.start(order(&plan.spare), wake())
         {
-            note = format!("{why}. {} is recorded in the usual place instead", plan.title());
+            note = format!("{why}. {} is saved in the usual folder instead", plan.title());
             done = Ok(key);
         }
         if done.is_ok() && plan.both {
@@ -414,7 +414,7 @@ impl Schedule {
             reached = crate::net::reaches(&plan.url);
         }
         self.change(id, |p| p.state = State::Told(trial_result(slept, late, reached.then(|| since.elapsed().as_secs() as i64))));
-        lock(&self.0.told).push("The trial of waking up is done. See Recordings".into());
+        lock(&self.0.told).push("The wake-up test is done. See Recordings".into());
     }
 
     // --- what the screens ask and tell ---
@@ -464,7 +464,7 @@ impl Schedule {
     /// looked for. No stream is opened.
     pub fn try_waking(&self, url: &str) -> i64 {
         let t = now() + TRIAL;
-        self.add(Plan { title: "Trial: does this device wake up?".into(), url: url.into(), start: t, stop: t + 900, trial: true, slept: asleep(), ..Default::default() })
+        self.add(Plan { title: "Wake-up test".into(), url: url.into(), start: t, stop: t + 900, trial: true, slept: asleep(), ..Default::default() })
     }
 
     /// Takes it off the list. One that is being recorded goes on.
@@ -528,7 +528,7 @@ impl Schedule {
                 && let Some((start, stop)) = times(&p.channel, &p.title, p.start).filter(|t| *t != (p.start, p.stop) && t.1 > time && t.1 > t.0)
             {
                 if start != p.start {
-                    lock(&self.0.told).push(format!("{} has moved in the TV guide: it will be recorded {}", p.title(), moment(start, time)));
+                    lock(&self.0.told).push(format!("{} has a new time in the TV guide. Recording {}", p.title(), moment(start, time)));
                 }
                 (p.start, p.stop, changed) = (start, stop, true);
             }
@@ -601,7 +601,7 @@ impl Schedule {
         let stays = self.0.stays.load(Ordering::Relaxed);
         let plans = lock(&self.0.plans);
         let next = plans.iter().filter(|p| near(p) || stays && p.is_waiting() && !p.trial && p.from() - time <= STAY).min_by_key(|p| p.from())?;
-        Some(if next.trial { "Trial: the device is awake".into() } else { format!("{}, {}", next.title(), moment(next.start, time)) })
+        Some(if next.trial { "Wake-up test: the device is awake".into() } else { format!("{}, {}", next.title(), moment(next.start, time)) })
     }
 
     /// What there is to tell since the last call.
@@ -660,21 +660,21 @@ impl Schedule {
         let free = recorder::free(&plan.folder)?.saturating_sub(recorder::LEAVE);
         let before: u64 = lock(&self.0.plans).iter().filter(|p| p.is_open() && !p.trial && p.id != plan.id && p.folder == plan.folder && p.from() < plan.from()).map(need).sum();
         let all = need(plan) + before;
-        (all > free).then(|| format!("It needs about {}{}, and {} are free. Make room, or choose another place in the settings", recorder::size(need(plan)), if before > 0 { ", and what is planned before it more" } else { "" }, recorder::size(free)))
+        (all > free).then(|| format!("Needs about {}{}, but only {} is free. Free up space or choose another folder in Settings", recorder::size(need(plan)), if before > 0 { "plus earlier planned recordings" } else { "" }, recorder::size(free)))
     }
 }
 
 pub(crate) fn trial_result(slept: i64, late: i64, network: Option<i64>) -> String {
     let woke = match () {
-        _ if late > 90 => return format!("It woke up {} minutes too late. Turn on “Stay awake for planned recordings”", (late + 30) / 60),
+        _ if late > 90 => return format!("It woke up {} minutes too late. Turn on “Stay awake for recordings”", (late + 30) / 60),
         // It may have been restarted meanwhile, and then it counts from nothing.
-        _ if slept < 0 => "It was restarted, and the app was there in time",
-        _ if slept < 30 => "The app was there in time, but the device had not fallen asleep, so this shows little. Try again, and turn it off as you usually do",
-        _ => "It was asleep, and woke up in time",
+        _ if slept < 0 => "The device restarted, and the app started in time",
+        _ if slept < 30 => "The app started in time, but the device never slept. Test again and turn it off as usual",
+        _ => "It works: the device was asleep and woke up in time",
     };
     match network {
-        None => format!("{woke}. But your provider could not be reached: does the network stay on?"),
-        Some(s) if s > 45 => format!("{woke}. The network needed {s} seconds"),
+        None => format!("{woke}. But there was no connection to your provider. Check that the network stays on during sleep"),
+        Some(s) if s > 45 => format!("{woke}. The network took {s} seconds"),
         Some(_) => woke.into(),
     }
 }

@@ -101,7 +101,7 @@ impl Updates {
                 }
                 Ok(_) => set(Stage::UpToDate),
                 // Without a connection there is nothing worth saying, unless the user asked.
-                Err(e) if asked => set(Stage::Failed(format!("Could not look for updates: {e}."))),
+                Err(e) if asked => set(Stage::Failed(format!("Couldn't check for updates: {e}."))),
                 Err(_) => {}
             }
         });
@@ -139,7 +139,7 @@ fn fetch(r: Release, streaming: &AtomicBool, set: &dyn Fn(Stage)) {
     });
     set(match result {
         Ok(()) => Stage::Ready(r),
-        Err(e) => Stage::Failed(format!("The update did not work: {e}.")),
+        Err(e) => Stage::Failed(format!("The update failed: {e}.")),
     });
 }
 
@@ -198,7 +198,7 @@ pub fn unzip(zip: &[u8], to: &Path) -> Result<(), String> {
             return Err(BAD.into());
         }
         let file = to.join(path);
-        let disk = |e: std::io::Error| format!("a file could not be saved ({e})");
+        let disk = |e: std::io::Error| format!("a file couldn't be saved ({e})");
         std::fs::create_dir_all(file.parent().unwrap()).map_err(disk)?;
         let mut f = std::fs::File::create(file).map_err(disk)?;
         f.write_all(&out).map_err(disk)?;
@@ -276,7 +276,7 @@ pub fn installer() -> bool {
         replace(&own, target)
     })();
     if let Err(e) = result {
-        let _ = std::fs::write(problem_file(), format!("The last update could not be installed: {e}."));
+        let _ = std::fs::write(problem_file(), format!("The last update couldn't be installed: {e}."));
     }
     if then == "open" {
         let _ = std::process::Command::new(target).spawn();

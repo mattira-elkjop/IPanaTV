@@ -21,7 +21,7 @@ impl Sort {
     /// What the two directions mean, going up and going down.
     pub fn directions(self) -> [&'static str; 2] {
         match self {
-            Sort::Playlist => ["As in the playlist", "Reversed"],
+            Sort::Playlist => ["Same as playlist", "Reversed"],
             Sort::Name => ["A to Z", "Z to A"],
             _ => ["Oldest first", "Newest first"],
         }

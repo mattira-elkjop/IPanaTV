@@ -258,7 +258,7 @@ impl Recorder {
         let job = self.job()?;
         let mut status = lock(&job.status).clone();
         if let Some(why) = self.far(&job.key).and_then(|f| f.problem()).filter(|_| status.problem.is_empty()) {
-            status.problem = format!("{}{}. Kept on this device meanwhile", why[..1].to_uppercase(), &why[1..]);
+            status.problem = format!("{}{}. Saving on this device for now", why[..1].to_uppercase(), &why[1..]);
         }
         Some((self.get(&job.key)?, status))
     }
@@ -358,9 +358,9 @@ impl Recorder {
         let far = place::far(&order.folder);
         // A folder in the network may be away now, and come back.
         let here = if far { &order.spare } else { &order.folder };
-        std::fs::create_dir_all(here).map_err(|_| "The place for recordings can't be reached. Is the drive connected?")?;
+        std::fs::create_dir_all(here).map_err(|_| "The recordings folder isn't available. Check that the drive is connected")?;
         if let Some(free) = free_now(here).filter(|f| !far && *f < LEAVE + 50_000_000) {
-            return Err(format!("There is no room for a recording: only {} are free", size(free)));
+            return Err(format!("Not enough space to record: only {} free", size(free)));
         }
         let start = now();
         let title = if order.title.trim().is_empty() { order.name.clone() } else { order.title.clone() };
@@ -379,7 +379,7 @@ impl Recorder {
         let job = Arc::new(Job { key: key.clone(), channel: order.channel.clone(), account: order.account.clone(), stop: AtomicBool::new(false), until: Mutex::new((order.until, end)), status: Default::default(), begins: Default::default(), news: Condvar::new() });
         let mut out = Out { folder: order.folder.clone(), base, far: None, limit: if part < PART || splits(&order.folder) { part } else { u64::MAX }, parts: vec![], file: None, written: 0 };
         // The first file is made at once, so that a place that can't be written to is found out now.
-        if far { Ok(()) } else { out.next() }.map_err(|e| format!("Nothing can be written there: {}", disk(&e)))?;
+        if far { Ok(()) } else { out.next() }.map_err(|e| format!("Can't save there: {}", disk(&e)))?;
         lock(&self.0.list).push(Recording { key, channel: order.channel.clone(), name: order.name.clone(), title, start, until: order.until, folder: order.folder.clone(), parts: out.parts.clone(), ..Default::default() });
         self.save();
         if far {
@@ -446,13 +446,13 @@ impl Recorder {
         let Some(r) = self.get(key) else { return Ok(()) };
         if place::far(&r.folder) {
             if !r.there() {
-                return Err("The network folder can't be reached now".into());
+                return Err("The network folder isn't available now".into());
             }
             // That it is gone is seen at once, and if it could not be deleted it comes back.
             let all = self.clone();
             std::thread::spawn(move || {
                 if r.files().any(|f| place::remove(&f).is_err_and(|e| e.kind() != ErrorKind::NotFound)) {
-                    lock(&all.0.told).push(format!("{} could not be deleted from the network folder", r.title));
+                    lock(&all.0.told).push(format!("{} couldn't be deleted from the network folder", r.title));
                     lock(&all.0.list).push(r);
                     all.save();
                 }
@@ -460,7 +460,7 @@ impl Recorder {
         } else if r.folder.exists() {
             for f in r.files() {
                 match std::fs::remove_file(&f) {
-                    Err(e) if e.kind() != ErrorKind::NotFound => return Err("The file could not be deleted. Is it being played?".into()),
+                    Err(e) if e.kind() != ErrorKind::NotFound => return Err("The file couldn't be deleted. Stop playing it first".into()),
                     _ => {}
                 }
             }
@@ -533,7 +533,7 @@ impl Recorder {
             let how = match how {
                 Stop::Done => How::Whole,
                 Stop::Lost(why) | Stop::Never(why) => {
-                    left = format!("The recording of {title} ended too soon: {why}. What was recorded can be watched");
+                    left = format!("The recording of {title} ended early: {why}. You can watch what was recorded");
                     How::Broken(why)
                 }
             };
@@ -541,8 +541,8 @@ impl Recorder {
                 left = format!("Recorded: {title}, {}", minutes(status.length as f64 / 1000.0));
             }
             match rest {
-                Some(Ok(true)) => left += ". The network folder could not be reached, so what it lacks is on this device",
-                Some(Err(_)) => left += ". Its end could not be written to the network folder",
+                Some(Ok(true)) => left += ". The network folder wasn't available, so the rest is on this device",
+                Some(Err(_)) => left += ". The end couldn't be saved to the network folder",
                 _ => {}
             }
             self.change(&job.key, |r| (r.how, r.length, r.size) = (how, status.length, status.size));
@@ -823,7 +823,7 @@ pub(crate) fn disk(e: &std::io::Error) -> String {
     match e.kind() {
         ErrorKind::StorageFull | ErrorKind::FileTooLarge => "the drive is full",
         ErrorKind::PermissionDenied => "the folder does not allow it",
-        _ => "the drive can't be written to. Was it taken out?",
+        _ => "the drive can't be written to. Check that it is connected",
     }.into()
 }
 
@@ -867,9 +867,9 @@ impl Source {
         // A few bytes tell which kind it is.
         while start.len() < 7 {
             match body.read(&mut buf) {
-                Ok(0) => return Stop::Lost("the provider sends nothing".into()),
+                Ok(0) => return Stop::Lost("the provider sent nothing".into()),
                 Ok(n) => start.extend_from_slice(&buf[..n]),
-                Err(_) => return Stop::Lost("the provider sends nothing".into()),
+                Err(_) => return Stop::Lost("the provider sent nothing".into()),
             }
             if to.over() {
                 return Stop::Done;
@@ -974,14 +974,14 @@ impl Taker for Line<'_> {
         let mut out = vec![];
         let begins = self.stream.take(bytes, &mut out);
         if self.out.written == 0 && self.stream.junk > 2_000_000 {
-            return Err(Stop::Never("this channel comes in a form that can't be recorded".into()));
+            return Err(Stop::Never("this channel's format can't be recorded".into()));
         }
         if !out.is_empty() {
             let wrong = |e: std::io::Error| Stop::Never(disk(&e));
             let before = self.out.written;
             let mut rest = &out[..];
             if let Some(far) = &self.out.far {
-                far.write(&out).map_err(|_| Stop::Never("the network folder can't be reached, and this device has no more room".into()))?;
+                far.write(&out).map_err(|_| Stop::Never("the network folder isn't available and this device is full".into()))?;
                 self.out.written += out.len() as u64;
                 rest = &[];
             }
@@ -1022,7 +1022,7 @@ impl Taker for Line<'_> {
         if self.looked.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
             self.looked = Some(Instant::now());
             if self.out.far.as_ref().is_some_and(|f| f.tight()) {
-                return Err(Stop::Never("the network folder can't be reached, and this device has no more room".into()));
+                return Err(Stop::Never("the network folder isn't available and this device is full".into()));
             }
             if let Some(free) = free(&self.out.folder) {
                 // What the network has no room for stays on the device.
@@ -1095,7 +1095,7 @@ impl Pieces {
             } else if l.starts_with("#EXT-X-KEY:") && !l.contains("METHOD=NONE") {
                 return Err("this channel is encrypted".into());
             } else if l.starts_with("#EXT-X-MAP") {
-                return Err("this channel comes in a form that can't be recorded".into());
+                return Err("this channel's format can't be recorded".into());
             } else if l == "#EXT-X-ENDLIST" {
                 p.ended = true;
             } else if !l.is_empty() && !l.starts_with('#') {

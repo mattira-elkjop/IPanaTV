@@ -33,11 +33,11 @@ impl App {
         let modal = egui::Modal::new(egui::Id::unique("network folder")).show(ctx, |ui| {
             ui.set_width(480.0);
             ui.spacing_mut().item_spacing.y = 8.0;
-            ui.label(RichText::new("A folder in your network").font(bold(17.0)).color(look.text));
+            ui.label(RichText::new("Network folder").font(bold(17.0)).color(look.text));
             let mut next = None;
             match n.visit.as_ref().map(|v| (v.clone(), v.found())) {
                 None => {
-                    ui.add(Label::new(RichText::new("A NAS, a router with a drive, or a computer that shares a folder. The user name and the password are those of that device. Leave both empty if it lets everybody in. They are kept encrypted on this computer, and go nowhere else.").weak()).wrap());
+                    ui.add(Label::new(RichText::new("For example on a NAS or another computer. Use that device's user name and password, or leave them empty if it needs none. They are saved encrypted, only on this computer.").weak()).wrap());
                     let field = |ui: &mut egui::Ui, text: &mut String, hint: &str, hidden: bool| ui.add(TextEdit::singleline(text).password(hidden).hint_text(hint).margin(Margin::symmetric(10, 8)).desired_width(f32::INFINITY));
                     let first = field(ui, &mut n.address, "Address, such as nas or 192.168.1.20/video", false);
                     let user = field(ui, &mut n.user, "User name", false);
@@ -54,13 +54,13 @@ impl App {
                     ui.horizontal(|ui| {
                         if look::button(ui, &look, None, "Connect", true).clicked() || enter {
                             n.visit = Visit::begin(&n.address, &n.user, &n.password, false);
-                            n.problem = if n.visit.is_none() { "Type the name of the device, or its number such as 192.168.1.20".into() } else { String::new() };
+                            n.problem = if n.visit.is_none() { "Type the device's name or address, such as nas or 192.168.1.20".into() } else { String::new() };
                         }
                         open &= !look::button(ui, &look, None, "Cancel", false).clicked();
                     });
                 }
                 Some((v, None)) => {
-                    ui.weak(format!("Asking {}…", v.login.host));
+                    ui.weak(format!("Connecting to {}…", v.login.host));
                     open &= !look::button(ui, &look, None, "Cancel", false).clicked();
                     ctx.request_repaint_after(Duration::from_millis(150));
                 }
@@ -83,15 +83,15 @@ impl App {
                             }
                         }
                         if names.is_empty() {
-                            ui.add(Label::new(if v.is_folder() { "No folders in this one" } else { "This device shows no shared folders. Go back, and add the name of one to the address, such as nas/video" }).wrap());
+                            ui.add(Label::new(if v.is_folder() { "No folders here" } else { "No shared folders found. Go back and add the folder's name to the address, such as nas/video" }).wrap());
                         }
                     });
                     ui.horizontal(|ui| {
                         if v.is_folder() {
-                            if look::button(ui, &look, None, "Record here", true).clicked() {
+                            if look::button(ui, &look, None, "Save here", true).clicked() {
                                 next = Some((v.at.clone(), true));
                             }
-                            if !v.at.ends_with("IPanaTV") && !names.iter().any(|n| n == "IPanaTV") && look::button(ui, &look, None, "In a new folder “IPanaTV”", false).clicked() {
+                            if !v.at.ends_with("IPanaTV") && !names.iter().any(|n| n == "IPanaTV") && look::button(ui, &look, None, "Save in a new folder “IPanaTV”", false).clicked() {
                                 next = Some((v.inside("IPanaTV"), true));
                             }
                         }

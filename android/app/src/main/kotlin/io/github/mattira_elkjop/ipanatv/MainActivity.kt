@@ -79,7 +79,7 @@ class MainActivity : Activity(), Around {
             when (there) {
                 0 -> login()
                 1 -> locked { open("Opening the playlist…") { Core.load("") } }
-                else -> message("Android's safe does not answer, so what is saved can't be opened now. Nothing is lost. Close the app and open it again, or restart the device.", false)
+                else -> message("Your saved data can't be opened right now. Nothing is lost. Close and reopen the app, or restart the device.", false)
             }
         }
     }
@@ -371,7 +371,7 @@ class MainActivity : Activity(), Around {
                 }) {
                     if (it == null || it.isEmpty() || !card.isAttachedToWindow) return@later
                     picture.setImageDrawable(qr(it, px(side)))
-                    says.text = "Easier on your phone: point its camera at this. It has to be on the same Wi-Fi."
+                    says.text = "Type on your phone instead: scan this with its camera. Use the same Wi-Fi."
                     main.postDelayed(look, 500)
                 }
             }
@@ -394,15 +394,15 @@ class MainActivity : Activity(), Around {
         }
         fun add(view: View, above: Int, width: Int = MATCH_PARENT) = page.addView(view, LinearLayout.LayoutParams(width, WRAP_CONTENT).apply { topMargin = px(above) })
         add(label("Your playlist", 26f), 0)
-        add(label("IPanaTV is only a player and has no channels of its own. Your playlist is saved encrypted on this device, and sent only to its own server.", 15f, look.muted), 4)
+        add(label("IPanaTV is only a player and includes no channels. Your playlist is saved encrypted on this device and sent only to your provider.", 15f, look.muted), 4)
         fun field(hint: String, type: Int, n: Int) = field(hint, InputType.TYPE_CLASS_TEXT or type, typed[n]).also { add(it, 8) }
         val link = field("Playlist link, or the server's address", InputType.TYPE_TEXT_VARIATION_URI, 0)
         val user = field("Username, or the MAC address for a portal", InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD, 1)
         val password = field("Password (only with a username)", InputType.TYPE_TEXT_VARIATION_PASSWORD, 2)
-        val guide = field("TV guide link (only if your playlist names none)", InputType.TYPE_TEXT_VARIATION_URI, 3)
+        val guide = field("TV guide link (optional)", InputType.TYPE_TEXT_VARIATION_URI, 3)
         val open = button("Open", true) {
             val all = listOf(link, user, password, guide).map { it.text.toString() }
-            message("Fetching the playlist…")
+            message("Loading the playlist…")
             val get = { Core.add(all[0], all[1], all[2], all[3]) }
             net.execute {
                 val wrong = get()
@@ -416,7 +416,7 @@ class MainActivity : Activity(), Around {
         }, 14, WRAP_CONTENT)
         if (problem.isNotEmpty()) add(label(problem, 16f, look.alert), 12)
         val fields = listOf(link, user, password, guide)
-        val phone = phoneCard("Your playlist", "Paste or type what your provider has given you. With a playlist link the user name and password can stay empty. For a portal, give its address and the MAC address in place of the user name. What you leave empty stays as it is on the TV.", listOf("lPlaylist link, or the server's address", "tUsername, or the MAC address for a portal", "sPassword", "lTV guide link (only if your playlist names none)")) { all ->
+        val phone = phoneCard("Your playlist", "Type or paste what your provider gave you. A playlist link needs no username or password. For a portal, use the MAC address as the username. Empty fields stay unchanged on the TV.", listOf("lPlaylist link, or the server's address", "tUsername, or the MAC address for a portal", "sPassword", "lTV guide link (optional)")) { all ->
             all.forEachIndexed { n, t -> if (t.isNotBlank()) fields[n].setText(t.trim()) }
             if (link.text.isNotBlank()) open.performClick()
         }
@@ -530,7 +530,7 @@ class MainActivity : Activity(), Around {
             main.post {
                 if (isDestroyed) return@post
                 opened = "Opened in ${took / 100 / 10.0} s"
-                if (problem.isEmpty()) build() else login("Could not open the playlist: $problem", can = false)
+                if (problem.isEmpty()) build() else login("Couldn't open the playlist: $problem", can = false)
             }
         }
     }
@@ -546,6 +546,7 @@ class MainActivity : Activity(), Around {
     private lateinit var heading: TextView
     private lateinit var title: TextView
     private lateinit var empty: TextView
+    private lateinit var purpose: TextView
     private lateinit var status: View
     /** For typing the search on a phone. */
     private lateinit var phoneSlot: FrameLayout
@@ -631,6 +632,7 @@ class MainActivity : Activity(), Around {
             guide = Timeline(context, look, ::drawChannel).apply { visibility = View.GONE }
             phoneSlot = FrameLayout(this@MainActivity)
             empty = label("", 17f, look.muted).apply { setPadding(px(8), px(10), 0, 0); visibility = View.GONE }
+            purpose = label("", 14.5f, look.muted).apply { setPadding(px(14), px(6), px(14), px(2)); setLines(2); ellipsize = android.text.TextUtils.TruncateAt.END; visibility = View.GONE }
             star = starButton()
             head = label("", 21f).apply { setPadding(px(10), px(10), px(10), px(10)); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END; setOnClickListener { headed() } }
             stage = View(context)
@@ -642,6 +644,7 @@ class MainActivity : Activity(), Around {
                 addView(empty, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
                 addView(phoneSlot, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = px(18); leftMargin = px(8) })
                 addView(list, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+                addView(purpose, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
                 addView(guide, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
             }
             if (narrow) {
@@ -679,6 +682,7 @@ class MainActivity : Activity(), Around {
             v.setOnFocusChangeListener { of, on ->
                 before?.onFocusChange(of, on)
                 if (on) railed(false)
+                if (of === list && built && settings != null) hinted()
             }
         }
         back = null
@@ -712,7 +716,10 @@ class MainActivity : Activity(), Around {
         list.skip = { settings == null && it in headings }
         list.say = { n -> settings?.getOrNull(n)?.run { "$name $value" } ?: row(n)?.run { "$number $title $beside $end" } ?: "" }
         list.press = { n -> if (settings != null) settings?.getOrNull(n)?.press?.invoke() else if (narrow && player?.small == true && plays(n)) toFront() else row(n)?.let { r -> later({ Core.press(n, r.key) }) { act(it) } } }
-        list.hold = { n -> openMenu(if (settings == null) row(n) else null, -1) }
+        list.hold = { n ->
+            val more = settings?.getOrNull(n)?.more ?: ""
+            if (more.isEmpty()) openMenu(if (settings == null) row(n) else null, -1) else hint(more, 25_000)
+        }
         list.edge = { if (it < 0) side.requestFocus() else if (settings == null) toStar() }
         list.moved = ::moved
         empty.text = "Opening…"
@@ -789,7 +796,7 @@ class MainActivity : Activity(), Around {
             if (due) {
                 main.post { fetching = "TV guide"; if (built) status.invalidate() }
                 val problem = Core.guide(true)
-                if (problem.isNotEmpty() && asked) Core.tell("Could not refresh the TV guide: $problem. Any earlier copy is kept.")
+                if (problem.isNotEmpty() && asked) Core.tell("Couldn't refresh the TV guide: $problem. The last copy is still used.")
             }
             val names = Core.findNames()
             main.post {
@@ -972,7 +979,7 @@ class MainActivity : Activity(), Around {
                 }
                 add(a.title + "\n", 1.5f, look.text, true)
                 add(a.facts + "\n\n", 0.9f, look.muted, false)
-                add(if (a.waiting && a.text.isEmpty()) "Asking your provider…" else a.text, 1f, look.text, false)
+                add(if (a.waiting && a.text.isEmpty()) "Loading…" else a.text, 1f, look.text, false)
             }
             if (a.waiting && times < 60) main.postDelayed({ if (said.isAttachedToWindow) openAbout(at, key, start, times + 1, said) }, 200)
         }
@@ -1042,12 +1049,12 @@ class MainActivity : Activity(), Around {
     /** The code that Google wants to have entered on a phone or PC. */
     private fun signIn() {
         val text = textPage(22f)
-        text.text = "Asking Google for a code…"
+        text.text = "Getting a code from Google…"
         fun look(): Unit = later({ if (text.isAttachedToWindow) fields(Core.signing()) else { Core.stopSigning(); listOf("") } }) { f ->
             if (!text.isAttachedToWindow) return@later
             when (f[0]) {
-                "code" -> { if (text.compoundDrawables[1] == null) above(text, f[2].let { if ("://" in it) it else "https://$it" }); text.text = "On your phone or PC, open\n\n${f[2]}\n\nand enter\n\n${f[1]}\n\nIPanaTV then keeps its own encrypted files in your Google Drive, and sees nothing else there. This page closes by itself when it is done." }
-                "failed" -> { text.text = "Google did not let IPanaTV in: ${f[1]}\n\nPress Back, and try again."; return@later }
+                "code" -> { if (text.compoundDrawables[1] == null) above(text, f[2].let { if ("://" in it) it else "https://$it" }); text.text = "On your phone or PC, open\n\n${f[2]}\n\nand enter\n\n${f[1]}\n\nIPanaTV only sees its own encrypted files in your Google Drive. This page closes when you are done." }
+                "failed" -> { text.text = "Google sign-in failed: ${f[1]}\n\nPress Back, and try again."; return@later }
                 "done" -> { closeMenu(); openSettings(here); share(0); return@later }
             }
             main.postDelayed({ look() }, 1000)
@@ -1071,16 +1078,16 @@ class MainActivity : Activity(), Around {
 
     private fun made(bytes: ByteArray?) {
         hint?.let { root.removeView(it) }
-        if (bytes == null) return if (built) update { here } else login("The backup could not be made")
+        if (bytes == null) return if (built) update { here } else login("The backup couldn't be made")
         held = bytes
         val file = { choose(Intent.ACTION_CREATE_DOCUMENT, SAVE) }
-        if (chooses(Intent.ACTION_CREATE_DOCUMENT)) showMenu("Where to?", listOf(Entry("A file on this device") { file() }, Entry("A phone or PC in this network") { handOver(bytes) }), listOf())
+        if (chooses(Intent.ACTION_CREATE_DOCUMENT)) showMenu("Save where?", listOf(Entry("A file on this device") { file() }, Entry("A phone or PC on the same network") { handOver(bytes) }), listOf())
         else handOver(bytes)
     }
 
     private fun findBackup() {
         held?.let { return restore(it) }
-        if (chooses(Intent.ACTION_OPEN_DOCUMENT)) showMenu("Where from?", listOf(Entry("A file on this device") { choose(Intent.ACTION_OPEN_DOCUMENT, OPEN) }, Entry("A phone or PC in this network") { handOver(null) }), listOf())
+        if (chooses(Intent.ACTION_OPEN_DOCUMENT)) showMenu("Restore from?", listOf(Entry("A file on this device") { choose(Intent.ACTION_OPEN_DOCUMENT, OPEN) }, Entry("A phone or PC on the same network") { handOver(null) }), listOf())
         else handOver(null)
     }
 
@@ -1101,10 +1108,10 @@ class MainActivity : Activity(), Around {
         if (code == SAVE) held = null
         if (result != RESULT_OK || file == null) return
         if (code == SAVE && bytes != null) later({ runCatching { contentResolver.openOutputStream(file, "wt")!!.use { it.write(bytes) } }.isSuccess }) {
-            hint(if (it) "The backup is saved." else "The backup could not be saved there.", 6000)
+            hint(if (it) "Backup saved." else "The backup couldn't be saved there. Try another place.", 6000)
         }
         if (code == OPEN) later({ runCatching { contentResolver.openInputStream(file)!!.use { it.readBytes() } }.getOrNull() }) {
-            if (it == null) hint("That file could not be read.", 6000) else restore(it)
+            if (it == null) hint("The file couldn't be read.", 6000) else restore(it)
         }
     }
 
@@ -1119,8 +1126,8 @@ class MainActivity : Activity(), Around {
         })
         val what = if (give != null) "and save the backup there." else "and choose the backup there."
         if (over.address.isNotEmpty()) above(text, over.address)
-        text.text = if (over.address.isEmpty()) "This device is not in a home network, so no other device can reach it.\n\nPress Back."
-        else "On a phone or PC in the same network, open this address in the browser, or point the phone's camera at the code:\n\n${over.address}\n\n$what\n\nThe backup is encrypted with your password and does not leave your network. Press Back when you are done: then the address ends."
+        text.text = if (over.address.isEmpty()) "Connect this device to your home network first.\n\nPress Back."
+        else "On a phone or PC on the same network, open this address in a browser or scan the code:\n\n${over.address}\n\n$what\n\nThe backup is encrypted and stays in your network. Press Back when you are done."
     }
 
     private fun restore(bytes: ByteArray) {
@@ -1134,8 +1141,8 @@ class MainActivity : Activity(), Around {
                     held = bytes.takeIf { "password" in wrong }
                     askFor(ASK_RESTORE, wrong)
                 }
-                !built -> { held = null; if (came.isEmpty()) login("The backup has no playlist with its login") else start() }
-                else -> { held = null; build(); hint("The backup is restored.", 6000) }
+                !built -> { held = null; if (came.isEmpty()) login("The backup has no playlist logins. Add your playlist first") else start() }
+                else -> { held = null; build(); hint("Backup restored.", 6000) }
             }
         }
     }
@@ -1216,7 +1223,7 @@ class MainActivity : Activity(), Around {
         val v = updates.found ?: return
         if (told == v.code || player != null || updates.note.isNotEmpty()) return
         told = v.code
-        card = label("IPanaTV ${v.name} is here.\n" + (if (touch) "Open Settings, About, to install it." else "Hold OK, or open Settings, to install it."), 16f, look.text).apply {
+        card = label("IPanaTV ${v.name} is here.\n" + (if (touch) "Install it in Settings, About." else "Hold OK or open Settings to install it."), 16f, look.text).apply {
             setPadding(px(18), px(12), px(18), px(12))
             background = box(look.raised, look.accentLine)
         }
@@ -1277,7 +1284,7 @@ class MainActivity : Activity(), Around {
         search.visibility = if (searching) View.VISIBLE else View.GONE
         if (places[0] != SEARCH && search.text.isNotEmpty()) search.setText("")
         if (!searching || touch) phoneSlot.removeAllViews()
-        else if (phoneSlot.childCount == 0) phoneSlot.addView(phoneCard("Search on the TV", "The TV looks for it in your channels, movies and series.", listOf("tWords of the title")) { all ->
+        else if (phoneSlot.childCount == 0) phoneSlot.addView(phoneCard("Search on the TV", "Searches your channels, movies and series on the TV.", listOf("tTitle")) { all ->
             search.setText(all[0].trim())
             search.setSelection(search.text.length)
         })
@@ -1297,14 +1304,14 @@ class MainActivity : Activity(), Around {
         fillList(l.list[0], l.row)
         empty.visibility = if (l.list[0] > 0) View.GONE else View.VISIBLE
         empty.text = worded(when {
-            shut -> "This category is locked. Press OK on its name to enter the PIN."
-            searching -> if (search.text.isBlank()) if (touch) "" else "Press OK to type. The keyboard has a microphone for speaking instead." else "Nothing found."
-            places[0] == LIVE && sides.getOrNull(l.list[2])?.name == "Favourites" -> "Nothing here right now. Hold OK on a channel to make it a favourite, or to follow events like it."
-            places[0] == RECORDINGS -> "No recordings. Hold OK on a channel and choose Record to make one."
+            shut -> "This category is locked. Press OK on its name and enter the PIN."
+            searching -> if (search.text.isBlank()) if (touch) "" else "Press OK to type or speak." else "Nothing found."
+            places[0] == LIVE && sides.getOrNull(l.list[2])?.name == "Favourites" -> "No favourites yet. Hold OK on a channel to add it."
+            places[0] == RECORDINGS -> "No recordings yet. Hold OK on a channel and choose Record."
             places[0] == LIVE -> "No channels here."
-            sides.getOrNull(l.list[2])?.name == "Favourites" -> "Nothing here any more. The star at the top right adds a title, and so does holding OK on it."
-            sides.getOrNull(l.list[2])?.name == "Continue" -> "What you watch is listed here, the latest first."
-            sides.getOrNull(l.list[2])?.name == "Watch next" -> "Nothing here any more. Holding OK on a film or an episode adds it."
+            sides.getOrNull(l.list[2])?.name == "Favourites" -> "No favourites yet. Hold OK on a title to add it."
+            sides.getOrNull(l.list[2])?.name == "Continue" -> "What you watch appears here."
+            sides.getOrNull(l.list[2])?.name == "Watch next" -> "Nothing here yet. Hold OK on a movie or an episode to add it."
             else -> "Nothing here."
         })
         status.invalidate()
@@ -1340,7 +1347,7 @@ class MainActivity : Activity(), Around {
     }
 
     private fun moved(n: Int) {
-        if (settings != null) return
+        if (settings != null) return hinted()
         if (series.isEmpty()) row(n)?.let { starred(if (it.star) 1 else 0) }
         else Core.sideAt(n).let { if (it >= 0) side.choose(it) }
         tellAbout()
@@ -1372,6 +1379,7 @@ class MainActivity : Activity(), Around {
         if (player != null && place != LIVE) closePlayer(false, false)
         if (place == SETTINGS) return openSettings()
         settings = null
+        purpose.visibility = View.GONE
         list.loosen()
         pick(false)
         update({ if (into) into() }) { Core.go(place) }
@@ -1428,7 +1436,7 @@ class MainActivity : Activity(), Around {
     /** Waits for a device in the network, and goes on with what it says. */
     private fun visit(at: Int) {
         val text = textPage(22f)
-        text.text = "Asking the device in your network…"
+        text.text = "Connecting to the network device…"
         fun look(): Unit = later({ if (text.isAttachedToWindow) Core.visited() else "" }) { said ->
             if (!text.isAttachedToWindow) return@later
             if (said.isEmpty()) return@later Unit.also { main.postDelayed({ look() }, 300) }
@@ -1547,7 +1555,7 @@ class MainActivity : Activity(), Around {
     /** Some providers tell only the names of series in their lists, and the episodes when they are asked. */
     private fun askEpisodes() = later({ Core.unknown() }) { needed ->
         if (!needed || !built) return@later
-        empty.text = "Asking your provider for the episodes…"
+        empty.text = "Loading the episodes…"
         // Not after the TV guide, which can take minutes.
         Thread {
             val fetched = Core.fetchEpisodes()
@@ -1561,7 +1569,7 @@ class MainActivity : Activity(), Around {
         side.requestFocus()
         side.choose(at)
         pick(true)
-        hint(if (touch) "Tap where it should go, and then on it when it is in its place." else "Up and down move it. Press OK when it is in its place.", 60_000)
+        hint(if (touch) "Tap where it should go, then tap it to finish." else "Move it up or down, then press OK.", 60_000)
         side.carry = { way ->
             if (way == 0) {
                 side.carry = null
@@ -1739,7 +1747,7 @@ class MainActivity : Activity(), Around {
     // Settings
 
     /** What only tells something has no name. */
-    private class Line(val name: String, val value: String = "", val press: (() -> Unit)? = null)
+    private class Line(val name: String, val value: String = "", val help: String = "", val more: String = "", val press: (() -> Unit)? = null)
 
     private fun openSettings(at: Int = 0, focus: Boolean = true) {
         later({ keepIn(); Core.settings().map { fields(it) } to Core.status() }) { (all, now) ->
@@ -1756,17 +1764,17 @@ class MainActivity : Activity(), Around {
                     Line("Remove this playlist") { later({ Core.removal() }) { showMenu("Remove this playlist?", offerEntries(it, 0), listOf()) } },
                 ),
                 "Backup and sync" to listOf(
-                    Line("Save it all to a file…") { showMenu("Save it all to a file", listOf(Entry("Without the playlists' links and logins") { closeMenu(); askFor(ASK_BACKUP) }, Entry("With the playlists' links and logins") { closeMenu(); askFor(ASK_BACKUP_ALL) }), listOf()) },
-                    Line("Bring it back from a file…") { held = null; askFor(ASK_RESTORE) },
+                    Line("Save a backup…") { showMenu("Save a backup", listOf(Entry("Without playlist logins") { closeMenu(); askFor(ASK_BACKUP) }, Entry("With playlist logins") { closeMenu(); askFor(ASK_BACKUP_ALL) }), listOf()) },
+                    Line("Restore a backup…") { held = null; askFor(ASK_RESTORE) },
                 ),
                 "About" to listOfNotNull(
-                    if (new == null) Line("Look for a new version now", updates.note) { updates.check(true) } else Line("Install IPanaTV ${new.name}", updates.note) { updates.install() },
-                    Line("Licences of what is inside") { licences() },
+                    if (new == null) Line("Check for updates now", updates.note) { updates.check(true) } else Line("Install IPanaTV ${new.name}", updates.note) { updates.install() },
+                    Line("Open source licences") { licences() },
                     Line("", about()),
                 ) + closed().map { Line("", "Closed by Android $it") },
             )
             val found = mutableListOf<Pair<String, MutableList<Line>>>()
-            all.forEachIndexed { n, f -> if (f.size < 2) found.add(f[0] to mutableListOf()) else found.last().second.add(if (f[0].isEmpty()) Line("", f[1]) else Line(f[0], f[1]) { change(n, f[0]) }) }
+            all.forEachIndexed { n, f -> if (f.size < 2) found.add(f[0] to mutableListOf()) else found.last().second.add(if (f[0].isEmpty()) Line("", f[1]) else Line(f[0], f[1], f[2] + if (f[3].isEmpty()) "" else " Hold OK for more.", f[3]) { change(n, f[0]) }) }
             pages = found.map { (name, lines) -> name to lines + (more[name] ?: listOf()) }
             sides = pages.map { Side("${it.first}\u001f\u001f${if (it.first == "About" && new != null) "1" else ""}") }
             val first = settings == null
@@ -1791,7 +1799,15 @@ class MainActivity : Activity(), Around {
         val (name, lines) = pages.getOrNull(n) ?: return
         title.text = name
         settings = lines
-        list.fill(lines.size, at.coerceIn(lines.indices), 1, 44f)
+        list.fill(lines.size, at.coerceIn(lines.indices), 1, if (touch) 84f else 44f)
+        hinted()
+    }
+
+    /** What the chosen setting is for, below the list. By touch it stands below each of them. */
+    private fun hinted() {
+        val lines = settings
+        purpose.visibility = if (lines == null || touch) View.GONE else View.VISIBLE
+        purpose.text = if (list.isFocused) lines?.getOrNull(list.at)?.help ?: "" else ""
     }
 
     private fun change(n: Int, name: String) {
@@ -1811,12 +1827,12 @@ class MainActivity : Activity(), Around {
         val all = getSystemService(ActivityManager::class.java).getHistoricalProcessExitReasons(packageName, 0, 0)
         all.mapNotNull {
             val why = when (it.reason) {
-                ApplicationExitInfo.REASON_ANR -> "it did not answer"
+                ApplicationExitInfo.REASON_ANR -> "it stopped responding"
                 ApplicationExitInfo.REASON_CRASH -> "error in the app"
-                ApplicationExitInfo.REASON_CRASH_NATIVE -> "error in an engine or the core"
-                ApplicationExitInfo.REASON_LOW_MEMORY -> "the device was short of memory"
+                ApplicationExitInfo.REASON_CRASH_NATIVE -> "error in the player"
+                ApplicationExitInfo.REASON_LOW_MEMORY -> "the device ran out of memory"
                 ApplicationExitInfo.REASON_SIGNALED -> "signal ${it.status}"
-                ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "it used too much"
+                ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "it used too many resources"
                 else -> return@mapNotNull null
             }
             "${SimpleDateFormat("d.M. HH:mm", Locale.ROOT).format(Date(it.timestamp))}: $why, ${it.pss / 1024} MB"
@@ -2021,13 +2037,13 @@ class MainActivity : Activity(), Around {
         val to = Intent(Intent.ACTION_VIEW).setDataAndType(android.net.Uri.parse(Core.address(link)), "video/*")
             // Two names for the same, as the apps that take the place know them.
             .putExtra("title", play.title).putExtra("position", position.toInt()).putExtra("from_start", position == 0L).putExtra("return_result", true)
-        if (to.resolveActivity(packageManager) == null) return hint("There is no other app here that can play it.", 5000)
+        if (to.resolveActivity(packageManager) == null) return hint("No other app on this device can play it.", 5000)
         // The provider may allow one connection only.
         closePlayer(false)
         main.postDelayed({
             away = play.takeIf { !it.live && !it.past }
             choosing = true
-            runCatching { startActivityForResult(Intent.createChooser(to, null), OUTSIDE) }.onFailure { choosing = false; hint("That app could not be opened.", 5000) }
+            runCatching { startActivityForResult(Intent.createChooser(to, null), OUTSIDE) }.onFailure { choosing = false; hint("The app couldn't be opened.", 5000) }
         }, 1500)
     }
 
@@ -2366,21 +2382,27 @@ class MainActivity : Activity(), Around {
     }
 
     private fun drawSetting(c: Canvas, r: RectF, s: Line, on: Boolean) {
-        val y = r.centerY()
+        val x = r.left + 14 * dp
+        val room = r.width() - 28 * dp
         if (s.name.isEmpty()) {
-            look.text(c, r.left + 14 * dp, y, r.width() - 28 * dp, worded(s.value), if (narrow) 12.5f else 14f, look.muted)
+            if (touch) look.lines(c, x, r.top + 12 * dp, room, s.value, 13.5f, look.muted, 3)
+            else look.text(c, x, r.centerY(), room, s.value, 14f, look.muted)
             return
         }
         if (on) look.fill(c, r, look.raised, 9f)
         if (on && list.isFocused) look.frame(c, r, look.accentLine, 2f, 9f)
         // What does not fit beside the name stands below it.
-        if (look.width(s.value, 16f) + look.width(s.name, 17f, on) > r.width() - 44 * dp) {
-            look.text(c, r.left + 14 * dp, y - 10 * dp, r.width() - 28 * dp, s.name, 17f, look.text, on)
-            look.text(c, r.left + 14 * dp, y + 12 * dp, r.width() - 28 * dp, s.value, 13.5f, look.accentLine)
-            return
+        val below = look.width(s.value, 16f) + look.width(s.name, 17f, on) > r.width() - 44 * dp
+        val help = if (touch) worded(s.help) else ""
+        val y = if (help.isNotEmpty()) r.top + (if (below) 14 else 20) * dp else r.centerY() - (if (below) 10 else 0) * dp
+        if (below) {
+            look.text(c, x, y, room, s.name, 17f, look.text, on)
+            look.text(c, x, y + 20 * dp, room, s.value, 13.5f, look.accentLine)
+        } else {
+            val taken = look.textEnd(c, r.right - 16 * dp, y, s.value, 16f, look.accentLine)
+            look.text(c, x, y, r.width() - 44 * dp - taken, s.name, 17f, look.text, on)
         }
-        val taken = look.textEnd(c, r.right - 16 * dp, y, s.value, 16f, look.accentLine)
-        look.text(c, r.left + 14 * dp, y, r.width() - 44 * dp - taken, s.name, 17f, look.text, on)
+        look.lines(c, x, y + (if (below) 29 else 14) * dp, room, help, 12.5f, look.muted, if (below) 2 else 3)
     }
 
     private fun drawStatus(c: Canvas, w: Float, y: Float) {

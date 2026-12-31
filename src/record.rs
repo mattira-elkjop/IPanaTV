@@ -91,7 +91,7 @@ impl App {
 
     pub(crate) fn record(&mut self, n: usize, title: &str, until: i64) {
         if let Some((r, _)) = self.lib.recorder.running() {
-            self.status = format!("One at a time: {} is being recorded.", r.name);
+            self.status = format!("Only one recording can run at a time. {} is recording now.", r.name);
             return;
         }
         if self.recordings.order.is_some() {
@@ -166,7 +166,7 @@ impl App {
     pub(crate) fn play_recording(&mut self, key: String, start: Start) {
         let found = self.lib.recorder.get(&key).zip(self.recording_source(&key));
         let Some((r, source)) = found else {
-            self.status = "That recording can't be reached. Is its drive connected, or its device in the network on?".into();
+            self.status = "The recording can't be opened. Check that its drive or network device is connected.".into();
             return;
         };
         self.play(key.clone(), r.title, false, source, start);
@@ -192,7 +192,7 @@ impl App {
                 ui.close();
             }
         }
-        if !records && ui.button("At another time…").clicked() {
+        if !records && ui.button("Choose a time…").clicked() {
             acts.push(Act::PlanTime(n));
             ui.close();
         }
@@ -280,7 +280,7 @@ impl App {
         }
         ui.weak(facts.join("  ·  "));
         if let How::Broken(why) = &r.how {
-            ui.colored_label(look.alert, format!("It ended too soon: {why}."));
+            ui.colored_label(look.alert, format!("Ended too early: {why}."));
         }
         if !r.there() && !running {
             ui.weak(format!("It can't be reached now. It is in {}.", share::name(&r.folder)));
@@ -322,7 +322,7 @@ impl App {
         match self.lib.recorder.delete(key) {
             Ok(()) => {
                 self.lib.forget(key);
-                self.status = "The recording is deleted.".into();
+                self.status = "Recording deleted.".into();
             }
             Err(e) => self.status = e,
         }
@@ -334,14 +334,14 @@ impl App {
         let Some(question) = self.recordings.question.take() else { return };
         let look = self.look;
         let name = self.lib.recorder.running().map(|r| r.0.name);
-        let once = "Most providers allow one stream at a time.";
+        let once = "Many providers allow only one stream at a time.";
         let (title, note, answers): (String, String, &[&str]) = match (&question, &name) {
             // It has ended while the question was open.
             (Question::Play { .. } | Question::Close, None) => (String::new(), String::new(), &[]),
-            (Question::Play { .. }, Some(n)) => (format!("{n} is being recorded"), format!("{once} Playing something else could end the recording."), &["Go on recording", "Stop the recording and play this", "Try both"]),
-            (Question::Close, Some(n)) => (format!("{n} is being recorded"), "Closing the app ends the recording. What is recorded so far is kept.".into(), &["Go on recording", "Stop it and close the app"]),
-            (Question::Record(o), _) => (format!("Record {}?", o.name), format!("{once} What plays now would end."), &["Do not record", "Record it"]),
-            (Question::Delete(_, title), _) => (format!("Delete {title}?"), "Its files are deleted from the disk.".into(), &["Keep it", "Delete it"]),
+            (Question::Play { .. }, Some(n)) => (format!("{n} is being recorded"), format!("{once} Playing something else could stop the recording."), &["Keep recording", "Stop recording and play this", "Try both"]),
+            (Question::Close, Some(n)) => (format!("{n} is being recorded"), "Closing the app stops the recording. What is recorded so far is kept.".into(), &["Keep recording", "Stop recording and close"]),
+            (Question::Record(o), _) => (format!("Record {}?", o.name), format!("{once} What you are watching will stop."), &["Don't record", "Record"]),
+            (Question::Delete(_, title), _) => (format!("Delete {title}?"), "The video is deleted permanently.".into(), &["Keep it", "Delete it"]),
         };
         let mut chosen = if answers.is_empty() { Some(1) } else { None };
         if chosen.is_none() {
@@ -384,7 +384,7 @@ impl App {
     pub(crate) fn recordings_page(&mut self, ui: &mut Ui) {
         let look = self.look;
         let folder = self.record_folder();
-        crate::settings::title(ui, &look, "Where recordings go");
+        crate::settings::title(ui, &look, "Where to save recordings");
         ui.add(Label::new(share::name(&folder)).wrap());
         // Asking a drive takes a moment when it sleeps.
         if self.room.as_ref().is_none_or(|(f, at, _)| *f != folder || place::far(f) || at.elapsed() > Duration::from_secs(10)) {
@@ -393,37 +393,37 @@ impl App {
         ui.weak(self.room.as_ref().map_or("", |r| &r.2));
         ui.horizontal(|ui| {
             if look::small_button(ui, &look, "Choose another folder…").clicked()
-                && let Some(f) = crate::mine::pick_folder(self.window, "Recordings go into this folder")
+                && let Some(f) = crate::mine::pick_folder(self.window, "Save recordings in this folder")
             {
                 self.settings.record_folder = f.display().to_string();
             }
-            if look::small_button(ui, &look, "A folder in the network…").clicked() {
+            if look::small_button(ui, &look, "Network folder…").clicked() {
                 self.ask_network();
             }
-            if !self.settings.record_folder.is_empty() && look::small_button(ui, &look, "Use the usual one").clicked() {
+            if !self.settings.record_folder.is_empty() && look::small_button(ui, &look, "Use the default folder").clicked() {
                 self.settings.record_folder.clear();
             }
         });
         if place::far(&folder) {
-            crate::settings::note(ui, "If the network goes away during a recording, it goes on here on this computer, and is sent there when the network is back.");
+            crate::settings::note(ui, "If the network drops, recording continues on this computer and is moved there later.");
         }
-        if !self.settings.shares.is_empty() && look::small_button(ui, &look, "Forget the login for the network").on_hover_text("What was recorded there stays there, but can't be played here until you connect again").clicked() {
+        if !self.settings.shares.is_empty() && look::small_button(ui, &look, "Remove network login").on_hover_text("Recordings stay there, but you have to connect again to play them").clicked() {
             self.settings.forget_shares();
         }
-        crate::settings::note(ui, "Any folder of this computer, of a USB drive or in your network. The files are ordinary video files that other players open too. They are not encrypted.");
-        crate::settings::title(ui, &look, "The end");
+        crate::settings::note(ui, "Recordings are normal video files, not encrypted. Other players can open them too.");
+        crate::settings::title(ui, &look, "Extra time after recordings");
         ui.horizontal(|ui| {
-            ui.label("Go on after the end of the programme for");
-            let name = |m: u32| if m == 0 { "no longer".to_string() } else { format!("{m} minutes") };
+            let name = |m: u32| if m == 0 { "None".to_string() } else { format!("{m} minutes") };
             egui::ComboBox::from_id_salt("record more").width(130.0).selected_text(name(self.settings.record_more)).show_ui(ui, |ui| {
                 for m in crate::store::RECORD_MORE {
                     ui.selectable_value(&mut self.settings.record_more, m, name(m));
                 }
             });
         });
-        crate::settings::note(ui, "Programmes often end later than the TV guide says.");
+        crate::settings::note(ui, "Programmes often end later than the guide says.");
         self.plans_page(ui);
         crate::settings::title(ui, &look, "How to record");
-        crate::settings::note(ui, "Right-click a channel and choose Record, or press the round button while it plays. The computer does not go to sleep by itself during a recording, but IPanaTV has to stay open until it ends. Most providers allow one stream at a time: then you can watch the channel that is recorded, your recordings and your downloads meanwhile.");
+        crate::settings::note(ui, "Right-click a channel or a programme and choose Record, or press the round button while it plays.");
+        crate::settings::more(ui, "Keep IPanaTV open until the recording ends. The computer stays awake by itself. Many providers allow only one stream: then you can still watch the channel being recorded, your recordings and your downloads.");
     }
 }

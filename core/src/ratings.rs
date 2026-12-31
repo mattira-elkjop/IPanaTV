@@ -14,7 +14,7 @@ use std::sync::{Arc, mpsc};
 const OLD: i64 = 14 * 86_400;
 
 /// TMDB gives two codes, and only the short one is meant.
-pub const TOKEN: &str = "That is the long “API Read Access Token”. The short “API Key” beside it is needed";
+pub const TOKEN: &str = "That is the long “API Read Access Token”. Use the short “API Key” next to it";
 
 pub fn is_token(key: &str) -> bool {
     key.contains('.') || key.len() > 64
@@ -183,8 +183,8 @@ impl Ask {
 
 /// What went wrong with a service.
 type Problem = Option<&'static str>;
-const NO_TMDB: &str = "TMDB did not accept the key. Check it in the settings";
-const NO_OMDB: &str = "OMDb did not accept the key, or its limit for today is reached";
+const NO_TMDB: &str = "TMDB didn't accept the key. Check it in Settings";
+const NO_OMDB: &str = "OMDb didn't accept the key, or today's limit is reached";
 
 /// An error of a service, if it is about the key. Others pass by themselves.
 fn refused(e: String, says: &'static str) -> Problem {

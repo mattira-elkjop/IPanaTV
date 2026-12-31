@@ -153,14 +153,14 @@ impl App {
     pub(crate) fn channel_menu(&self, ui: &mut Ui, row: Row, acts: &mut Vec<Act>) {
         if matches!(row, Row::Item(_) | Row::Show(_)) {
             let (key, title) = (self.key_of(row), self.title_of(row).to_string());
-            ui.menu_button("Put into my categories", |ui| {
+            ui.menu_button("Add to my categories", |ui| {
                 for f in self.folders_in(self.section_of(row)) {
                     let mut on = self.in_folder(&f.name, &key);
                     if ui.checkbox(&mut on, &f.name).clicked() {
                         acts.push(Act::Folder(f.name.clone(), key.clone(), title.clone()));
                     }
                 }
-                if ui.button("A new category…").clicked() {
+                if ui.button("New category…").clicked() {
                     acts.push(Act::Ask(Ask::Folder(Some((key.clone(), title.clone())))));
                 }
             });
@@ -173,11 +173,11 @@ impl App {
         if self.can_replay(n, time, time) {
             // In the guide it is offered with the programme already.
             if let Some(p) = self.lib.tune(&self.guide, n).on_now(time).filter(|p| !self.guide_on() && self.can_replay(n, p.start, time))
-                && ui.button("Watch it from its beginning").clicked()
+                && ui.button("Watch from the beginning").clicked()
             {
                 acts.push(Act::Replay(n, p.title.into(), p.start, p.stop));
             }
-            ui.menu_button("What was on before", |ui| {
+            ui.menu_button("Earlier programmes", |ui| {
                 let mut past: Vec<_> = self.lib.tune(&self.guide, n).upcoming(0).take_while(|p| p.start <= time).filter(|p| self.can_replay(n, p.start, time)).collect();
                 past.reverse();
                 if past.is_empty() {
@@ -192,9 +192,9 @@ impl App {
                 });
             });
         }
-        ui.menu_button("TV guide of this channel", |ui| {
+        ui.menu_button("TV guide for this channel", |ui| {
             let now = self.guide_choice(&key);
-            if ui.selectable_label(now.is_none(), "As in the playlist").clicked() {
+            if ui.selectable_label(now.is_none(), "Same as playlist").clicked() {
                 acts.push(Act::GuideName(key.clone(), None));
             }
             if let Some(id) = now {
@@ -205,8 +205,8 @@ impl App {
             }
         });
         let group = &self.playlist.groups[self.playlist.item(n).group].name;
-        ui.menu_button("Move its times in the TV guide", |ui| {
-            if let Some(m) = shift_choice(ui, self.shift_of(Some(&key), group), Some("As its category")) {
+        ui.menu_button("Fix wrong guide times", |ui| {
+            if let Some(m) = shift_choice(ui, self.shift_of(Some(&key), group), Some("Same as its category")) {
                 acts.push(Act::Shift(Some(key.clone()), group.clone(), m));
             }
         });
@@ -232,14 +232,14 @@ impl App {
             let on = self.reminds(&self.key_of(Row::Item(n)), start);
             let planned = self.lib.schedule.of(&self.key_of(Row::Item(n)), start);
             vec![
-                (if on { "Do not remind me" } else { "Remind me" }, Box::new(move |title| Act::Remind(n, title, start))),
+                (if on { "Cancel reminder" } else { "Remind me" }, Box::new(move |title| Act::Remind(n, title, start))),
                 match planned {
-                    Some(id) => ("Do not record it", Box::new(move |_| Act::Unplan(id))),
-                    None => ("Record it", Box::new(move |title| Act::Plan(n, title, start, stop, false))),
+                    Some(id) => ("Don't record", Box::new(move |_| Act::Unplan(id))),
+                    None => ("Record", Box::new(move |title| Act::Plan(n, title, start, stop, false))),
                 },
             ]
         } else if self.can_replay(n, start, time) {
-            vec![(if stop > time { "Watch it from its beginning" } else { "Watch this programme" }, Box::new(move |title| Act::Replay(n, title, start, stop)))]
+            vec![(if stop > time { "Watch from the beginning" } else { "Watch this programme" }, Box::new(move |title| Act::Replay(n, title, start, stop)))]
         } else {
             vec![]
         }
@@ -250,7 +250,7 @@ impl App {
         let title = format!("{}: {title}", self.name_of(n));
         match self.lib.replay(n, &title, start, stop, 0) {
             Some(r) => self.play_replay(r, Start::Resume),
-            None => self.status = "Your provider does not say how to watch this again.".into(),
+            None => self.status = "Your provider has no catch-up for this programme.".into(),
         }
     }
 
@@ -283,16 +283,16 @@ impl App {
     fn ask_in(&mut self, ui: &mut Ui, look: &Look, d: &mut Dialog, acts: &mut Vec<Act>) -> bool {
         let (title, note, hint, main) = match &d.ask {
             Ask::Unlock(_) => ("Enter your PIN", "", "", "Unlock"),
-            Ask::NewPin(_) => ("Choose a PIN", "4 to 8 digits. It keeps others at this computer out of what you lock. If you forget it, only deleting the app's data helps, so write it down.", "", "Save"),
-            Ask::Folder(_) => ("A new category of your own", "It is shown in the part of the app that is open now: Live TV, Movies or Series. Right-click a title to put it in.", "Its name", "Make it"),
+            Ask::NewPin(_) => ("Choose a PIN", "4 to 8 digits, needed to open what you lock. Write it down: without it you have to delete the app's data.", "", "Save"),
+            Ask::Folder(_) => ("New category", "It is added to the section you are in now. Right-click a title to add it to the category.", "Its name", "Create"),
             Ask::Rename(_) => ("Rename the category", "", "Its name", "Save"),
-            Ask::Channel(_) => ("The channel's name in the TV guide", "The likely ones come first.", "Search by name", ""),
-            Ask::Programme(_) => ("Search the TV guide", "Looks in all channels that you can see: what is on, what comes, and what can still be watched.", "Words of the title", ""),
-            Ask::Follow { .. } => ("Follow events", "Every live channel with all of these words in its name is then among your favourites, for as long as your provider lists it. To follow either of two teams, do this once for each.", "Such as the sport and the league, or a team", "Follow"),
-            Ask::Backup => ("Save a backup", "One file with your favourites, categories, watch history and settings, encrypted with this password. It opens on every device with IPanaTV. Nobody can bring the password back if you forget it.", "A password of at least 8 characters", "Save as…"),
-            Ask::Restore => ("Restore a backup", "What is missing here comes back. What you have watched since stays as it is.", "The password of the backup", "Choose the file…"),
-            Ask::Sync(_) => ("A password for syncing", "At least 8 characters, and the same on all your devices. Everything is encrypted with it before it leaves this computer. Nobody can bring it back if you forget it.", "The password", "Turn it on"),
-            Ask::Anew => ("A new password for syncing", "The shared file is replaced with what this computer knows. Enter the new password on your other devices too: they then add what only they know.", "The new password", "Begin anew"),
+            Ask::Channel(_) => ("The channel's name in the TV guide", "Best matches first.", "Search by name", ""),
+            Ask::Programme(_) => ("Search the TV guide", "Searches all your channels: on now, coming up and catch-up.", "Title", ""),
+            Ask::Follow { .. } => ("Follow events", "Live channels with all of these words in their name are added to your favourites. To follow two teams, add each one separately.", "Such as the sport and the league, or a team", "Follow"),
+            Ask::Backup => ("Save a backup", "One encrypted file with your favourites, categories, watch history and settings. It works on every device with IPanaTV. Write the password down: it can't be recovered.", "A password of at least 8 characters", "Save as…"),
+            Ask::Restore => ("Restore a backup", "Adds what is missing here. What you have watched since the backup is kept.", "Backup password", "Choose the file…"),
+            Ask::Sync(_) => ("Sync password", "At least 8 characters. Use the same one on all your devices. It encrypts everything before it leaves this computer. Write it down: it can't be recovered.", "The password", "Turn it on"),
+            Ask::Anew => ("New sync password", "The synced data is replaced with this computer's. Enter the new password on your other devices too, and theirs is added.", "The new password", "Start over"),
         };
         ui.label(RichText::new(title).font(bold(17.0)).color(look.text));
         if !note.is_empty() {
@@ -310,7 +310,7 @@ impl App {
             }
         }
         if matches!(d.ask, Ask::Backup | Ask::Sync(_)) {
-            ui.checkbox(&mut d.logins, "Include the playlists with their links and logins").on_hover_text("Then another device needs nothing else. They are encrypted like the rest. Your keys for TMDB and OMDb go along too, if you have any. Without them, add the playlist on each device yourself: what you watched finds it by itself");
+            ui.checkbox(&mut d.logins, "Include playlist links and logins").on_hover_text("Your other devices then get the playlists too, encrypted. Otherwise add the playlist on each device yourself. TMDB and OMDb keys are also included");
         }
         match &d.ask {
             Ask::Programme(_) => return self.found_programmes(ui, look, d, acts),
@@ -342,7 +342,7 @@ impl App {
             Ask::Unlock(then) => {
                 if !self.lib.unlock(&d.text) {
                     d.text.clear();
-                    return Err("That is not the PIN.".into());
+                    return Err("Wrong PIN.".into());
                 }
                 self.arrange();
                 self.keep_selection(|_| ());
@@ -357,40 +357,40 @@ impl App {
             Ask::Folder(title) => {
                 let home = title.as_ref().map_or(self.section(), |t| self.home_of(&t.0));
                 if !self.add_folder(&d.text, home) {
-                    return Err("There is a category of that name already.".into());
+                    return Err("Another category has that name.".into());
                 }
                 let name = d.text.split_whitespace().collect::<Vec<_>>().join(" ");
                 if let Some((key, title)) = title.take() {
                     self.lib.toggle_in_folder(&name, &key, &title);
                 }
-                self.status = format!("{name} is among the categories of {} now.", home.name());
+                self.status = format!("{name} was added to the categories of {}.", home.name());
             }
             Ask::Rename(name) => {
                 if d.text.trim() != name && !self.lib.rename_folder(name, &d.text) {
-                    return Err("There is a category of that name already.".into());
+                    return Err("Another category has that name.".into());
                 }
             }
             Ask::Follow { group, here, .. } => {
                 let follow = Follow::new(&d.text, if *here { group } else { "" });
                 self.lib.follow(follow.clone())?;
-                self.status = format!("{} is among the favourites of Live from now on.", follow.text());
+                self.status = format!("Following {}. See Favourites under Live.", follow.text());
                 self.keep_selection(|_| ());
                 self.sync.soon();
             }
             Ask::Backup => {
                 let bytes = sync::backup(&self.lib, &d.text, d.logins)?;
                 let Some(file) = pick(self.window, Some(&format!("IPanaTV {}.backup", when(now(), "%Y-%m-%d"))), KINDS) else { return Ok(false) };
-                crate::store::write(&file, &bytes).map_err(|e| format!("It could not be saved: {e}"))?;
-                self.status = "The backup is saved.".into();
+                crate::store::write(&file, &bytes).map_err(|e| format!("Couldn't save: {e}"))?;
+                self.status = "Backup saved.".into();
             }
             Ask::Restore => {
                 let Some(file) = pick(self.window, None, KINDS) else { return Ok(false) };
-                let bytes = crate::store::read(&file).map_err(|e| format!("The file could not be read: {e}"))?;
+                let bytes = crate::store::read(&file).map_err(|e| format!("The file couldn't be read: {e}"))?;
                 let (change, missing) = sync::restore(&mut self.lib, &d.text, &bytes)?;
                 self.status = match missing.first() {
-                    Some(name) => format!("The backup has more for the playlist {name}. Add it, and restore again."),
-                    None if change.any() => "The backup is restored.".into(),
-                    None => "Everything in the backup is here already.".into(),
+                    Some(name) => format!("The backup has more for the playlist {name}. Add that playlist, then restore again."),
+                    None if change.any() => "Backup restored.".into(),
+                    None => "Nothing to restore: you already have everything in this backup.".into(),
                 };
                 self.take_change(change);
                 self.sync.soon();
@@ -434,7 +434,7 @@ impl App {
         }
         let found = &d.fits.1;
         ui.colored_label(look.text, match found.len() {
-            0 => "No channel has them now. One that comes later is found by itself.".to_string(),
+            0 => "No channels right now. New ones are added automatically.".to_string(),
             n => format!("{} now:", look::counted(n, "channel")),
         });
         for n in found.iter().take(5) {
@@ -449,7 +449,7 @@ impl App {
         let mut open = true;
         let names = self.find(key).map(|n| self.guide_names(&self.guide, n, text)).unwrap_or_default();
         if names.is_empty() {
-            ui.weak(if self.guide.is_empty() { "There is no TV guide for this playlist yet." } else { "The TV guide has no channel of that name." });
+            ui.weak(if self.guide.is_empty() { "There is no TV guide for this playlist yet." } else { "No channel with that name in the TV guide." });
         }
         let now = self.guide_choice(key).map(str::to_string);
         egui::ScrollArea::vertical().max_height(360.0).auto_shrink([false, true]).show_rows(ui, 32.0, names.len(), |ui, range| {
@@ -506,7 +506,7 @@ impl App {
                 }
             }
         });
-        ui.add(Label::new(RichText::new("Reminders come while the app is open.").weak()).wrap());
+        ui.add(Label::new(RichText::new("Reminders only appear while the app is open.").weak()).wrap());
         open && !look::button(ui, look, None, "Close", false).clicked()
     }
 
@@ -526,16 +526,16 @@ impl App {
             ui.spacing_mut().item_spacing.y = 8.0;
             ui.label(RichText::new("Sign in to Google").font(bold(17.0)).color(look.text));
             match &step {
-                Step::Asking => drop(ui.weak("Asking Google for a code…")),
+                Step::Asking => drop(ui.weak("Getting a code from Google…")),
                 Step::Failed(e) => drop(ui.colored_label(ui.visuals().error_fg_color, e)),
                 Step::Code { code, page } => {
-                    ui.add(Label::new("Open this page on any phone or computer, and enter the code:").wrap());
+                    ui.add(Label::new("Open this page on a phone or computer and enter the code:").wrap());
                     ui.add(Label::new(RichText::new(page).color(look.accent_line)).selectable(true));
                     ui.add(Label::new(RichText::new(code).font(bold(26.0)).color(look.text)).selectable(true));
                     if look::small_button(ui, &look, "Copy the code").clicked() {
                         ui.ctx().copy_text(code.clone());
                     }
-                    ui.add(Label::new(RichText::new("IPanaTV then keeps encrypted files in your Drive, IPanaTV.sync and its restore points. It sees none of your other files, and your account stays on this computer.").weak()).wrap());
+                    ui.add(Label::new(RichText::new("IPanaTV only sees its own encrypted files in your Google Drive. Your sign-in stays on this computer.").weak()).wrap());
                 }
                 Step::Done(_) => {}
             }
@@ -596,7 +596,7 @@ impl App {
             egui::Frame::popup(ui.style()).inner_margin(12).show(ui, |ui| {
                 ui.set_max_width(wide);
                 ui.add(Label::new(RichText::new(&title).font(bold(15.0)).color(look.text)).wrap());
-                ui.label(format!("{} on {channel}", if start <= now() { "Has begun".to_string() } else { format!("Begins {}", when(start, "%H:%M")) }));
+                ui.label(format!("{} on {channel}", if start <= now() { "Has started".to_string() } else { format!("Starts {}", when(start, "%H:%M")) }));
                 ui.horizontal(|ui| {
                     if look::button(ui, &look, None, "Watch", true).clicked() {
                         done = true;
@@ -682,19 +682,19 @@ impl App {
         let look = self.look;
         crate::settings::title(ui, &look, "Names and categories");
         ui.checkbox(&mut self.settings.tidy_names, "Short channel names");
-        crate::settings::note(ui, "Leaves out what stands around a name, such as the country before it and HD after it.");
+        crate::settings::note(ui, "Hides extras such as the country and HD.");
         ui.checkbox(&mut self.settings.hide_new, "Hide new categories");
-        crate::settings::note(ui, "A category that your provider adds later stays hidden until you show it, with Edit above the categories.");
-        ui.checkbox(&mut self.settings.tell_events, "Tell about new events that you follow");
-        crate::settings::note(ui, "A small note beside the lists when the playlist has been refreshed and has something new. Never over the video.");
-        ui.checkbox(&mut self.settings.numbers, "Channel numbers in the TV guide");
-        crate::settings::note(ui, "Small, below the name: the channel's place in the list. Typing the number goes to the channel.");
-        ui.checkbox(&mut self.settings.recent, "Recent channels above the categories");
-        crate::settings::note(ui, "The channels that you watched last, the latest first. Films and series have theirs under Continue.");
-        if look::small_button(ui, &look, "Make a category of your own…").clicked() {
+        crate::settings::note(ui, "Categories your provider adds stay hidden until you show them with Edit.");
+        ui.checkbox(&mut self.settings.tell_events, "Notify me about new followed events");
+        crate::settings::note(ui, "Shows a short note when your provider adds one. Never over the video.");
+        ui.checkbox(&mut self.settings.numbers, "Channel numbers");
+        crate::settings::note(ui, "Shown in the TV guide. Type a number to go to that channel.");
+        ui.checkbox(&mut self.settings.recent, "Show recent channels");
+        crate::settings::note(ui, "Adds the channels you watched last above the categories.");
+        if look::small_button(ui, &look, "New category…").clicked() {
             self.ask(Ask::Folder(None));
         }
-        crate::settings::title(ui, &look, "Times of the TV guide");
+        crate::settings::title(ui, &look, "Fix wrong guide times");
         ui.horizontal(|ui| {
             ui.label("All channels");
             let now = self.settings.guide_shift;
@@ -704,12 +704,12 @@ impl App {
                 }
             });
         });
-        crate::settings::note(ui, "For a guide whose programmes come too early or too late. A category or a channel can have its own rule: right-click it. The rule that is closest to the channel counts.");
+        crate::settings::note(ui, "If programmes are shown too early or too late. Right-click a channel or a category to fix only that one.");
         let (channels, groups) = self.picks.0.get(&self.account.id).map_or((0, 0), |p| (p.shifts.len(), p.group_shifts.len()));
         if channels + groups > 0 {
             ui.horizontal(|ui| {
-                ui.weak(format!("With their own rule: {}, {}.", look::counted(channels, "channel"), if groups == 1 { "1 category".into() } else { format!("{groups} categories") }));
-                if look::small_button(ui, &look, "Remove these rules").clicked() {
+                ui.weak(format!("Fixed separately: {}, {}.", look::counted(channels, "channel"), if groups == 1 { "1 category".into() } else { format!("{groups} categories") }));
+                if look::small_button(ui, &look, "Remove these").clicked() {
                     let p = self.own_picks();
                     p.shifts.clear();
                     p.group_shifts.clear();
@@ -726,8 +726,8 @@ impl App {
     pub(crate) fn privacy_page(&mut self, ui: &mut Ui) {
         let look = self.look;
         crate::settings::title(ui, &look, "Private mode");
-        ui.checkbox(&mut self.lib.private, "Write nothing down while I watch");
-        crate::settings::note(ui, "Nothing goes into the watch history, not even where you stopped, until you turn it off or close the app. The bottom line shows that it is on.");
+        ui.checkbox(&mut self.lib.private, "Don't save what I watch");
+        crate::settings::note(ui, "What you watch is not saved in your history, until you turn this off or close the app.");
         crate::settings::title(ui, &look, "PIN");
         let has = self.has_pin();
         // Whoever does not know it must not get past it here.
@@ -740,10 +740,10 @@ impl App {
                 self.ask(Ask::Unlock(None));
             }
             if has && known {
-                if look::small_button(ui, &look, "Another PIN…").clicked() {
+                if look::small_button(ui, &look, "Change PIN…").clicked() {
                     self.ask(Ask::NewPin(None));
                 }
-                if look::small_button(ui, &look, "No PIN any more").clicked() {
+                if look::small_button(ui, &look, "Remove PIN").clicked() {
                     self.lib.set_pin("");
                 }
                 if look::small_button(ui, &look, "Lock now").clicked() {
@@ -753,32 +753,33 @@ impl App {
         });
         if has {
             let mut all = self.settings.lock_app;
-            if ui.add_enabled(known, egui::Checkbox::new(&mut all, "Ask for it when the app opens")).changed() {
+            if ui.add_enabled(known, egui::Checkbox::new(&mut all, "Ask for PIN at start")).changed() {
                 self.settings.lock_app = all;
             }
         }
-        crate::settings::note(ui, "Right-click a category to lock it. Until the PIN is entered, its titles are in no list, search, favourites or history. It keeps other people at this computer out, but is no strong protection against somebody who knows computers well.");
+        crate::settings::note(ui, "Right-click a category to lock it. Its titles are hidden everywhere until the PIN is entered.");
+        crate::settings::more(ui, "The PIN keeps other people at this computer out, but it doesn't stop someone who knows computers well.");
     }
 
     pub(crate) fn devices_page(&mut self, ui: &mut Ui) {
         let look = self.look;
-        crate::settings::title(ui, &look, "Kept safe, and the same on all devices");
+        crate::settings::title(ui, &look, "Sync and backup");
         if self.sync.on() {
             let place = match self.sync.place() {
-                Place::Folder(f) => format!("Through the folder {}", f.display()),
-                _ => "Through Google Drive".into(),
+                Place::Folder(f) => format!("Folder {}", f.display()),
+                _ => "Google Drive".into(),
             };
             ui.add(Label::new(format!("{place}. {}.", self.sync.status())).wrap());
             for s in self.sync.strangers(&self.lib).to_vec() {
                 ui.add(Label::new(RichText::new(format!("{}.", s.text())).color(look.accent_line)).wrap());
-                if look::small_button(ui, &look, "It is the playlist open here: join them").on_hover_text("What was watched and arranged in either is then in both, for good").clicked() {
+                if look::small_button(ui, &look, "Same playlist: join them").on_hover_text("Joins their watch history and favourites. This can't be undone").clicked() {
                     let change = self.sync.is_the_same(&mut self.lib, &s.who);
                     self.take_change(change);
                 }
                 ui.add_space(4.0);
             }
             let mut logins = self.sync.logins();
-            if ui.checkbox(&mut logins, "Include the playlists with their links and logins").on_hover_text("Your keys for TMDB and OMDb go along with them, if you have any").changed() {
+            if ui.checkbox(&mut logins, "Include playlist links and logins").on_hover_text("TMDB and OMDb keys are also included").changed() {
                 self.sync.set_logins(logins);
             }
             ui.horizontal_wrapped(|ui| {
@@ -793,10 +794,10 @@ impl App {
                 if look::small_button(ui, &look, "Enter the password again…").clicked() {
                     self.ask(Ask::Sync(self.sync.place().clone()));
                 }
-                if look::small_button(ui, &look, "Password forgotten…").clicked() {
+                if look::small_button(ui, &look, "Forgot password…").clicked() {
                     self.ask(Ask::Anew);
                 }
-                if look::small_button(ui, &look, "Turn it off here").on_hover_text("What is there stays for your other devices").clicked() {
+                if look::small_button(ui, &look, "Turn off here").on_hover_text("Your other devices keep syncing").clicked() {
                     self.sync.turn_off(&mut self.lib);
                 }
             });
@@ -815,8 +816,8 @@ impl App {
                 if let Some((name, id)) = earlier.iter().find(|e| e.1 == chosen) {
                     ui.add(Label::new(RichText::new(format!("{name}, on all your devices:")).color(look.accent_line)).wrap());
                     ui.horizontal_wrapped(|ui| {
-                        let missing = look::small_button(ui, &look, "Bring back what is missing").on_hover_text("What was deleted since comes back. What you watched since stays as it is").clicked();
-                        let exact = look::small_button(ui, &look, "Make everything as it was then").on_hover_text("Resume points, watched marks, favourites, categories and settings too. How it is now is kept first, so that you can undo it").clicked();
+                        let missing = look::small_button(ui, &look, "Restore only what is missing").on_hover_text("Deleted things come back. What you have watched since then is kept").clicked();
+                        let exact = look::small_button(ui, &look, "Restore everything to that day").on_hover_text("Also your watch history, favourites, categories and settings. The current state is saved first, so you can undo it").clicked();
                         if missing || exact {
                             let ctx = self.ctx.clone();
                             self.sync.go_back(&mut self.lib, id, exact, move || ctx.request_repaint());
@@ -829,15 +830,15 @@ impl App {
             }
         } else {
             if self.sync.signed_in() {
-                ui.add(Label::new(RichText::new("Signed in to Google, but nothing is shared yet: press “Through Google Drive…” and enter the password for syncing.").color(look.accent_line)).wrap());
+                ui.add(Label::new(RichText::new("One step left: press “Google Drive…” and enter your sync password.").color(look.accent_line)).wrap());
             }
             ui.horizontal(|ui| {
-                if look::small_button(ui, &look, "Through a folder…").clicked()
-                    && let Some(folder) = pick_folder(self.window, "A folder that is kept the same on your devices")
+                if look::small_button(ui, &look, "Synced folder…").clicked()
+                    && let Some(folder) = pick_folder(self.window, "Choose a folder that OneDrive, Syncthing or similar keeps in sync")
                 {
                     self.ask(Ask::Sync(Place::Folder(folder)));
                 }
-                if drive::possible() && look::small_button(ui, &look, "Through Google Drive…").clicked() {
+                if drive::possible() && look::small_button(ui, &look, "Google Drive…").clicked() {
                     if self.sync.signed_in() {
                         self.ask(Ask::Sync(Place::Drive));
                     } else {
@@ -847,17 +848,17 @@ impl App {
                 }
             });
         }
-        crate::settings::note(ui, "This is your backup too: a restore point from before each of the last seven days of use, and one for each of the last months, are kept beside it, in case somebody deletes something or watches on in your place.");
-        crate::settings::note(ui, "Shares the watch history, favourites, categories and most settings. A folder is one that a program of yours, such as OneDrive or Syncthing, keeps the same on several computers. Everything is encrypted with your password before it is written there, and nothing goes anywhere else. It needs the same Google account and the same password on every device. Devices can be used in any order, also without a connection: the latest of each counts, and what only one of them knows is never lost.");
-        crate::settings::title(ui, &look, "Without syncing");
+        crate::settings::note(ui, "Shares your watch history, favourites, categories and most settings between your devices, encrypted with your password.");
+        crate::settings::more(ui, "Use the same password on all devices, and the same Google account or synced folder (such as OneDrive or Syncthing). Devices also work offline and catch up later. It is a backup too: you can restore any of the last seven days you used the app, and each of the last months.");
+        crate::settings::title(ui, &look, "Backup file");
         ui.horizontal(|ui| {
-            if look::small_button(ui, &look, "Save it all to a file…").clicked() {
+            if look::small_button(ui, &look, "Save a backup…").clicked() {
                 self.ask(Ask::Backup);
             }
-            if look::small_button(ui, &look, "Bring it back from a file…").clicked() {
+            if look::small_button(ui, &look, "Restore a backup…").clicked() {
                 self.ask(Ask::Restore);
             }
         });
-        crate::settings::note(ui, "The same things in one encrypted file, to keep where you like.");
+        crate::settings::note(ui, "Saves the same things in one encrypted file.");
     }
 }

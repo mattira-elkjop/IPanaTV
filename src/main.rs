@@ -26,7 +26,7 @@ mod screen;
 mod vlc;
 mod wake;
 
-pub(crate) use ipanatv_core::{accounts, data, finder, guide, info, library, media, names, net, now, order, secret, shows, store, subscription, when};
+pub(crate) use ipanatv_core::{accounts, data, finder, guide, info, library, media, names, net, now, order, secret, shows, store, subscription, tv, when};
 use accounts::Account;
 use data::{Playlist, Section};
 use guide::Guide;
@@ -40,7 +40,7 @@ use std::time::{Duration, Instant};
 use store::Watched;
 use vlc::Source;
 
-const NOT_SAVED: &str = "Your watch history or favourites could not be saved. Is the disk full? The earlier copy is kept.";
+const NOT_SAVED: &str = "Your watch history couldn't be saved. Free up some disk space. The last saved copy is safe.";
 /// After a refresh that failed, the next one waits this long.
 const RETRY: Duration = Duration::from_secs(1800);
 
@@ -517,7 +517,7 @@ impl App {
             return;
         }
         if links.is_empty() {
-            self.status = "This playlist names no TV guide. You can add a guide link under Settings, Playlists.".into();
+            self.status = "This playlist has no TV guide. Add a guide link in Settings, Playlists.".into();
             return;
         }
         self.tried[1] = Some(Instant::now());
@@ -601,7 +601,7 @@ impl App {
             match result {
                 _ if saved => {}
                 Ok(()) => self.status = format!("The {name} is up to date."),
-                Err(e) => self.status = format!("Could not refresh the {name}: {e}. Any earlier copy is kept."),
+                Err(e) => self.status = format!("Couldn't refresh the {name}: {e}. The last copy is still used."),
             }
             if saved && n == 0 {
                 self.begin();
@@ -632,7 +632,7 @@ impl App {
                     self.status = format!("Downloaded: {}", d.title);
                     self.download_ready(&d);
                 }
-                net::State::Stopped(why) => self.status = format!("Download stopped ({why}). Press Download again to continue: {}", d.title),
+                net::State::Stopped(why) => self.status = format!("Download stopped ({why}). Press Download to continue: {}", d.title),
                 net::State::Running => {}
             }
             self.play_when_ready = false;
@@ -747,7 +747,7 @@ impl App {
         } else if self.playing.is_none() {
             self.play(d.key.clone(), d.title.clone(), false, Source::File(d.path.clone()), Start::Resume);
         } else {
-            self.status = format!("Can be watched now, with Watch download: {}", d.title);
+            self.status = format!("Ready to watch. Press Watch download: {}", d.title);
         }
     }
 
@@ -973,7 +973,7 @@ impl App {
             Act::Record(n, title, until) => self.record(n, &title, until),
             Act::RecordUntil(until) => {
                 self.lib.schedule.set_end(until);
-                self.status = if until > 0 { format!("It is recorded until {}.", when(until, "%H:%M")) } else { "It is recorded until you stop it.".into() };
+                self.status = if until > 0 { format!("Recording until {}.", when(until, "%H:%M")) } else { "Recording until you stop it.".into() };
             }
             Act::StopRecording => self.stop_recording(),
             Act::Plan(n, title, start, stop, sure) => self.plan(n, &title, start, stop, sure),
@@ -1021,7 +1021,7 @@ impl App {
                     self.update_rows();
                     self.selected = row.and_then(|r| Some(r.min(self.rows.len().checked_sub(1)?)));
                 }
-                self.status = if on { "It is under Watch next until it has been watched to its end." } else { "It is not under Watch next any more." }.into();
+                self.status = if on { "Added to Watch next. It is removed when you have watched it." } else { "Removed from Watch next." }.into();
             }
             Act::MoveFavourite { row, to } => {
                 let key = |r: usize| self.key_of(self.rows[r]);
@@ -1058,7 +1058,7 @@ impl App {
                 let start = now.or_else(left).map_or(Start::Resume, Start::At);
                 self.play_item(n, start);
             }
-            Act::CheckSpeed(_) if self.lib.disturbs(&self.account.id) => self.status = "Not while something is being recorded: it would take part of the connection.".into(),
+            Act::CheckSpeed(_) if self.lib.disturbs(&self.account.id) => self.status = "Not possible while recording. It would slow the recording down.".into(),
             Act::CheckSpeed(n) => {
                 let i = self.playlist.item(n);
                 let (url, ctx) = (i.url.to_string(), self.ctx.clone());
@@ -1107,7 +1107,7 @@ impl App {
             }
             Act::Unfollow(follow) => {
                 self.keep_selection(|app| app.lib.unfollow(&follow));
-                self.status = format!("{} is not followed any more.", follow.text());
+                self.status = format!("Stopped following {}.", follow.text());
             }
             Act::RemoveFolder(name) => {
                 self.remove_folder(&name);
@@ -1124,7 +1124,7 @@ impl App {
                 self.toggle_lock(&name);
                 self.arrange();
                 if self.is_locked(&name) {
-                    self.status = format!("{name} asks for the PIN after the app was closed, or after Lock now.");
+                    self.status = format!("{name} is locked when you close the app or choose Lock now.");
                 }
             }
             Act::LockNow => {
@@ -1171,7 +1171,7 @@ impl App {
         }
         let key = data::key(&self.account.id, i.url);
         if self.lib.disturbs(&key) {
-            self.status = "Not while something is being recorded: most providers allow one stream at a time.".into();
+            self.status = "Not possible while recording. Many providers allow only one stream.".into();
             return;
         }
         let known = self.downloads.get(&key);

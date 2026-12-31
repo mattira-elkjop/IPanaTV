@@ -88,7 +88,7 @@ impl App {
             self.plans.wakes = Some(wakes);
         }
         if let Some(problem) = crate::wake::take_problem() {
-            self.status = format!("The computer will not wake up by itself for recordings: {problem}. Leave it on, with IPanaTV open.");
+            self.status = format!("The computer can't wake up for recordings: {problem}. Leave it on with IPanaTV open.");
         }
         let used = self.playing.as_ref().filter(|p| p.is_from_provider()).map(|p| p.key.clone()).or(self.download.as_ref().map(|d| d.key.clone())).unwrap_or_default();
         match schedule.ask(&used, self.account.connections < 2) {
@@ -120,19 +120,19 @@ impl App {
         let running = self.lib.recorder.running().filter(|r| !self.lib.schedule.is_planned(&r.0.key));
         let ask = if let Some((r, _)) = running {
             Ask {
-                title: format!("{} is to be recorded at {at}", plan.title()),
-                note: format!("{} is being recorded now, and that is one at a time. If you do nothing, the other begins when it ends.", r.title),
-                answers: vec![answer("Go on as it is", None), (format!("End it at {at}"), Some(Act::RecordUntil(plan.from()))), answer("Do not record the other", Some(Act::Unplan(plan.id)))],
+                title: format!("{} should be recorded at {at}", plan.title()),
+                note: format!("{} is recording now, and only one recording can run at a time. If you do nothing, the other starts when it ends.", r.title),
+                answers: vec![answer("Finish this one first", None), (format!("Stop it at {at}"), Some(Act::RecordUntil(plan.from()))), answer("Don't record the other", Some(Act::Unplan(plan.id)))],
             }
         } else if ends {
-            let mut answers = vec![answer("Record it", None)];
+            let mut answers = vec![answer("Record", None)];
             if let Some(n) = self.lib.find(&plan.channel) {
                 answers.push((format!("Watch {} now", plan.name), Some(Act::PlayItem(n, Start::Resume))));
             }
-            answers.extend([answer("Do not record it", Some(Act::Unplan(plan.id))), answer("Try both", Some(Act::PlanBoth(plan.id)))]);
+            answers.extend([answer("Don't record", Some(Act::Unplan(plan.id))), answer("Try both", Some(Act::PlanBoth(plan.id)))]);
             Ask {
                 title: format!("{} will be recorded at {at}", plan.title()),
-                note: format!("It is on {}. Most providers allow one stream at a time, so what plays or downloads now ends then, also if you do nothing. You can watch {0} while it is recorded.", plan.name),
+                note: format!("It is on {}. Many providers allow only one stream, so what you watch or download will stop then. You can watch {0} while it records.", plan.name),
                 answers,
             }
         } else {
@@ -174,11 +174,11 @@ impl App {
             let again = || Act::Plan(n, title.into(), start, stop, true);
             self.plans.ask = Some(Ask {
                 title: format!("{}{more} is planned for that time", first.title()),
-                note: format!("{} to {}. One thing is recorded at a time: with both, the later one begins when the first has ended.", when(first.start, "%A %H:%M"), when(first.stop, "%H:%M")),
+                note: format!("{} to {}. Only one recording can run at a time. With both, the second starts when the first ends.", when(first.start, "%A %H:%M"), when(first.stop, "%H:%M")),
                 answers: vec![
-                    ("Keep only that".into(), None),
-                    ("Record this one instead".into(), Some(Act::PlanInstead(others.iter().map(|p| p.id).collect(), Box::new(again())))),
-                    ("Plan both".into(), Some(again())),
+                    ("Record only the first".into(), None),
+                    ("Record only this one".into(), Some(Act::PlanInstead(others.iter().map(|p| p.id).collect(), Box::new(again())))),
+                    ("Record both".into(), Some(again())),
                 ],
             });
             return;
@@ -194,7 +194,7 @@ impl App {
 
     pub(crate) fn unplan(&mut self, id: i64) {
         self.lib.schedule.remove(id);
-        self.status = "It is not planned any more.".into();
+        self.status = "Planned recording removed.".into();
         self.keep_selection(|_| ());
     }
 
@@ -269,9 +269,9 @@ impl App {
                 });
             });
             let coming = start > time;
-            ui.weak(if coming { format!("It will be recorded {}, until {}", moment(start, time), when(start + t.long * 60, "%H:%M")) } else { "That time is over.".into() });
+            ui.weak(if coming { format!("Recording {} until {}", moment(start, time), when(start + t.long * 60, "%H:%M")) } else { "That time has passed.".into() });
             ui.horizontal(|ui| {
-                if ui.add_enabled_ui(coming, |ui| look::button(ui, &look, None, "Record it then", true)).inner.clicked() {
+                if ui.add_enabled_ui(coming, |ui| look::button(ui, &look, None, "Record", true)).inner.clicked() {
                     act = Some(Act::Plan(t.item, String::new(), start, start + t.long * 60, false));
                 }
                 open &= !look::button(ui, &look, None, "Cancel", false).clicked();
@@ -300,17 +300,17 @@ impl App {
         match &p.state {
             State::Missed(why) => drop(ui.colored_label(look.alert, format!("It was not recorded: {why}."))),
             State::Told(what) => wrapped(ui, format!("{what}.")),
-            _ if p.trial => wrapped(ui, "Let the computer sleep before that time. If it wakes up by itself, planned recordings work also while it sleeps. Nothing is recorded, and nothing plays.".into()),
+            _ if p.trial => wrapped(ui, "Put the computer to sleep before that time. If it wakes up by itself, planned recordings work while it sleeps. Nothing is recorded in this test.".into()),
             _ => {
-                wrapped(ui, format!("It is recorded from {} to {}. The computer may sleep until then, and IPanaTV may be closed, but the computer must not be shut down.", when(p.from(), "%H:%M"), when(p.until(), "%H:%M")));
-                ui.weak(format!("It goes into {}", ipanatv_core::share::name(&p.folder)));
+                wrapped(ui, format!("Recording from {} to {}. The computer can sleep and IPanaTV can be closed, but don't shut the computer down.", when(p.from(), "%H:%M"), when(p.until(), "%H:%M")));
+                ui.weak(format!("Saved in {}", ipanatv_core::share::name(&p.folder)));
             }
         }
         self.plan_menu(ui, p, acts);
     }
 
     pub(crate) fn plan_menu(&self, ui: &mut Ui, p: &Plan, acts: &mut Vec<Act>) {
-        let name = if !p.is_open() { "Remove from the list" } else if p.trial { "Stop the trial" } else { "Do not record it" };
+        let name = if !p.is_open() { "Remove from the list" } else if p.trial { "Cancel test" } else { "Don't record" };
         if ui.button(name).clicked() {
             acts.push(Act::Unplan(p.id));
         }
@@ -324,24 +324,25 @@ impl App {
     pub(crate) fn plans_page(&mut self, ui: &mut Ui) {
         let look = self.look;
         crate::settings::title(ui, &look, "Planned recordings");
-        crate::settings::note(ui, "Choose Record it at a programme in the TV guide that is still to come, or Record, At another time at a channel. Windows wakes the computer from sleep for them and opens IPanaTV if it is closed. A computer that is shut down can't be woken.");
+        crate::settings::note(ui, "The computer can sleep and IPanaTV can be closed, but don't shut the computer down.");
+        crate::settings::more(ui, "To plan one, right-click a coming programme in the TV guide and choose Record, or a channel and choose Record, Choose a time.");
         ui.horizontal(|ui| {
-            ui.label("Begin before the programme:");
-            let name = |m: u32| match m { 0 => "no".to_string(), 1 => "1 minute".into(), m => format!("{m} minutes") };
+            ui.label("Extra time before recordings");
+            let name = |m: u32| match m { 0 => "None".to_string(), 1 => "1 minute".into(), m => format!("{m} minutes") };
             ComboBox::from_id_salt("record before").width(130.0).selected_text(name(self.settings.record_before)).show_ui(ui, |ui| {
                 for m in crate::store::RECORD_BEFORE {
                     ui.selectable_value(&mut self.settings.record_before, m, name(m));
                 }
             });
         });
-        ui.checkbox(&mut self.settings.record_awake, "Stay awake for planned recordings");
-        crate::settings::note(ui, "Only for computers that do not wake up by themselves. IPanaTV then keeps the computer awake from a day before, as long as it is open.");
-        if look::small_button(ui, &look, "Try whether this computer wakes up").clicked() && self.playlist.len() > 0 {
+        ui.checkbox(&mut self.settings.record_awake, "Stay awake for recordings");
+        crate::settings::note(ui, "Turn on if the computer doesn't wake up for planned recordings. It then stays awake from a day before, while IPanaTV is open.");
+        if look::small_button(ui, &look, "Test wake-up for recordings").clicked() && self.playlist.len() > 0 {
             let url = self.playlist.item(0).url.to_string();
             self.lib.schedule.try_waking(&url);
-            self.status = "Let the computer sleep now. After ten minutes it should wake up by itself. The answer is in Recordings.".into();
+            self.status = "Put the computer to sleep now. It should wake up by itself after ten minutes. See the result under Recordings.".into();
         }
-        crate::settings::note(ui, "It takes ten minutes, and records nothing.");
+        crate::settings::note(ui, "Takes ten minutes. Nothing is recorded.");
         // What was chosen counts for what is planned already.
         self.lib.schedule.configure(&self.record_folder(), &self.usual_folder(), self.settings.record_awake);
     }

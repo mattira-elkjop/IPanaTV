@@ -139,7 +139,7 @@ pub fn pausing_a_channel(dir: &Path) {
 
     // A drive that gets full: the time left tells so, and what was watched makes room for more.
     drive(2_100_000_000);
-    assert!(rewind.begin(want(30), &recorder, true).unwrap_err().contains("2.0 GB stay free"));
+    assert!(rewind.begin(want(30), &recorder, true).unwrap_err().contains("2.0 GB must stay free"));
     drive(2_600_000_000);
     rewind.begin_with(want(30), &recorder, true, PART).unwrap();
     until("some", 10, || rewind.now("a/live/5", 0).is_some_and(|n| n.length > 20_000));

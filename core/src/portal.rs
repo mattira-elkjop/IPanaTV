@@ -16,7 +16,7 @@ const MARK: &str = "#portal=";
 /// For numbers of episodes that a portal lists among its films, away from those of its series.
 const AMONG_FILMS: u64 = 5_000_000_000_000_000;
 const ODD: &str = "the portal gave an unexpected answer";
-const REFUSED: &str = "the portal does not accept this MAC address";
+const REFUSED: &str = "the portal doesn't accept this MAC address";
 
 /// The usual form of a MAC address, if it is one.
 pub fn mac(typed: &str) -> Option<String> {
@@ -145,7 +145,7 @@ impl Portal {
             (0..3).find_map(|n| {
                 std::thread::sleep(std::time::Duration::from_millis(n * 700));
                 self.ask(&query).ok()
-            }).ok_or(format!("the portal did not give all of its {}", if kind == "vod" { "films" } else { "series" }))
+            }).ok_or(format!("the portal sent only part of its {}", if kind == "vod" { "films" } else { "series" }))
         };
         let first = page(1)?;
         let all = list(&first).to_vec();
@@ -172,7 +172,7 @@ impl Portal {
             }
         });
         if failed.into_inner() {
-            return Err("the portal did not give its whole list".into());
+            return Err("the portal sent only part of its list".into());
         }
         let mut rest = rest.into_inner().unwrap_or_default();
         rest.sort_by_key(|r| r.0);
@@ -345,7 +345,7 @@ pub fn real(url: &str) -> Result<String, String> {
     let cmd = unescape(cmd);
     // ".../live/<MAC>/portal/12.ts"
     let mut parts = own.rsplitn(5, '/');
-    let (Some(_), Some(_), Some(mac), Some(section), Some(link)) = (parts.next(), parts.next(), parts.next(), parts.next(), parts.next()) else { return Err("the link is not valid".into()) };
+    let (Some(_), Some(_), Some(mac), Some(section), Some(link)) = (parts.next(), parts.next(), parts.next(), parts.next(), parts.next()) else { return Err("the link isn't valid".into()) };
     let p = Portal { link: link.into(), mac: unescape(mac) };
     let kind = if section == "live" { "itv" } else { "vod" };
     let answer = p.ask(&format!("type={kind}&action=create_link&cmd={}&series={}&forced_storage=0&disable_ad=0&download=0", escape(&cmd), if part.is_empty() { "0" } else { part }));
@@ -353,7 +353,7 @@ pub fn real(url: &str) -> Result<String, String> {
     let link = |text: &str| text.split_whitespace().find(|w| data::is_web_link(w)).filter(|l| data::host(l) != "localhost").map(str::to_string);
     let found = match answer {
         // Some have an address that is good for ever, and make none.
-        Ok(js) => link(&text(&js["cmd"])).or_else(|| link(&cmd)).ok_or("the portal gives no address for this title")?,
+        Ok(js) => link(&text(&js["cmd"])).or_else(|| link(&cmd)).ok_or("the portal has no link for this title")?,
         Err(e) => link(&cmd).ok_or(e)?,
     };
     // Some forget to say which channel it is.
