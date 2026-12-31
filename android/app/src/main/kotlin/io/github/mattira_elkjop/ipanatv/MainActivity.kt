@@ -2373,6 +2373,12 @@ class MainActivity : Activity(), Around {
         }
         if (on) look.fill(c, r, look.raised, 9f)
         if (on && list.isFocused) look.frame(c, r, look.accentLine, 2f, 9f)
+        // What does not fit beside the name stands below it.
+        if (look.width(s.value, 16f) + look.width(s.name, 17f, on) > r.width() - 44 * dp) {
+            look.text(c, r.left + 14 * dp, y - 10 * dp, r.width() - 28 * dp, s.name, 17f, look.text, on)
+            look.text(c, r.left + 14 * dp, y + 12 * dp, r.width() - 28 * dp, s.value, 13.5f, look.accentLine)
+            return
+        }
         val taken = look.textEnd(c, r.right - 16 * dp, y, s.value, 16f, look.accentLine)
         look.text(c, r.left + 14 * dp, y, r.width() - 44 * dp - taken, s.name, 17f, look.text, on)
     }
