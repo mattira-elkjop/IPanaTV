@@ -34,6 +34,8 @@ interface Room {
     fun again()
     /** The user is sent to another app and comes back, or something goes on that must not end with a look elsewhere. */
     fun away(on: Boolean)
+    /** Holds the playlists and the history ready for the TV. */
+    fun send()
 }
 
 /** A line of the settings, as `Line` in `MainActivity`. */
@@ -85,6 +87,9 @@ class SamsungPage(private val activity: Activity, private val room: Room) {
                 "A Samsung TV only takes apps that are signed for it. IPanaTV asks Samsung for a certificate of your own, which lasts about a year. For that you sign in on Samsung's page in your browser. " +
                     "IPanaTV never sees your password, and forgets the sign-in when the certificate is there. Samsung learns the number of your TV and puts your email address into the certificate. The app comes from the project's page on GitHub.",
             ) { fromProject() },
+            Setting("Samsung sign-in opens in", if (inside) "IPanaTV" else "Your browser", "Change this if the browser doesn't lead back to IPanaTV after the sign-in.",
+                "Your browser is the safer choice, because IPanaTV can't see what you type there. Some browsers don't let Samsung's page lead back to IPanaTV. Then the page can open inside IPanaTV instead. It is still Samsung's own page, IPanaTV doesn't read or keep your password, and what the page saves is deleted afterwards.") { inside = !inside; room.again() },
+            if (there) Setting("Send playlists and history", "", "To IPanaTV on the TV: it asks for the number that this phone then shows.") { room.send() } else null,
             Setting("Install from a file…", "", "Takes an IPanaTV file for Samsung TVs (.wgt) from this phone.") { choose(APP) },
             if (now.key is Found.Here) Setting("Save the TV key…", "", "Keep the file outside this phone. If the key is lost, updates delete the TV's watch history.",
                 "The key says that updates come from you. This phone made it, and only this phone has it. The TV takes an update only with the same key. With another one, IPanaTV has to be deleted on the TV first, and its watch history goes with it, unless the sync there is turned on.") { save() } else null,
@@ -211,6 +216,7 @@ class SamsungPage(private val activity: Activity, private val room: Room) {
         }
         val token = door.wait(stopped)
         main.post {
+            sheet?.dismiss()
             text.setOnClickListener(null)
             text.isClickable = false
             // Back from the browser. Android may not allow it, and then the page there says what to do.
@@ -221,8 +227,38 @@ class SamsungPage(private val activity: Activity, private val room: Room) {
 
     /** As a tab of the browser above this app, where it can do that, so that Android keeps the app awake below it. */
     private fun browser() {
+        if (inside) return window()
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(SignIn.ADDRESS)).putExtras(Bundle().apply { putBinder("android.support.customtabs.extra.SESSION", null) })
         runCatching { activity.startActivity(intent) }.onFailure { room.hint("There is no browser on this phone. Install one, then try again.", 8000) }
+    }
+
+    private var inside = false
+    private var sheet: android.app.Dialog? = null
+
+    /** Samsung's page inside the app, for browsers that don't lead back from it. */
+    @android.annotation.SuppressLint("SetJavaScriptEnabled")
+    private fun window() {
+        sheet?.dismiss()
+        val web = runCatching { android.webkit.WebView(activity) }.getOrNull() ?: return room.hint("This phone can't show the page inside IPanaTV. Choose your browser instead.", 8000)
+        web.settings.javaScriptEnabled = true
+        web.settings.domStorageEnabled = true
+        // Its last step leads from Samsung's page to this phone itself.
+        web.settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+        web.webViewClient = android.webkit.WebViewClient()
+        sheet = android.app.Dialog(activity, android.R.style.Theme_DeviceDefault_Light_NoActionBar).apply {
+            setContentView(web)
+            setOnDismissListener {
+                android.webkit.CookieManager.getInstance().removeAllCookies(null)
+                android.webkit.WebStorage.getInstance().deleteAllData()
+                web.clearCache(true)
+                web.destroy()
+                sheet = null
+            }
+            show()
+            // Without this the keyboard would cover what is typed.
+            window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        }
+        web.loadUrl(SignIn.ADDRESS)
     }
 
     // The key

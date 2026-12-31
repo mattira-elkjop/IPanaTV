@@ -878,7 +878,7 @@
       collect('http://' + own.replace(/\d+$/, '') + n.slice(0, -4) + ':', 8080, '/' + n.slice(-4) + '/IPanaTV.backup', function (bytes) {
         if (!bytes) { wrong.textContent = 'The phone could not be reached. Check the number, and that its page is still open.'; return; }
         close();
-        Core.ask('askRestore').then(function () { question(0, '', function () { restore(bytes); }); });
+        askRestore(bytes, '');
       });
     }
     parts.forEach(function (p, n) { if (n) card.appendChild(wrong); card.appendChild(p.el); });
@@ -887,6 +887,7 @@
     focus(f);
     f.press();
   }
+  function askRestore(bytes, problem) { Core.ask('askRestore').then(function () { question(0, problem, function () { restore(bytes); }); }); }
   function collect(front, port, end, then) {
     var x = new XMLHttpRequest();
     x.open('GET', front + port + end);
@@ -904,6 +905,7 @@
     if (!was) message('Restoring…');
     Core.ask('restore', hex, keyHere()).then(function (s) {
       var f = fields(s);
+      if (/^Wrong password/.test(f[0])) { if (!was) login(''); return askRestore(bytes, f[0] + '. Try again.'); }
       if (f[0]) return was ? hint(f[0], 10000) : login(f[0]);
       begin();
     });

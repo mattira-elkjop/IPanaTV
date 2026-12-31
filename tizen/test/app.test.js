@@ -80,6 +80,8 @@ async function on(what) {
 }
 async function shot(name) { if (option('shots')) { await sleep(500); await page.shot(path.join(option('shots'), name + '.png')); } }
 async function open() { await page.run('location.href=' + JSON.stringify(base) + ';0'); await sleep(300); }
+// Into the only field of what lies over the page.
+async function typeOver(words) { await page.run('(function(){var i=document.querySelectorAll("input");i[i.length-1].value=' + JSON.stringify(words) + '})();0'); }
 async function type(n, words) { await page.run('(function(){var i=document.querySelectorAll(".form input")[' + n + '];i.value=' + JSON.stringify(words) + '})();0'); }
 
 test('begins with a page for the playlist, and opens it', async () => {
@@ -149,7 +151,8 @@ test('films have covers, and resume where they stopped', async () => {
 });
 
 async function resumes() {
-  await see('Channel 1', 30).catch(() => see('Film 1'));
+  // It opens at the place that was looked at last, which can be any.
+  await see('Playlist updated', 30);
   await sleep(1000);
   await page.run('0');
   // To the films, wherever the app has opened.
@@ -233,6 +236,40 @@ test('a provider that is gone leaves the earlier list', async () => {
   await open();
   await resumes();
   down = false;
+});
+
+// The backup comes from the same code as in the phone app, built for this computer.
+test('a new TV gets the playlist and the history from the phone', async () => {
+  const file = path.join(require('os').tmpdir(), 'ipanatv-' + process.pid + '.backup');
+  require('child_process').execFileSync('cargo', ['run', '-q', '--locked', '-p', 'ipanatv-core', '--example', 'backup', '--', base + 'list.m3u', 'movie/107', file], { cwd: path.resolve(__dirname, '../..'), stdio: 'inherit' });
+  const bytes = fs.readFileSync(file);
+  fs.unlinkSync(file);
+  const phone = http.createServer((q, a) => {
+    if (q.url !== '/4321/IPanaTV.backup') { a.writeHead(404); return a.end(); }
+    a.writeHead(200, { 'Access-Control-Allow-Origin': '*' });
+    a.end(bytes);
+  });
+  for (let port = 8080; !phone.listening; port++) await new Promise((done, no) => { phone.once('error', port < 8098 ? done : no); phone.listen(port, '127.0.0.1', done); });
+  await page.run('location.href=' + JSON.stringify(base + 'version.json') + ';0');
+  await sleep(500);
+  await page.run('localStorage.clear();new Promise(function(d,b){var r=indexedDB.deleteDatabase("ipanatv");r.onsuccess=function(){d(1)};r.onerror=r.onblocked=function(){b("no")}})');
+  await open();
+  await see('Your playlist', 30);
+  await keys(DOWN, DOWN, DOWN, DOWN, DOWN);
+  await key(OK);
+  await see('Then enter the number');
+  await typeOver('14321');
+  await shot('from-phone');
+  await keys(DOWN, OK);
+  await see('Backup password', 20);
+  await typeOver('a wrong password');
+  await keys(DOWN, OK);
+  phone.close();
+  await see('Wrong password', 20);
+  await shot('from-phone-password');
+  await typeOver('a good password');
+  await keys(DOWN, OK);
+  await resumes();
 });
 
 (async () => {

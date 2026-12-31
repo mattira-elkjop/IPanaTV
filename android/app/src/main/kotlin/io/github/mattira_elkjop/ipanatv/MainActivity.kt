@@ -1069,6 +1069,8 @@ class MainActivity : Activity(), Around {
 
     /** The backup on its way out, or one whose password was wrong. */
     private var held: ByteArray? = null
+    /** The backup that is being made is for a Samsung TV. */
+    private var sending = false
     /** Another app chooses a file, which is not leaving this one. */
     private var choosing = false
 
@@ -1081,6 +1083,7 @@ class MainActivity : Activity(), Around {
     private fun made(bytes: ByteArray?) {
         hint?.let { root.removeView(it) }
         if (bytes == null) return if (built) update { here } else login("The backup couldn't be made")
+        if (sending) { sending = false; return handOver(bytes, true) }
         held = bytes
         val file = { choose(Intent.ACTION_CREATE_DOCUMENT, SAVE) }
         if (chooses(Intent.ACTION_CREATE_DOCUMENT)) showMenu("Save where?", listOf(Entry("A file on this device") { file() }, Entry("A phone or PC on the same network") { handOver(bytes) }), listOf())
@@ -1126,6 +1129,7 @@ class MainActivity : Activity(), Around {
             override fun hint(text: String, time: Long) = this@MainActivity.hint(text, time)
             override fun again() { if (settings != null) openSettings(here, false) }
             override fun away(on: Boolean) { choosing = on; if (!on) turned() }
+            override fun send() { sending = true; askFor(ASK_BACKUP_ALL) }
             override fun ask(title: String, text: String, names: List<String>, then: (List<String>) -> String) = asked(title, text, names, then)
         })
     }
@@ -1165,7 +1169,7 @@ class MainActivity : Activity(), Around {
     }
 
     /** A page for a phone or PC, open as long as this one is. */
-    private fun handOver(give: ByteArray?) {
+    private fun handOver(give: ByteArray?, toTv: Boolean = false) {
         held = null
         val text = textPage(22f)
         val over = Handover(give) { bytes -> main.post { if (text.isAttachedToWindow) { closeMenu(); restore(bytes) } } }
@@ -1173,6 +1177,10 @@ class MainActivity : Activity(), Around {
             override fun onViewAttachedToWindow(v: View) {}
             override fun onViewDetachedFromWindow(v: View) = over.close()
         })
+        if (toTv && over.address.isNotEmpty()) {
+            text.text = "On the TV, choose \"Get it from your phone\" or, in Settings, Backup and sync, \"Get playlists and history from your phone\". Enter this number there, then the password that you just chose:\n\n${over.number}\n\nStay on this page until the TV has it."
+            return
+        }
         val what = if (give != null) "and save the backup there." else "and choose the backup there."
         if (over.address.isNotEmpty()) above(text, over.address)
         text.text = if (over.address.isEmpty()) "Connect this device to your home network first.\n\nPress Back."
@@ -1815,7 +1823,7 @@ class MainActivity : Activity(), Around {
                     Line("Remove this playlist") { later({ Core.removal() }) { showMenu("Remove this playlist?", offerEntries(it, 0), listOf()) } },
                 ),
                 "Backup and sync" to listOf(
-                    Line("Save a backup…") { showMenu("Save a backup", listOf(Entry("Without playlist logins") { closeMenu(); askFor(ASK_BACKUP) }, Entry("With playlist logins") { closeMenu(); askFor(ASK_BACKUP_ALL) }), listOf()) },
+                    Line("Save a backup…") { sending = false; showMenu("Save a backup", listOf(Entry("Without playlist logins") { closeMenu(); askFor(ASK_BACKUP) }, Entry("With playlist logins") { closeMenu(); askFor(ASK_BACKUP_ALL) }), listOf()) },
                     Line("Restore a backup…") { held = null; askFor(ASK_RESTORE) },
                 ),
                 "About" to listOfNotNull(

@@ -23,6 +23,9 @@ class Handover(private val give: ByteArray?, private val took: (ByteArray) -> Un
     /** What to open there, or nothing without a network. */
     val address: String = server?.let { s -> own()?.let { "http://$it:${s.localPort}/$code" } } ?: ""
 
+    /** The same for the app on a Samsung TV: the last part of the address, and the code. It tries the ports itself. */
+    val number: String = address.substringAfter("//").substringBefore(':').substringAfterLast('.') + code
+
     init {
         server?.let { s ->
             thread(isDaemon = true) {

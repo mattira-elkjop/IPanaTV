@@ -62,7 +62,7 @@
   window.webapis = {
     avplay: av,
     appcommon: { AppCommonScreenSaverState: { SCREEN_SAVER_OFF: 0, SCREEN_SAVER_ON: 1 }, setScreenSaver: function () {} },
-    network: { getIp: function () { return '127.0.0.1'; } },
+    network: { getIp: function () { return '127.0.0.9'; } },
     productinfo: { getRealModel: function () { return 'Pretend'; } }
   };
 })();
