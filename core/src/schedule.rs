@@ -450,6 +450,8 @@ impl Schedule {
             let mut plans = lock(&self.0.plans);
             plan.id = plans.iter().map(|p| p.id + 1).max().unwrap_or(1).max(now());
             plans.retain(|p| !plan.trial || !p.trial);
+            // One that was removed a moment ago can have had the same number. Nobody was asked about this one.
+            lock(&self.0.front).known.remove(&plan.id);
             plans.push(plan.clone());
             plan.id
         };

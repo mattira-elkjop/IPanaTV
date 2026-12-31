@@ -343,7 +343,8 @@ pub fn planned_on_a_tv(dir: &Path) {
     assert!(matches!(tv.menu()[1].what, Deed::Channel(0)) && pick(&mut tv, "Record it") == Then::Lists(0));
     // No answer is a yes: the time comes, and the player has to let go.
     tv.lib.schedule.change(film, |p| p.start = now());
-    until("the question", 5, || tv.planned("a/live/2") == Soon::MakeWay(film, false));
+    // The clock does not jump like this otherwise, so the schedule may look only every 20 s by now.
+    until("the question", 5, || { tv.lib.schedule.tick(now()); tv.planned("a/live/2") == Soon::MakeWay(film, false) });
     tv.lib.schedule.made_way(film);
     until("the recording", 5, || tv.recording().is_some());
     assert_eq!(tv.recording().unwrap().0, "One: A Film");
@@ -367,7 +368,15 @@ pub fn planned_on_a_tv(dir: &Path) {
     plan.before = 120;
     let from = plan.from();
     let id = tv.lib.schedule.add(plan);
-    let Soon::Asks(text) = tv.planned("") else { panic!("nothing asked") };
+    let Soon::Asks(_) = tv.planned("") else { panic!("nothing asked") };
+    // Another in its place at once has its number, and is asked about all the same.
+    let mut plan = tv.lib.schedule.list()[0].clone();
+    tv.lib.schedule.remove(id);
+    plan.title = "Later".into();
+    let again = tv.lib.schedule.add(plan);
+    assert!(again - id < 2);
+    let id = again;
+    let Soon::Asks(text) = tv.planned("") else { panic!("nothing asked about the second") };
     assert!(text.contains("but A Match is being recorded") || text.contains("but Two is being recorded"), "{text}");
     pick(&mut tv, "End it at ");
     assert_eq!(tv.lib.recorder.running().unwrap().0.until, from);
