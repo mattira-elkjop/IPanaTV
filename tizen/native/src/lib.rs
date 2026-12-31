@@ -194,6 +194,8 @@ fn answer(app: &mut App, what: &str, with: &[&str]) -> String {
         "side" => tv.side().iter().map(|s| fields([&s.name, &s.note, yes(s.news)])).collect::<Vec<_>>().join(NEXT),
         "chooseSide" => tv.choose_side(row(0)).to_string(),
         "carry" => tv.carry(row(0), word(1) == "1").to_string(),
+        // The place in the list of the entry beside it, for a series with seasons.
+        "sideAt" => tv.side_at(row(0)).to_string(),
         // How many rows, whether they are covers, the entry beside them, the open series, and the headings.
         "list" => {
             let heads = tv.headings().iter().map(|n| n.to_string()).collect::<Vec<_>>().join(",");
@@ -248,6 +250,15 @@ fn answer(app: &mut App, what: &str, with: &[&str]) -> String {
         "status" => {
             let [count, note, state] = tv.status();
             fields([&count, &note, &state, yes(tv.next_account().is_some()), &((tv.lib.settings.live_buffer * 1000.0) as i32).to_string(), yes(tv.lib.must_unlock()), yes(tv.is_shut())])
+        }
+        // A backup from the phone: first its password is asked for, then the bytes are taken, which come as hex.
+        "askRestore" => { tv.ask_restore(); String::new() }
+        "restore" => {
+            let bytes: Option<Vec<u8>> = word(0).as_bytes().chunks(2).map(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok()).collect();
+            match tv.restore(&bytes.unwrap_or_default(), word(1)) {
+                Ok(list) => fields(["", yes(list)]),
+                Err(e) => fields([&e, ""]),
+            }
         }
         "askPin" => { tv.ask_pin(); String::new() }
         "question" => {

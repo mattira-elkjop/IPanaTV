@@ -1,0 +1,118 @@
+/* Twice the numbers of the Android app, which has 540 units for the height of the screen. Nothing is animated. */
+* { box-sizing: border-box; margin: 0; padding: 0; }
+:root { --bg: #14161a; --panel: #1c1e23; --raised: #2a2c30; --line: #3a3c42; --text: #f3f3f4; --muted: #8d9097; --accent: #ffc24a; --accentLine: #ffc24a; --ink: #14161a; --alert: #ff7a6b; --size: 1; }
+html, body { width: 1920px; height: 1080px; overflow: hidden; background: var(--bg); color: var(--text); font-family: "SamsungOneUI", "Roboto", "Noto Sans", sans-serif; }
+#lists, #columns, #page, #over { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; }
+#lists { padding: 24px 40px 8px 12px; }
+#rail { position: absolute; left: 12px; top: 24px; width: 168px; height: 990px; }
+#columns { left: 24px; top: 24px; width: 1856px; height: 990px; }
+.rails #columns { left: 192px; width: 1688px; }
+#lists:not(.rails) #rail { display: none; }
+#beside { position: absolute; left: 0; top: 0; width: 452px; height: 990px; }
+#heading { height: 76px; line-height: 66px; padding-left: 24px; font-size: calc(40px * var(--size)); white-space: nowrap; overflow: hidden; }
+#side { position: absolute; left: 0; right: 0; top: 76px; bottom: 0; }
+#body { position: absolute; left: 480px; right: 0; top: 0; height: 990px; display: flex; flex-direction: column; }
+#title { height: 76px; line-height: 66px; padding: 0 16px; font-size: calc(44px * var(--size)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none; }
+#title:empty, #about:empty, #empty:empty, #purpose:empty { display: none; }
+#about { height: calc(216px * var(--size)); padding: 0 16px; flex: none; overflow: hidden; }
+#about h1 { font-size: calc(40px * var(--size)); font-weight: 600; line-height: 1.45; }
+#about .facts { font-size: calc(29px * var(--size)); color: var(--muted); line-height: 1.45; min-height: 1.45em; }
+#about h1, #about .facts, .one { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#about p { font-size: calc(29px * var(--size)); line-height: 1.38; margin-top: 8px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+#empty { font-size: calc(34px * var(--size)); color: var(--muted); padding: 20px 16px; flex: none; }
+#list { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+#purpose { font-size: calc(32px * var(--size)); line-height: 1.35; height: 2.9em; color: var(--muted); padding: 10px 28px 0; flex: none; overflow: hidden; }
+#status { position: absolute; left: 44px; right: 48px; bottom: 8px; height: 52px; line-height: 52px; font-size: 27px; color: var(--muted); display: flex; }
+#status span { margin-right: 40px; white-space: nowrap; }
+#note { color: var(--text); flex: 1; overflow: hidden; text-overflow: ellipsis; }
+#clock { color: var(--text); font-size: 30px; font-weight: 600; }
+.part { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.part i { display: block; height: 6px; border-radius: 3px; background: var(--accentLine); }
+
+/* Every list: only the rows that are on the screen exist. */
+.row { position: absolute; border-radius: 18px; overflow: hidden; border: 4px solid transparent; }
+.row.on { background: var(--raised); }
+.row.on.focus { border-color: var(--accentLine); }
+.place { text-align: center; color: var(--muted); font-size: 26px; padding-top: 11px; }
+.place svg { width: 46px; height: 46px; display: block; margin: 0 auto 4px; }
+.place.on { color: var(--accentLine); font-weight: 600; }
+.place.off { color: var(--line); }
+.entry { border-radius: 14px; display: flex; align-items: center; padding: 0 16px 0 20px; font-size: calc(32px * var(--size)); }
+.entry .one { flex: 1; }
+.entry.on .one { font-weight: 600; }
+.entry small { font-size: calc(27px * var(--size)); color: var(--muted); margin-left: 16px; }
+.dot { position: absolute; left: 4px; top: 12px; width: 16px; height: 16px; border-radius: 8px; background: var(--accentLine); }
+.place .dot { left: auto; right: 34px; }
+.title { display: flex; align-items: center; padding: 0 24px 0 16px; font-size: calc(34px * var(--size)); }
+.title .number { width: 68px; margin-right: 24px; text-align: right; color: var(--muted); font-size: calc(30px * var(--size)); flex: none; }
+.title .texts { flex: 1; min-width: 0; }
+.title .first { display: flex; align-items: baseline; }
+.title .first b { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.title .first i { font-style: normal; font-size: calc(28px * var(--size)); color: var(--muted); margin-left: 24px; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.title .first u { text-decoration: none; font-size: calc(28px * var(--size)); color: var(--muted); margin-left: 28px; white-space: nowrap; }
+.title .below { font-size: calc(28px * var(--size)); color: var(--muted); margin-top: 2px; }
+.title .part { margin-top: 8px; }
+.row:not(.on) .part i { background: var(--muted); }
+.new, .title .first u.new { color: var(--alert) !important; }
+.title svg { width: 36px; height: 36px; margin-left: 20px; flex: none; }
+.picture { position: relative; border-radius: 12px; display: flex; align-items: center; justify-content: center; overflow: hidden; color: var(--muted); background: var(--raised); }
+.row.on .picture { background: var(--line); }
+.picture.has, .row.on .picture.has { background: none; }
+.picture img { max-width: 100%; max-height: 100%; position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: contain; }
+.title .picture { width: 124px; height: 80px; margin-right: 28px; flex: none; font-size: 40px; }
+.done { background: #2f9e5b; border-radius: 50%; color: #fff; }
+.title svg.done { width: 32px; height: 32px; }
+.head { border: 0; display: flex; align-items: flex-end; padding: 0 24px 12px 16px; color: var(--accentLine); font-size: calc(36px * var(--size)); font-weight: 600; }
+.head::after { content: ""; flex: 1; height: 2px; background: var(--line); margin: 0 0 18px 24px; }
+.cover { border: 0; overflow: visible; }
+.cover.on { background: none; }
+.cover .picture { font-size: 90px; border: 6px solid var(--bg); border-radius: 16px; }
+.cover.on .picture { border-color: var(--muted); }
+.cover.on.focus .picture { border-color: var(--accentLine); }
+.cover .name { font-size: calc(28px * var(--size)); font-weight: 600; margin-top: 10px; padding: 0 8px; }
+.cover .says { font-size: calc(25px * var(--size)); color: var(--muted); padding: 0 8px; margin-top: 2px; }
+.cover .part { position: absolute; left: 8px; right: 8px; }
+.cover .badge { position: absolute; left: 14px; top: 14px; background: rgba(0,0,0,.8); color: #fff; font-size: 25px; font-weight: 600; border-radius: 10px; padding: 4px 14px; }
+.cover .badge.new { background: var(--alert); color: var(--bg) !important; }
+.cover svg { position: absolute; width: 52px; height: 52px; top: 16px; }
+.cover svg.star { right: 16px; padding: 9px; border-radius: 26px; background: var(--bg); }
+.cover svg.done { left: 16px; padding: 4px; }
+.setting { display: flex; align-items: center; padding: 0 28px; font-size: calc(34px * var(--size)); }
+.setting b { font-weight: normal; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.setting.on b { font-weight: 600; }
+.setting i { font-style: normal; color: var(--accentLine); font-size: calc(32px * var(--size)); margin-left: 24px; max-width: 65%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.setting.says { color: var(--muted); font-size: calc(28px * var(--size)); }
+
+input { font: inherit; font-size: 34px; color: var(--text); background: var(--panel); border: 4px solid var(--line); border-radius: 16px; height: 84px; padding: 0 24px; width: 100%; outline: none; }
+input::placeholder { color: var(--muted); }
+input.focus { border-color: var(--accentLine); }
+#search { margin-bottom: 16px; flex: none; display: none; }
+.finds #search { display: block; }
+
+/* The menu, and what asks for something. */
+#over, #page { display: none; }
+#over.shown { display: block; background: rgba(0,0,0,.6); z-index: 30; }
+#page.shown { display: block; background: var(--bg); z-index: 10; }
+.menu { position: absolute; left: 0; top: 0; width: 720px; height: 1080px; background: var(--panel); padding: 28px; }
+.menu.wide { width: 1280px; }
+.menu > div { position: relative; height: 1024px; overflow: hidden; }
+.menu svg { width: 42px; height: 42px; margin-right: 26px; color: var(--muted); flex: none; }
+.menu .lit svg:first-child { color: var(--accentLine); }
+.menu svg.more { margin: 0; }
+.menu .entry { font-size: 34px; }
+.menu .name { font-size: 38px; font-weight: 600; color: var(--accentLine); }
+.menu .rule { border: 0; border-radius: 0; background: linear-gradient(var(--line), var(--line)) center / 100% 2px no-repeat; }
+.card { position: absolute; left: 160px; right: 160px; top: 40px; background: var(--panel); border: 2px solid var(--line); border-radius: 16px; padding: 40px 52px 44px; }
+.card h1, .form h1 { font-size: 44px; font-weight: normal; }
+.card p, .form p { font-size: 31px; line-height: 1.4; color: var(--muted); margin-top: 12px; white-space: pre-line; }
+.card p.wrong, .form p.wrong { color: var(--alert); }
+.card input, .form input { margin-top: 18px; }
+.button { display: inline-block; font-size: 34px; padding: 18px 44px; margin: 26px 24px 0 0; border-radius: 16px; background: var(--raised); border: 4px solid var(--raised); }
+.button.main { background: var(--accent); color: var(--ink); border-color: var(--accent); }
+.button.focus { border-color: var(--text); }
+.form { position: absolute; left: 160px; top: 60px; width: 1600px; }
+.told { position: absolute; left: 160px; right: 160px; top: 60px; font-size: 38px; line-height: 1.45; white-space: pre-line; max-height: 960px; overflow: hidden; }
+.told.sign { text-align: center; font-size: 44px; }
+.told strong { display: block; font-size: 76px; color: var(--accentLine); font-weight: 600; letter-spacing: 4px; }
+#hint { display: none; position: absolute; left: 50%; bottom: 88px; transform: translateX(-50%); max-width: 1700px; background: var(--raised); border: 2px solid var(--accentLine); border-radius: 16px; font-size: 34px; line-height: 1.4; padding: 24px 40px; z-index: 60; }
+#hint.shown { display: block; }

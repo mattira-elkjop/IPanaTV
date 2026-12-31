@@ -272,3 +272,247 @@ function System(files, memory) {
   calls.NOSYS = NOSYS;
   return calls;
 }
+
+// Asks servers, and waits for them: that is why this is not on the screen's own thread. A long list is
+// fetched ahead (`ahead`), so that the lists of the app go on meanwhile.
+function Net(memory) {
+  var parts = [], ready = {}, lost = '';
+  function text(at, length) { return new TextDecoder().decode(new Uint8Array(memory().buffer, at, length).slice()); }
+  function made(how, url, headers, waits) {
+    var x = new XMLHttpRequest();
+    x.open(how, url, !waits);
+    for (var n = 0; n + 1 < headers.length; n += 2) {
+      // The engine sets its own name, and may not allow another.
+      if (!/^(user-agent|accept-encoding|connection|host|content-length)$/i.test(headers[n])) try { x.setRequestHeader(headers[n], headers[n + 1]); } catch (e) { /* without it */ }
+    }
+    return x;
+  }
+  function got(x) { return { status: x.status, body: new Uint8Array(x.response || 0), headers: x.getAllResponseHeaders() || '', url: x.responseURL || '' }; }
+  // On the thread of the screen the engine gives no bytes to those who wait, only text.
+  var worker = typeof importScripts === 'function';
+
+  return {
+    // The addresses that could not be reached at all since the last time.
+    lost: function () { var l = lost; lost = ''; return l; },
+    ahead: function (links, then) {
+      links = links.filter(function (l) { return /^https?:/i.test(l); });
+      var left = links.length;
+      if (!left) return then();
+      links.forEach(function (link) {
+        var x, done = function (answer) { ready[link] = answer; if (!--left) then(); };
+        try {
+          x = made('GET', link, [], false);
+          x.responseType = 'arraybuffer';
+          x.timeout = 300000;
+          x.onload = function () { done(got(x)); };
+          x.onerror = x.onabort = function () { done({ status: -1, url: link }); };
+          x.ontimeout = function () { done({ status: -2 }); };
+          x.send();
+        } catch (e) { done({ status: -1, url: link }); }
+      });
+    },
+    forget: function () { ready = {}; },
+    ask: function (at, length, body, size) {
+      var q = text(at, length).split('\n'), how = q[0], url = q[1], answer = how === 'GET' && ready[url];
+      if (answer) delete ready[url];
+      else {
+        var begun = Date.now();
+        try {
+          var x = made(how, url, q.slice(3), true);
+          if (worker) {
+            x.responseType = 'arraybuffer';
+            x.timeout = q[2] * 1000;
+          } else x.overrideMimeType('text/plain; charset=x-user-defined');
+          x.send(size ? new Uint8Array(memory().buffer, body, size).slice() : null);
+          if (worker) answer = got(x);
+          else {
+            var t = x.responseText, b = new Uint8Array(t.length);
+            for (var n = 0; n < t.length; n++) b[n] = t.charCodeAt(n) & 255;
+            answer = { status: x.status, body: b, headers: x.getAllResponseHeaders() || '', url: x.responseURL || '' };
+          }
+        } catch (e) {
+          answer = { status: Date.now() - begun >= q[2] * 1000 - 50 || e.name === 'TimeoutError' ? -2 : -1 };
+        }
+      }
+      if (answer.status === -1 || answer.status === 0) lost = url;
+      if (!(answer.status > 0)) { parts = [new Uint8Array(0), new Uint8Array(0), new Uint8Array(0)]; return answer.status || -1; }
+      var e8 = new TextEncoder();
+      parts = [answer.body, e8.encode(answer.headers), e8.encode(answer.url || url)];
+      return answer.status;
+    },
+    length: function (n) { return parts[n].length; },
+    take: function (n, to) {
+      new Uint8Array(memory().buffer, to, parts[n].length).set(parts[n]);
+      parts[n] = new Uint8Array(0);
+    },
+  };
+}
+
+// The database that the files are in. Every write is one transaction: all of it is there afterwards, or nothing.
+function Shelf(name) {
+  var base;
+  function wrong(e) { return String(e && (e.message || e.name) || e); }
+  return {
+    open: function (then, fail) {
+      try {
+        var r = indexedDB.open(name, 1);
+        r.onupgradeneeded = function () { r.result.createObjectStore('files'); };
+        r.onerror = function () { fail(wrong(r.error)); };
+        r.onsuccess = function () {
+          base = r.result;
+          var all = [], t = base.transaction('files'), c = t.objectStore('files').openCursor();
+          c.onsuccess = function () {
+            if (!c.result) return;
+            all.push({ path: c.result.key, data: c.result.value.data, time: c.result.value.time, folder: c.result.value.folder });
+            c.result.continue();
+          };
+          t.oncomplete = function () { then(all); };
+          t.onerror = t.onabort = function () { fail(wrong(t.error)); };
+        };
+      } catch (e) { fail(wrong(e)); }
+    },
+    save: function (changes, then, fail) {
+      try {
+        // Newer engines would otherwise say that it is done before it is on the disk.
+        var t = base.transaction('files', 'readwrite', { durability: 'strict' }), s = t.objectStore('files');
+        changes.forEach(function (c) {
+          if (c.data || c.folder) s.put({ data: c.data, time: c.time, folder: c.folder }, c.path);
+          else s.delete(c.path);
+        });
+        t.oncomplete = then;
+        t.onerror = t.onabort = function () { fail(wrong(t.error)); };
+      } catch (e) { fail(wrong(e)); }
+    },
+  };
+}
+
+// What can't be fetched again: everything but the lists, the guides, the descriptions and the covers.
+function dear(path) { return !/\/(info|images)(\/|$)|(playlist|guide)[^\/]*$/.test(path); }
+
+// The core with all of that around it. `tell` gives what it says to the screen.
+function Engine(tell) {
+  var files = Files(), wasm, net, key = null, shelf = Shelf('ipanatv');
+  var saving = false, idle = null, broken = false, waiting = [];
+  function memory() { return wasm.memory; }
+
+  function save() {
+    if (saving || broken === 'files') return;
+    var changes = files.changes();
+    if (!changes.length) return;
+    saving = true;
+    shelf.save(changes, function () {
+      saving = false;
+      var all = changes.filter(function (c) { return !c.folder && dear(c.path); });
+      if (all.length) tell({ keep: all.map(function (c) { return { path: c.path, data: c.data, time: c.time }; }) });
+      save();
+    }, function (why) {
+      // It is tried again with the next change, and in a while.
+      saving = false;
+      files.again(changes.map(function (c) { return c.path; }));
+      tell({ unsaved: why });
+      setTimeout(save, 10000);
+    });
+  }
+
+  function ask(words) {
+    var q = new TextEncoder().encode(words.join('\x1f'));
+    new Uint8Array(memory().buffer, wasm.question(q.length), q.length).set(q);
+    var length = wasm.ask();
+    return new TextDecoder().decode(new Uint8Array(memory().buffer, wasm.answer_at(), length).slice());
+  }
+
+  function safely(work) {
+    try { return work(); } catch (e) {
+      // Whatever it had written before stays.
+      broken = true;
+      save();
+      tell({ broken: String(e && e.message || e).slice(0, 600) });
+      return null;
+    }
+  }
+
+  // Descriptions, sync and the like, one piece at a time, whenever nothing is asked.
+  function goOn() {
+    idle = null;
+    if (broken) return;
+    var did = safely(function () { return wasm.go_on(); });
+    if (did) tell({ news: true });
+    save();
+    rest(did ? 0 : 400);
+  }
+  function rest(wait) { if (!idle && !broken) idle = setTimeout(goOn, wait); }
+
+  function answer(m) {
+    if (broken) return;
+    var said = safely(function () { return ask(m.ask); });
+    if (said === null) return;
+    save();
+    tell({ id: m.id, answer: said, lost: net.lost() });
+    if (idle) { clearTimeout(idle); idle = null; }
+    rest(30);
+  }
+
+  function begin(m) {
+    var temp = 0;
+    net = Net(memory);
+    var system = System(files, memory), imports = {
+      wasi_snapshot_preview1: system,
+      env: { setTempRet0: function (n) { temp = n; }, getTempRet0: function () { return temp; } },
+      ipanatv: {
+        safe: function (to) {
+          if (!key || key.length !== 32) return 0;
+          new Uint8Array(memory().buffer, to, 32).set(key);
+          return 1;
+        },
+        // How far the clock of the wall is ahead, at that moment.
+        ahead: function (at) { return -new Date(at * 1000).getTimezoneOffset() * 60; },
+        ask: net.ask, length: net.length, take: net.take,
+      },
+    };
+    WebAssembly.instantiate(m.wasm, imports).then(function (made) {
+      wasm = (made.instance || made).exports;
+      wasm._initialize();
+      tell({ ready: true, restored: m.restored });
+      var all = waiting;
+      waiting = null;
+      all.forEach(take);
+    }).catch(function (e) { tell({ broken: String(e && e.message || e) }); });
+  }
+
+  function start(m) {
+    key = m.key;
+    shelf.open(function (all) {
+      var there = all.some(function (f) { return f.data && dear(f.path); });
+      // The database is gone or empty, but the second copy is not.
+      var from = there || !m.copy ? all : all.concat(m.copy);
+      from.forEach(function (f) { if (f.data) files.restore(f.path, f.data, f.time); else files.makeFolder(f.path); });
+      if (from === all) files.changes();
+      else files.again(m.copy.map(function (f) { return f.path; }));
+      if (!files.node('/data')) files.makeFolder('/data');
+      m.restored = from !== all && m.copy.length > 0;
+      // The second copy always has all of them.
+      tell({ keep: from.filter(function (f) { return f.data && dear(f.path); }).map(function (f) { return { path: f.path, data: f.data.slice(), time: f.time }; }) });
+      begin(m);
+    }, function (why) {
+      // Nothing may be written over what can't be read now.
+      broken = 'files';
+      tell({ broken: 'The saved files could not be opened: ' + why, files: true });
+    });
+  }
+
+  function take(m) {
+    if (m.start) return start(m);
+    if (waiting) return waiting.push(m);
+    // The long ones first fetch what they need, while others are answered.
+    var long = m.ask && (m.ask[0] === 'fetch' ? 'list' : m.ask[0] === 'guide' && m.ask[1] === '1' ? 'guide' : '');
+    if (!long || broken) return answer(m);
+    var links = safely(function () { return ask(['links', long]); });
+    if (links !== null) net.ahead(links.split('\n').filter(Boolean), function () { answer(m); net.forget(); });
+  }
+  return { take: take };
+}
+
+if (typeof importScripts === 'function') {
+  var engine = Engine(function (m) { self.postMessage(m); });
+  self.onmessage = function (e) { engine.take(e.data); };
+}

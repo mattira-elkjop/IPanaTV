@@ -21,3 +21,4 @@
 /android/app/src/main/assets/licences.txt
 __pycache__/
 /android/.kotlin/
+/tizen/out
