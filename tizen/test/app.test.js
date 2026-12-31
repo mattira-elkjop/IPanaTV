@@ -311,14 +311,20 @@ async function setting(side, name) {
   for (let n = 0; n < 20 && !(await chosen()).includes(name); n++) await key(DOWN);
   await on(name);
 }
-async function lone() {
-  await open();
-  await resumes();
+async function group(name) {
   for (let n = 0; n < 6 && !(await page.run('document.querySelector("#lists").classList.contains("rails")')); n++) await key(LEFT);
   await key(RIGHT);
-  for (let n = 0; n < 9 && !(await chosen()).includes('Lone'); n++) await key(DOWN);
-  await on('Lone');
-  await see('Lone 3');
+  for (let n = 0; n < 6; n++) await key(UP);
+  for (let n = 0; n < 9 && !(await chosen()).includes(name); n++) await key(DOWN);
+  await on(name);
+  await see(name === 'Lone' ? 'Lone 3' : 'Film 3');
+}
+// It may open there already, if the title was looked at for long.
+async function lone() {
+  await open();
+  await see('Playlist updated');
+  await sleep(500);
+  await group('Lone');
 }
 const pictures = () => page.run('Array.prototype.map.call(document.querySelectorAll("#list .picture"),function(e){return e.classList.contains("has")?1:0}).join("")');
 
@@ -346,6 +352,10 @@ test('missing covers are found elsewhere, and their addresses are kept', async (
   await lone();
   await sleep(1500);
   if (await pictures() !== '101' || wiki !== 4) throw new Error('the third time: ' + await pictures() + ', asked ' + wiki);
+  // As the other tests want to find it.
+  await group('Films');
+  await key(RIGHT);
+  await sleep(5500);
 });
 
 test('a provider that is gone leaves the earlier list', async () => {
