@@ -784,6 +784,8 @@ if __name__ == '__main__':
     say('The videos are made')
     adb('install', '-r', apk)
     say('The app is installed')
+    if f'{APP}/.Told' not in sh(f'dumpsys package {APP}'):
+        sys.exit('This build has no part for the tests: make it with IPANATV_TOLD=1')
     wrong = passed = skipped = 0
     # Only some of them, by their names, after the playlist that they all need.
     names = sys.argv[3:]
