@@ -84,6 +84,14 @@ def plays(seconds=40):
         assert time.monotonic() < end, f'the picture does not go on as it should: {told}'
 
 
+def bar(pattern, key):
+    """The same as `see`, for the bar over the picture: it goes by itself, and this key brings it back."""
+    end = time.monotonic() + 40
+    while not re.search(pattern, text := look()):
+        assert time.monotonic() < end, f'"{pattern}" is not in the bar, but:\n{text}'
+        keys(key, wait=0.2)
+
+
 def requests(path):
     return [r for r in provider.seen if r[1] == path]
 
@@ -282,6 +290,10 @@ def menu():
 
 def plan():
     """Plans a recording of the first channel, as soon as there is time for a warning. Tells when it begins."""
+    # The hours that are offered end at midnight.
+    if (left := 86_400 - device_time() % 86_400) < 900:
+        say(f'waits {left} s for the next day')
+        time.sleep(left + 5)
     to_channels()
     menu()
     see('Record')
@@ -385,7 +397,8 @@ def test_recordings():
     begin()
     see('Steady One|Counting Film')
     keys(BACK, wait=1)
-    keys(*[LEFT] * 4, *[UP] * 6, *[DOWN] * 4, OK)
+    keys(*[LEFT] * 4, *[UP] * 6, *[DOWN] * 3, OK)
+    # There are no series here, so they are after the movies.
     see('All recordings')
     fill('All recordings')
     plays()
@@ -428,17 +441,19 @@ def test_catchup():
     keys(TAB, TAB, TAB, TAB, OK)
     see('Long Evening', 40)
     channel(1)
-    see('LIVE')
+    bar('LIVE', OK)
     plays()
     keys(BACK, wait=1.5)
-    hold(OK)
+    menu()
     see('from its beginning')
-    keys(OK)
-    see('CATCH')
+    # After the star, Play, Record, the categories and what to follow.
+    keys(*[DOWN] * 5, OK)
+    wait_for(lambda: any(r[1].startswith('/past/') for r in provider.seen), 15, 'the past was not asked for')
+    bar('CATCH|Was on', UP)
     first = second()
     assert first < 60, f'it begins at second {first}'
     keys(*[RIGHT] * 6, wait=0.3)
-    see('behind live')
+    bar('behind live', UP)
     time.sleep(6)
     there = plays()
     assert there > first + 25, f'the jump led from {first} to {there}'
@@ -453,7 +468,7 @@ def test_catchup():
     see('Go to live')
     keys(OK)
     wait_for(lambda: len(requests('/live/u/p/1.ts')) > before, 15, 'it does not go to live')
-    see('LIVE')
+    bar('LIVE', OK)
     plays()
 
 
