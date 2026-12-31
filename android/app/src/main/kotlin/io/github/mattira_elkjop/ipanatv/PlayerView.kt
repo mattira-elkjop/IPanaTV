@@ -4,12 +4,15 @@ import android.annotation.SuppressLint
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.RectF
+import android.media.AudioManager
 import android.os.Debug
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.Gravity
+import android.view.GestureDetector
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
@@ -17,6 +20,7 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.widget.FrameLayout
 import java.util.Locale
 import kotlin.concurrent.thread
+import kotlin.math.abs
 
 /** "1:02:03" */
 fun clock(ms: Long): String {
@@ -69,6 +73,10 @@ interface Around {
     fun outside(play: Play, link: String, position: Long)
     /** The picture has so many frames a second. `then` is for when the screen changes for that. */
     fun frames(rate: Float, then: () -> Unit)
+    /** The small box is to have the whole screen. */
+    fun front()
+    /** The picture goes into a small window over other apps. */
+    fun toWindow()
     /** The player is to be closed. `over` tells that it came to its end. */
     fun close(over: Boolean)
 }
@@ -96,6 +104,17 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             words.visibility = bar.visibility
             if (on) around.says(saying()) else show()
         }
+
+    /** It is in a small window of the system, which has no room for a bar. */
+    var quiet = false
+        set(on) {
+            field = on
+            bar.visibility = if (on || small) View.GONE else View.VISIBLE
+        }
+
+    /** The picture moves. */
+    val running get() = engine != null && good > 0 && !paused
+    val ratio get() = engine?.shape?.takeIf { it > 0 } ?: (16 / 9f)
 
     var play: Play? = null
         private set
@@ -180,7 +199,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         addView(words, LayoutParams(MATCH_PARENT, MATCH_PARENT, Gravity.CENTER))
         addView(bar, LayoutParams(MATCH_PARENT, MATCH_PARENT))
         addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob -> if (r - l != or - ol || b - t != ob - ot) post { fit() } }
-        setOnClickListener { press() }
+        setOnClickListener { if (small) around.front() else press() }
         this.before?.gone = {
             this.before = null
             if (ending.isEmpty()) next()
@@ -471,7 +490,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         if (target < 0 && !paused && time - good > 30_000) tries = 0
         if (e.length > 0 && !p.live && !p.past && !(p.recorded && length > 0)) length = e.length
         // Until a jump has taken effect the engine can still tell the earlier place.
-        if (target >= 0 && jumped > 0 && (kotlin.math.abs(e.position - target) < 5000 || time - jumped > 20_000)) target = -1
+        if (target >= 0 && jumped > 0 && (abs(e.position - target) < 5000 || time - jumped > 20_000)) target = -1
         if (target < 0 && (!p.live || kept) && e.position > 0) position = base + e.position
         stuck = if (e.waiting && !paused) (if (stuck == 0L) time else stuck) else 0
         if (time - saved > 10_000 && !paused) remember()
@@ -702,9 +721,14 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
     // What can be chosen
 
     private fun toButtons() {
-        val p = play ?: return
+        buttons = actions(play ?: return)
+        button = 0
+        show()
+    }
+
+    private fun actions(p: Play): List<Pair<String, () -> Unit>> {
         val e = engine
-        buttons = listOfNotNull(
+        return listOfNotNull(
             if (p.past) "Go to live" to { toLive(p) } else null,
             if (p.live && (paused || (keeps(p)?.behind ?: 0) > 0)) "Go to live" to { goLive(p) } else null,
             skip?.let { it.name to { skipIt() } },
@@ -715,8 +739,148 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             if (good > 0 && length > 0) "From the beginning" to { button = -1; to(0) } else null,
             "More" to { around.menu(p) },
         )
-        button = 0
+    }
+
+    // A finger, for phones and tablets
+
+    /** What can be touched in the bar, as it was drawn last. */
+    private val spots = mutableListOf<Pair<RectF, () -> Unit>>()
+    /** The line that tells the place, and how to find a moment on it. */
+    private val track = RectF()
+    private var moment: ((Float) -> Long)? = null
+
+    private enum class Swipe { NONE, PLACE, TRACK, LIGHT, SOUND, CHANNEL }
+    private var swipe = Swipe.NONE
+    private var swiped = 0f
+    private var began = 0f
+
+    /** What a swipe does, in a few words over the picture. */
+    private var saysSwipe = ""
+
+    private val finger = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+        private var used = false
+
+        override fun onDown(e: MotionEvent): Boolean {
+            used = false
+            swipe = Swipe.NONE
+            swiped = 0f
+            return true
+        }
+
+        override fun onSingleTapUp(e: MotionEvent): Boolean {
+            // At once, and only a tap beside all of them waits for a second one.
+            val spot = spots.toList().firstOrNull { it.first.contains(e.x, e.y) } ?: return false
+            used = true
+            show()
+            spot.second()
+            return true
+        }
+
+        override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+            if (used) return true
+            if (message.isNotEmpty() && again == 0L) press() else if (until > now()) { until = 0; bar.invalidate() } else show()
+            return true
+        }
+
+        override fun onDoubleTap(e: MotionEvent): Boolean {
+            val p = play ?: return true
+            if (used || after > 0) return true
+            if (e.x < width / 3f && moves(p)) jump(-1, 0) else if (e.x > width * 2 / 3f && moves(p)) jump(1, 0) else playPause(p)
+            return true
+        }
+
+        override fun onLongPress(e: MotionEvent) {
+            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            play?.let { around.menu(it) }
+        }
+
+        override fun onScroll(from: MotionEvent?, e: MotionEvent, x: Float, y: Float): Boolean {
+            val p = play ?: return true
+            from ?: return true
+            // From the edge Android has swipes of its own.
+            if (after > 0 || from.y < 24 * dp || from.y > height - 12 * dp) return true
+            if (swipe == Swipe.NONE) begin(p, from, abs(e.x - from.x) > abs(e.y - from.y))
+            if (swipe == Swipe.TRACK) aim(e.x) else swiped += if (swipe == Swipe.LIGHT || swipe == Swipe.SOUND) y / (height * 0.7f) else -x / width
+            swipes(p)
+            return true
+        }
+    })
+
+    /** Another moment can be reached: of a film, or of what is kept of a channel. */
+    private fun moves(p: Play) = good > 0 && if (p.live) kept else length > 0
+
+    private fun begin(p: Play, e: MotionEvent, sideways: Boolean) {
+        val on = until > now() && moment != null && e.y > track.top - 26 * dp && e.y < track.bottom + 22 * dp
+        swipe = if (on) Swipe.TRACK else if (sideways) (if (moves(p)) Swipe.PLACE else if (p.live) Swipe.CHANNEL else Swipe.NONE) else if (e.x < width / 2f) Swipe.LIGHT else Swipe.SOUND
+        began = when (swipe) {
+            Swipe.PLACE -> (if (target >= 0) target else position).toFloat()
+            Swipe.LIGHT -> activity.window.attributes.screenBrightness.takeIf { it >= 0 } ?: (runCatching { android.provider.Settings.System.getInt(activity.contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS) / 255f }.getOrDefault(0.5f))
+            Swipe.SOUND -> sound.getStreamVolume(AudioManager.STREAM_MUSIC) / sound.getStreamMaxVolume(AudioManager.STREAM_MUSIC).toFloat()
+            else -> 0f
+        }
+    }
+
+    private val sound by lazy { activity.getSystemService(android.content.Context.AUDIO_SERVICE) as AudioManager }
+
+    private fun aim(x: Float) {
+        target = moment?.invoke(((x - track.left) / track.width()).coerceIn(0f, 1f)) ?: return
+        jumped = 0
         show()
+    }
+
+    /** While the finger moves. */
+    private fun swipes(p: Play) {
+        when (swipe) {
+            Swipe.PLACE -> {
+                // The whole width is three minutes, and the line at the bottom is for longer ways.
+                val to = began.toLong() + (swiped * 180_000).toLong()
+                val k = keeps(p)
+                target = if (k != null) to.coerceIn(k.oldest, maxOf(k.oldest, k.length)) else to.coerceIn(0, maxOf(0, minOf(length - 5000, aired(p)?.most ?: length)))
+                jumped = 0
+                val by = (target - began.toLong()) / 1000
+                saysSwipe = if (k != null) "${if (by >= 0) "+" else "−"}${clock(abs(by) * 1000)}" else "${clock(target)}   ${if (by >= 0) "+" else "−"}${clock(abs(by) * 1000)}"
+                show()
+            }
+            Swipe.LIGHT -> {
+                val to = (began + swiped).coerceIn(0.01f, 1f)
+                activity.window.attributes = activity.window.attributes.apply { screenBrightness = to }
+                saysSwipe = "Brightness ${(to * 100).toInt()} %"
+            }
+            Swipe.SOUND -> {
+                val to = (began + swiped).coerceIn(0f, 1f)
+                sound.setStreamVolume(AudioManager.STREAM_MUSIC, Math.round(to * sound.getStreamMaxVolume(AudioManager.STREAM_MUSIC)), 0)
+                saysSwipe = "Volume ${(to * 100).toInt()} %"
+            }
+            Swipe.CHANNEL -> saysSwipe = if (abs(swiped) < 0.15f) "" else if (swiped < 0) "Next channel" else "Earlier channel"
+            else -> {}
+        }
+        bar.invalidate()
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!touch || small || quiet) return super.onTouchEvent(event)
+        alone = 0
+        if (paused) still = now()
+        finger.onTouchEvent(event)
+        if (event.action != MotionEvent.ACTION_UP && event.action != MotionEvent.ACTION_CANCEL) return true
+        val p = play
+        val was = swipe
+        swipe = Swipe.NONE
+        saysSwipe = ""
+        if (p != null && (was == Swipe.PLACE || was == Swipe.TRACK) && target >= 0) {
+            main.removeCallbacks(go)
+            // There is nothing to fetch anew where it is live already.
+            if (event.action == MotionEvent.ACTION_CANCEL || p.live && (keeps(p)?.run { behind == 0L && length - target < 20_000 } == true)) target = -1 else go.run()
+        }
+        if (p != null && was == Swipe.CHANNEL && abs(swiped) >= 0.15f && event.action == MotionEvent.ACTION_UP) step(p, swiped < 0)
+        // On the line a tap is enough.
+        if (was == Swipe.NONE && event.action == MotionEvent.ACTION_UP && until > now() && moment != null && event.y > track.top - 18 * dp && event.y < track.bottom + 14 * dp && event.eventTime - event.downTime < 400) {
+            aim(event.x)
+            if (target >= 0) { main.removeCallbacks(go); go.run() }
+        }
+        bar.invalidate()
+        return true
     }
 
     /** The place in a programme of the past that is shown, or looked for. */
@@ -776,7 +940,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
 
     private fun chooseShape() = around.choose("Picture", Shape.entries.map { s -> Entry(s.title, on = s == shape) { shape = s; tuned() } })
 
-    private fun late(ms: Long) = if (ms == 0L) "as it is" else String.format(Locale.ROOT, "%.1f s %s", kotlin.math.abs(ms) / 1000f, if (ms > 0) "later" else "earlier")
+    private fun late(ms: Long) = if (ms == 0L) "as it is" else String.format(Locale.ROOT, "%.1f s %s", abs(ms) / 1000f, if (ms > 0) "later" else "earlier")
 
     private fun chooseDelays() = around.choose("Sound and subtitles in time", listOf(
         Entry("Sound: ${late(delays.first)}", more = true) { chooseDelay("Sound", delays.first) { delays = it to delays.second } },
@@ -908,9 +1072,54 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         private val box = RectF()
 
         override fun onDraw(c: Canvas) {
+            spots.clear()
+            moment = null
             paint(c)
+            if (touch) controls(c)
             // A picture that stands still for long can stay in some screens.
             if (paused && now() - still > 180_000) c.drawColor(0xB8000000.toInt())
+        }
+
+        private fun spot(x: Float, y: Float, r: Float, what: () -> Unit) = spots.add(RectF(x - r, y - r, x + r, y + r) to what)
+
+        private fun round(c: Canvas, icon: Icon, x: Float, y: Float, r: Float, what: () -> Unit) {
+            box.set(x - r, y - r, x + r, y + r)
+            look.fill(c, box, 0x99000000.toInt(), r / dp)
+            look.icon(c, icon, x, y, r / dp * 1.05f, WHITE)
+            spot(x, y, r + 6 * dp, what)
+        }
+
+        private fun round(c: Canvas, words: String, x: Float, y: Float, r: Float, what: () -> Unit) {
+            box.set(x - r, y - r, x + r, y + r)
+            look.fill(c, box, 0x99000000.toInt(), r / dp)
+            look.textMiddle(c, x, y, words, 15f, WHITE, true)
+            spot(x, y, r + 6 * dp, what)
+        }
+
+        /** What a finger needs over the picture. */
+        private fun controls(c: Canvas) {
+            val p = play ?: return
+            if (saysSwipe.isNotEmpty()) {
+                val wide = look.width(saysSwipe, 21f, true) + 44 * dp
+                box.set((width - wide) / 2, 28 * dp, (width + wide) / 2, 74 * dp)
+                look.fill(c, box, 0xCC121214.toInt(), 23f)
+                look.textMiddle(c, box.centerX(), box.centerY(), saysSwipe, 21f, WHITE, true)
+            }
+            val shown = until > now() || paused || message.isNotEmpty() || after > 0
+            if (!shown || swipe != Swipe.NONE) return
+            val (x, y) = width / 2f to height * 0.42f
+            round(c, Icon.BACK, 40 * dp, 40 * dp, 24 * dp) { around.back(after > 0) }
+            if (after > 0) return
+            round(c, Icon.MORE, width - 40 * dp, 40 * dp, 24 * dp) { around.menu(p) }
+            round(c, Icon.WINDOW, width - 100 * dp, 40 * dp, 24 * dp) { around.toWindow() }
+            if (good == 0L && !holding) return
+            round(c, if (paused) Icon.PLAY else Icon.PAUSE, x, y, 34 * dp) { playPause(p) }
+            if (moves(p)) {
+                round(c, "−10", x - 100 * dp, y, 27 * dp) { jump(-1, 0) }
+                round(c, "+10", x + 100 * dp, y, 27 * dp) { jump(1, 0) }
+            }
+            if (p.live || p.earlier) round(c, Icon.PREVIOUS, x - 180 * dp, y, 24 * dp) { if (p.live) around.step(p, false) else around.beside(p, false) }
+            if (p.live || p.next.isNotEmpty()) round(c, Icon.NEXT, x + 180 * dp, y, 24 * dp) { if (p.live) around.step(p, true) else around.beside(p, true) }
         }
 
         private fun paint(c: Canvas) {
@@ -923,10 +1132,12 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             val shown = say.isNotEmpty() || paused || target >= 0 || time <= until
             val dozing = if (sleep > 0 && sleep - time < 60_000) "The sleep timer stops this in ${(sleep - time) / 1000 + 1} s" else ""
             val k = keeps(p)
-            val timed = k != null && aside(p)
+            val timed = k != null && (aside(p) || touch && kept)
             // The guide tells what is on now, and that is not what is shown.
             val on = now.takeIf { !timed }
-            val choosing = button >= 0
+            // A finger finds the buttons without going to them.
+            val choosing = button >= 0 || touch
+            if (touch) buttons = actions(p).filter { it.first != "More" && it.first != "Next episode" && it.first != "Earlier episode" }
             val aired = aired(p)
             // What a channel shows is told here, too, so that nobody has to look for it.
             val told = if (p.live && on != null && on.text.isNotEmpty()) look.high(width - 80 * dp, on.text, 15f, 3) + 14 * dp else 0f
@@ -936,10 +1147,11 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             val offer = skip
             if (offer?.new == true && button < 0) {
                 val bottom = height - if (shown) 130 * dp else 40 * dp
-                val say = "${offer.name}: press OK"
+                val say = if (touch) offer.name else "${offer.name}: press OK"
                 box.set(width - 76 * dp - look.width(say, 17f, true), bottom - 46 * dp, width - 40 * dp, bottom)
                 look.fill(c, box, look.accent)
                 look.textMiddle(c, box.centerX(), box.centerY(), say, 17f, look.ink, true)
+                if (touch) spots.add(RectF(box) to { skipIt() })
             }
             if (!shown) {
                 if (dozing.isNotEmpty()) look.textEnd(c, width - 40 * dp, 40 * dp, dozing, 17f, look.glow, true)
@@ -984,7 +1196,23 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
                     look.progress(c, side, y + 24 * dp, width - side, at, look.glow, 0, 4f)
                 } else look.progress(c, side, y + 24 * dp, width - side, at, look.glow, back, 4f)
             }
+            // Where the place is told a finger can choose another.
+            if (touch && (k != null && timed || !p.live && length > 0)) {
+                track.set(side, y + 20 * dp, width - side, y + 32 * dp)
+                val (first, all) = if (k != null) k.oldest to k.length else 0L to minOf(length - 5000, aired?.most ?: length)
+                val whole = if (k != null) k.length - k.oldest else length
+                moment = { part -> (first + (part * whole).toLong()).coerceIn(first, maxOf(first, all)) }
+                val at = if (target >= 0) target else position
+                val r = 7 * dp
+                val cx = side + (width - 2 * side) * ((at - first) / maxOf(1, whole).toFloat()).coerceIn(0f, 1f)
+                box.set(cx - r, y + 26 * dp - r, cx + r, y + 26 * dp + r)
+                look.fill(c, box, look.glow, 7f)
+            }
             y += (if (p.live && on != null) 46 else 52) * dp
+            if (touch && say.isNotEmpty()) {
+                look.text(c, side, y + 12 * dp, width - 2 * side, worded(say), 16f, look.glow)
+                return
+            }
             if (choosing) {
                 x = side
                 buttons.forEachIndexed { n, (name, _) ->
@@ -992,6 +1220,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
                     box.set(x, y - 8 * dp, x + wide, y + 32 * dp)
                     look.fill(c, box, if (n == button) look.accent else 0xFF2C2D31.toInt())
                     look.textMiddle(c, box.centerX(), box.centerY(), name, 16f, if (n == button) look.ink else WHITE, true)
+                    if (touch) buttons[n].second.let { what -> spots.add(RectF(box) to what) }
                     x += wide + 10 * dp
                 }
                 return
@@ -1007,11 +1236,12 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         private fun end(c: Canvas, p: Play, time: Long) {
             box.set(width / 2 - 300 * dp, height / 2 - 78 * dp, width / 2 + 300 * dp, height / 2 + 78 * dp)
             look.fill(c, box, look.panel, 12f)
+            if (touch) spots.add(RectF(box) to { press() })
             val (x, room) = box.left + 28 * dp to box.width() - 56 * dp
             val head = if (p.follow && alone >= ALONE) "Still watching?" else if (p.follow) "The next episode starts in ${(after - time) / 1000 + 1} s" else "Next episode"
             look.text(c, x, box.top + 34 * dp, room, head, 17f, look.accentLine, true)
             look.text(c, x, box.top + 72 * dp, room, p.next, 21f, look.text, true)
-            look.text(c, x, box.top + 116 * dp, room, "OK plays it now. Back goes to the lists.", 15f, look.muted)
+            look.text(c, x, box.top + 116 * dp, room, if (touch) "Tap here to play it now" else "OK plays it now. Back goes to the lists.", 15f, look.muted)
         }
     }
 

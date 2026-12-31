@@ -1,6 +1,6 @@
 """Tries the TV app on a running emulator, with the pretend provider. It reads the screen as a viewer would.
 
-Usage: run.py APK FOLDER [TEST…]. In place of names, `play` or `plans` runs one half. Needs adb, ffmpeg and tesseract. Pictures of each step go to FOLDER.
+Usage: run.py APK FOLDER [TEST…]. In place of names, `play` or `plans` runs one half, and `touch` what a phone does. Needs adb, ffmpeg and tesseract. Pictures of each step go to FOLDER.
 """
 import os, re, subprocess, sys, time, traceback
 import provider
@@ -545,6 +545,138 @@ def test_catchup():
     plays()
 
 
+# A phone, by touch
+
+def tap(pattern, seconds=20, held=False):
+    """Touches the words on the screen that match, the lowest ones if there are several."""
+    end = time.monotonic() + seconds
+    while True:
+        look()
+        name = f'{folder}/{pictures:03}.png'
+        spots = []
+        for how in ('format=gray,negate', "format=gray,lutyuv=y='if(gt(val,215),0,255)'"):
+            table = subprocess.run(f'ffmpeg -v error -i {name} -vf "{how}" -f image2 -c:v pgm -frames:v 1 - | tesseract - - --psm 11 tsv',
+                                   shell=True, stdin=subprocess.DEVNULL, capture_output=True).stdout.decode()
+            lines = {}
+            for w in (line.split('\t') for line in table.splitlines()[1:]):
+                if len(w) > 11 and w[11].strip():
+                    lines.setdefault(tuple(w[2:5]), []).append((w[11], *map(int, w[6:10])))
+            for words in lines.values():
+                text, places = '', []
+                for w in words:
+                    places.append((len(text), w))
+                    text += w[0] + ' '
+                for m in re.finditer(pattern, text):
+                    hit = [w for at, w in places if at < m.end() and at + len(w[0]) > m.start()]
+                    left, right = min(w[1] for w in hit), max(w[1] + w[3] for w in hit)
+                    spots.append((hit[0][2] + hit[0][4] // 2, (left + right) // 2))
+        if spots:
+            y, x = max(spots)
+            return touch(x, y, held)
+        assert time.monotonic() < end, f'"{pattern}" is not on the screen'
+
+
+def touch(x, y, held=False):
+    sh(f'input swipe {x} {y} {x} {y} 1200' if held else f'input tap {x} {y}')
+    time.sleep(1.2)
+
+
+def size():
+    w, h = re.findall(r'cur=(\d+)x(\d+)', sh('dumpsys window displays'))[0]
+    return int(w), int(h)
+
+
+def swipe(x1, y1, x2, y2, ms=500):
+    """In parts of the screen."""
+    w, h = size()
+    sh(f'input swipe {int(x1 * w)} {int(y1 * h)} {int(x2 * w)} {int(y2 * h)} {ms}')
+
+
+def part(x, y):
+    w, h = size()
+    touch(int(x * w), int(y * h))
+
+
+def lying(yes=True):
+    wait_for(lambda: (size()[0] > size()[1]) == yes, 15, f'the screen is not {"lying" if yes else "upright"}')
+
+
+def test_touch_playlist():
+    begin()
+    see('Your playlist')
+    lying(False)
+    tap('Playlist link')
+    sh(f"input text '{provider.HOST}/list.m3u'")
+    time.sleep(1)
+    tap('Open')
+    see('Steady One')
+    # The places stand at the bottom.
+    see('Movies')
+    see('Settings')
+
+
+def test_touch_channel():
+    tap('Steady One')
+    lying()
+    plays()
+    part(0.5, 0.15)
+    see('10|More|Audio')
+    # Up at the right is the sound, at the left the light.
+    swipe(0.8, 0.7, 0.8, 0.4, 1500)
+    # Back: the picture goes on above the channels.
+    keys(BACK, wait=2)
+    lying(False)
+    see('Steady One')
+    plays()
+
+
+def test_touch_lists():
+    keys(BACK, wait=1.5)
+    tap('All channels|Channels')
+    see('Favourites|Everything')
+    keys(BACK, wait=1)
+    tap('Steady One', held=True)
+    see('favourite|Record')
+    keys(BACK, wait=1)
+    tap('Settings')
+    tap('Appearance')
+    see('Size of everything')
+    keys(BACK, wait=1)
+    see('Playback')
+    tap('Movies')
+    see('Counting')
+
+
+def test_touch_film():
+    tap('Counting')
+    if 'Counting' in look() and size()[0] < size()[1]:
+        tap('Play')
+    lying()
+    first = plays()
+    # A third of the width is one of three minutes.
+    swipe(0.35, 0.6, 0.65, 0.6, 1500)
+    time.sleep(4)
+    left = plays()
+    assert left > first + 25, f'the swipe led from {first} to {left}'
+
+
+def test_touch_window():
+    sh('input keyevent 3')
+    wait_for(lambda: 'mode=pinned' in sh('dumpsys activity activities') or 'windowingMode=pinned' in sh('dumpsys activity activities'), 15, 'there is no small window')
+    time.sleep(8)
+    left = second()
+    sh(f'am start -W -n {APP}/.MainActivity')
+    time.sleep(3)
+    lying()
+    back = plays()
+    assert left <= back <= left + 60, f'{left} in the small window, but {back} afterwards'
+    keys(BACK, wait=2)
+    lying(False)
+    see('Counting')
+
+
+TOUCH = [test_touch_playlist, test_touch_channel, test_touch_lists, test_touch_film, test_touch_window]
+
 TESTS = [
     test_playlist, test_channel, test_other_channel, test_broken_connection, test_silent_provider,
     test_larger_buffer_picture, test_larger_buffer_sound, test_lighter_version, test_film_resumes, test_update_keeps_the_place,
@@ -563,6 +695,9 @@ if __name__ == '__main__':
     wrong = passed = skipped = 0
     # Only some of them, by their names, after the playlist that they all need.
     names = sys.argv[3:]
+    if names == ['touch']:
+        TESTS, test_playlist = TOUCH, test_touch_playlist
+        names = []
     some = [t for t in TESTS if not names or t is test_playlist or t.__name__ in names or ('plans' if t in PLANS else 'play') in names]
     for test in some:
         try:

@@ -64,6 +64,9 @@ class MainActivity : Activity(), Around {
         super.onCreate(state)
         root = FrameLayout(this)
         setContentView(root)
+        // The picture above the lists is as high as its width asks for.
+        root.addOnLayoutChangeListener { _, l, _, r, _, ol, _, or, _ -> if (r - l != or - ol) root.post { player?.let { if (narrow && it.small && !windowed) place(it, true) } } }
+        root.setOnApplyWindowInsetsListener { _, all -> edges = edges(all); edged(); all }
         images = Images(File(cacheDir, "images")) { if (built) list.invalidate() }
         updates = Updates(this) { updated() }
         look = Look(intArrayOf(0x14161A, 0x1C1E22, 0x292B2F, 0x3A3B3F, 0xF3F3F4, 0x95969A, 0xFFC24A, 0xFFC24A, 0, 0xFF7A5C, 0xFFC24A).map { it or (0xFF shl 24) }.toIntArray(), dp)
@@ -107,8 +110,140 @@ class MainActivity : Activity(), Around {
 
     /** The colours and the size that the user has chosen. */
     private fun coloured(all: IntArray): Look {
-        size = all[11] / 100f
+        touch = when (all[12]) { 1 -> false; 2 -> true; else -> !television }
+        size = scaled(all)
+        handheld()
         return Look(all, dp)
+    }
+
+    /** The usual size is made for a TV across the room. A finger needs somewhat more. */
+    private fun scaled(all: IntArray) = all[11] / (if (touch) 85f else 100f)
+    /** They look different by now, because of a choice in the settings or on another device. */
+    private fun differs(all: IntArray) = all[0] != look.bg || all[6] != look.accent || scaled(all) != size || (all[12] == 2 || all[12] == 0 && !television) != touch
+
+    private val television by lazy {
+        (getSystemService(UI_MODE_SERVICE) as android.app.UiModeManager).currentModeType == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION ||
+            packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK) || !packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_TOUCHSCREEN)
+    }
+
+    // Phones and tablets
+
+    /** One column, as on a phone that is held upright. As it was when the lists were made. */
+    private var narrow = false
+    private val upright get() = touch && resources.configuration.screenWidthDp < 600
+    private val phone get() = resources.configuration.smallestScreenWidthDp < 600
+    /** What the bars of the system, the camera and the keyboard take from the screen. */
+    private var edges = intArrayOf(0, 0, 0, 0)
+    /** The picture is in a small window over other apps, and was in the small box before that. */
+    private var windowed = false
+    private var boxed = false
+
+    @Suppress("DEPRECATION")
+    private fun edges(all: android.view.WindowInsets) = if (Build.VERSION.SDK_INT >= 30) {
+        val i = all.getInsets(android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout() or android.view.WindowInsets.Type.ime())
+        intArrayOf(i.left, i.top, i.right, i.bottom)
+    } else intArrayOf(all.systemWindowInsetLeft, all.systemWindowInsetTop, all.systemWindowInsetRight, all.systemWindowInsetBottom)
+
+    /** The lists keep off the edges, and the picture has the whole screen. */
+    private fun edged() {
+        val e = if (!touch || watching || windowed) intArrayOf(0, 0, 0, 0) else edges
+        if (root.paddingLeft != e[0] || root.paddingTop != e[1] || root.paddingRight != e[2] || root.paddingBottom != e[3]) root.setPadding(e[0], e[1], e[2], e[3])
+    }
+
+    private fun handheld() {
+        if (!touch) return
+        if (Build.VERSION.SDK_INT >= 28) window.attributes = window.attributes.apply { layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES }
+        @Suppress("DEPRECATION")
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+    }
+
+    /** The picture takes the whole screen of a phone or tablet, or gives it back. */
+    @Suppress("DEPRECATION")
+    private fun whole(on: Boolean) {
+        edged()
+        if (!touch || windowed) return
+        requestedOrientation = if (on && phone) android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        if (Build.VERSION.SDK_INT >= 30) window.insetsController?.run {
+            systemBarsBehavior = android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            if (on) hide(android.view.WindowInsets.Type.systemBars()) else show(android.view.WindowInsets.Type.systemBars())
+        } else window.decorView.systemUiVisibility = if (!on) 0 else View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+            View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+        // The screen turns back a moment later, or does not.
+        if (!on) main.postDelayed({ turned() }, 600)
+    }
+
+    override fun onConfigurationChanged(now: android.content.res.Configuration) {
+        super.onConfigurationChanged(now)
+        // A phone that is turned while the picture is above the lists wants it larger.
+        if (touch && built && !windowed && phone && narrow && !upright && player?.small == true) toFront() else turned()
+    }
+
+    /** Makes the lists anew if they no longer suit how the device is held. */
+    private fun turned() {
+        if (!touch || !built || windowed || watching || narrow == upright) return
+        val (view, open, at) = Triple(player, settings != null, here)
+        arrange()
+        if (view != null) place(view, true)
+        if (open) openSettings(at)
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        val view = player ?: return
+        if (!touch || choosing || !view.running || !packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
+        toWindow()
+    }
+
+    override fun toWindow() {
+        val view = player ?: return
+        val shape = view.ratio.coerceIn(0.45f, 2.3f)
+        runCatching { enterPictureInPictureMode(android.app.PictureInPictureParams.Builder().setAspectRatio(android.util.Rational((shape * 1000).toInt(), 1000)).build()) }
+    }
+
+    override fun onPictureInPictureModeChanged(on: Boolean, now: android.content.res.Configuration) {
+        super.onPictureInPictureModeChanged(on, now)
+        val view = player
+        if (on) {
+            windowed = true
+            closeMenu()
+            boxed = view?.small == true
+            view?.quiet = true
+            if (boxed) view?.let { place(it, false) }
+            edged()
+        } else {
+            windowed = false
+            view?.quiet = false
+            if (view != null && boxed) place(view, true) else whole(view != null)
+        }
+    }
+
+    /** The categories lie over the list, on a phone. */
+    private fun pick(on: Boolean) {
+        if (!narrow) return
+        sideColumn.visibility = if (on) View.VISIBLE else View.GONE
+        body.visibility = if (on) View.INVISIBLE else View.VISIBLE
+        if (on) side.requestFocus() else list.requestFocus()
+        named()
+    }
+    private val picking get() = narrow && sideColumn.visibility == View.VISIBLE
+
+    /** What stands at the top of the one column. */
+    private fun named() {
+        if (!narrow) return
+        head.text = when {
+            settings != null -> if (picking) "Settings" else "‹  " + (pages.getOrNull(page)?.first ?: "Settings")
+            series.isNotEmpty() -> "‹  $series"
+            places[0] == SEARCH -> "Search"
+            else -> (sides.getOrNull(side.at)?.name ?: PLACES[places[0]].second) + if (picking) "  ▴" else "  ▾"
+        }
+    }
+
+    private fun headed() {
+        when {
+            settings != null -> if (!picking) pick(true)
+            series.isNotEmpty() -> goBack()
+            places[0] != SEARCH -> pick(!picking)
+        }
     }
 
     private fun px(n: Int) = (n * dp).toInt()
@@ -126,9 +261,16 @@ class MainActivity : Activity(), Around {
         getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(window.decorView.windowToken, 0)
         built = false
         closeMenu()
-        root.removeAllViews()
+        // A picture that plays goes on when a phone is turned.
+        for (n in root.childCount - 1 downTo 0) if (root.getChildAt(n) !== player) root.removeViewAt(n)
         root.setBackgroundColor(look.bg)
+        if (touch) {
+            val dark = android.graphics.Color.luminance(look.bg) < 0.5f
+            @Suppress("DEPRECATION")
+            if (Build.VERSION.SDK_INT >= 30) window.insetsController?.setSystemBarsAppearance(if (dark) 0 else LIGHT, LIGHT)
+        }
         root.addView(view, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        player?.bringToFront()
     }
 
     /** Shows that something is going on, and for how long. */
@@ -248,7 +390,7 @@ class MainActivity : Activity(), Around {
     private fun login(problem: String = "", typed: List<String> = listOf("", "", "", ""), can: Boolean = false) {
         val page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(px(60), px(20), px(24), 0)
+            if (touch) setPadding(px(20), px(20), px(20), px(20)) else setPadding(px(60), px(20), px(24), 0)
         }
         fun add(view: View, above: Int, width: Int = MATCH_PARENT) = page.addView(view, LinearLayout.LayoutParams(width, WRAP_CONTENT).apply { topMargin = px(above) })
         add(label("Your playlist", 26f), 0)
@@ -278,7 +420,9 @@ class MainActivity : Activity(), Around {
             all.forEachIndexed { n, t -> if (t.isNotBlank()) fields[n].setText(t.trim()) }
             if (link.text.isNotBlank()) open.performClick()
         }
-        page(LinearLayout(this).apply {
+        // It is a phone itself.
+        if (touch) page(android.widget.ScrollView(this).apply { addView(page) })
+        else page(LinearLayout(this).apply {
             addView(page, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
             addView(phone, LinearLayout.LayoutParams(px(230), WRAP_CONTENT).apply { topMargin = px(92); rightMargin = px(36) })
         })
@@ -300,7 +444,7 @@ class MainActivity : Activity(), Around {
         earlier = before
         var card: View = questionCard(q, at, wrong, { handle(it, "", at) }) { closeMenu() }
         // A PIN is quick to enter with the remote.
-        if (!q.digits) {
+        if (!q.digits && !touch) {
             val form = card as LinearLayout
             card = LinearLayout(this).apply {
                 background = form.background
@@ -315,11 +459,14 @@ class MainActivity : Activity(), Around {
         menu = FrameLayout(this).apply {
             setBackgroundColor(0xB0000000.toInt())
             isClickable = true
-            addView(card, FrameLayout.LayoutParams(px(if (q.digits) 620 else 800), WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = px(20) })
+            addView(card, FrameLayout.LayoutParams(room(if (q.digits) 620 else 800), WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = px(20) })
         }
         root.addView(menu, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         type(card)
     }
+
+    /** So wide, or what the screen has. */
+    private fun room(n: Int) = minOf(px(n), (root.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels) - root.paddingLeft - root.paddingRight - if (touch) px(16) else 0)
 
     private fun type(card: View) {
         val field = card.findViewById<EditText>(FIELD)
@@ -366,7 +513,7 @@ class MainActivity : Activity(), Around {
     private fun locked(then: () -> Unit) = later({ if (Core.mustUnlock()) { Core.ask(ASK_PIN); Core.question() } else "" }) { q ->
         if (q.isEmpty()) return@later then()
         val card = questionCard(Question(q), 0, "", { then() }) {}
-        page(FrameLayout(this).apply { addView(card, FrameLayout.LayoutParams(px(420), WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = px(80) }) })
+        page(FrameLayout(this).apply { addView(card, FrameLayout.LayoutParams(room(420), WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = px(80) }) })
         back = null
         type(card)
     }
@@ -426,12 +573,18 @@ class MainActivity : Activity(), Around {
     private var page = 0
 
     private lateinit var columns: LinearLayout
+    /** Everything beside the categories. */
+    private lateinit var body: LinearLayout
+    /** The name of what is shown and the room for the picture, in one column. */
+    private lateinit var head: TextView
+    private lateinit var stage: View
     /** Everything but the player and what lies over all. */
     private lateinit var lists: View
 
     /** Brings the places at the left into sight, or gives their room to the rest. Nothing is laid
      *  out anew for that, which slow devices would show. */
     private fun railed(on: Boolean) {
+        if (touch) return
         rail.translationX = if (on) 0f else -px(RAIL + 10).toFloat()
         columns.translationX = if (on) px(RAIL).toFloat() else 0f
         // The text there makes room for the picture, which stays where it is.
@@ -441,9 +594,25 @@ class MainActivity : Activity(), Around {
     private fun build() {
         look = coloured(Core.colours())
         images.again()
+        arrange()
+        // Before anything is refreshed, because some providers allow one connection only.
+        if (fresh) begin { background(true) } else background(true)
+        main.removeCallbacks(lookForUpdate)
+        // The app has long opened by then, and a channel has probably started.
+        main.postDelayed(lookForUpdate, 10_000)
+        main.removeCallbacks(minute)
+        main.postDelayed(minute, 60_000)
+        followRecording()
+        followPlans()
+        share(3000)
+    }
+
+    /** Makes the lists, and shows them where they were left. */
+    private fun arrange() {
+        narrow = upright
         page(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(px(6), px(12), px(20), px(4))
+            if (narrow) setPadding(px(8), px(4), px(8), 0) else setPadding(px(6), px(12), px(20), px(4))
             columns = LinearLayout(context)
             rail = Lines(context, 53f, 4f, ::drawPlace)
             heading = label("", 20f).apply { setPadding(px(12), 0, 0, 0); setSingleLine(); setOnClickListener { rail.requestFocus() } }
@@ -453,7 +622,6 @@ class MainActivity : Activity(), Around {
                 addView(heading, LinearLayout.LayoutParams(MATCH_PARENT, px(38)))
                 addView(side, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
             }
-            columns.addView(sideColumn, LinearLayout.LayoutParams(px(226), MATCH_PARENT).apply { leftMargin = px(6) })
             title = label("", 22f).apply { setPadding(px(8), 0, px(STAR + 10), 0); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END }
             list = Lines(context, ROW, 2f, ::drawRow)
             details = object : View(context) {
@@ -464,7 +632,9 @@ class MainActivity : Activity(), Around {
             phoneSlot = FrameLayout(this@MainActivity)
             empty = label("", 17f, look.muted).apply { setPadding(px(8), px(10), 0, 0); visibility = View.GONE }
             star = starButton()
-            val right = LinearLayout(context).apply {
+            head = label("", 21f).apply { setPadding(px(10), px(10), px(10), px(10)); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END; setOnClickListener { headed() } }
+            stage = View(context)
+            body = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 addView(title, LinearLayout.LayoutParams(MATCH_PARENT, px(38)))
                 addView(search, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = px(8) })
@@ -474,17 +644,31 @@ class MainActivity : Activity(), Around {
                 addView(list, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
                 addView(guide, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
             }
+            if (narrow) {
+                heading.visibility = View.GONE
+                sideColumn.visibility = View.GONE
+                columns.addView(FrameLayout(context).apply {
+                    addView(body, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+                    addView(sideColumn, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+                }, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
+                addView(stage, LinearLayout.LayoutParams(MATCH_PARENT, 0))
+                addView(head, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                addView(columns, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+                status = statusLine()
+                addView(status, LinearLayout.LayoutParams(MATCH_PARENT, px(24)))
+                addView(rail, LinearLayout.LayoutParams(MATCH_PARENT, px(56)))
+                return@apply
+            }
+            columns.addView(sideColumn, LinearLayout.LayoutParams(px(226), MATCH_PARENT).apply { leftMargin = px(if (touch) RAIL else 6) })
             columns.addView(FrameLayout(context).apply {
-                addView(right, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+                addView(body, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
                 addView(star, FrameLayout.LayoutParams(px(STAR), px(STAR), Gravity.TOP or Gravity.END))
             }, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f).apply { leftMargin = px(14) })
             addView(FrameLayout(context).apply {
                 addView(columns, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
                 addView(rail, FrameLayout.LayoutParams(px(84), MATCH_PARENT))
             }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-            status = object : View(context) {
-                override fun onDraw(c: Canvas) = drawStatus(c, width.toFloat(), height / 2f)
-            }
+            status = statusLine()
             addView(status, LinearLayout.LayoutParams(MATCH_PARENT, px(26)))
         })
         lists = root.getChildAt(0)
@@ -517,14 +701,17 @@ class MainActivity : Activity(), Around {
         side.say = { sides.getOrNull(it)?.run { "$name $note" } ?: "" }
         list.above = { if (search.visibility == View.VISIBLE) search.requestFocus() else if (settings == null) toStar() }
         side.moved = { n -> if (settings != null) openPage(n) else soon(if (series.isEmpty()) 250 else 0) { chooseSide(n, false) } }
-        side.press = { if (settings != null) list.requestFocus() else chooseSide(it, true) }
+        side.press = {
+            if (settings == null) chooseSide(it, true) else { if (touch) openPage(it); list.requestFocus() }
+            pick(false)
+        }
         side.hold = { openMenu(null, if (settings != null) -1 else it) }
         side.edge = { if (it < 0) rail.requestFocus() else now { into() } }
         // The lists get their width only after they were filled.
         list.resized = { if (covers && settings == null && list.count > 0) fillList(list.count, list.at) }
         list.skip = { settings == null && it in headings }
         list.say = { n -> settings?.getOrNull(n)?.run { "$name $value" } ?: row(n)?.run { "$number $title $beside $end" } ?: "" }
-        list.press = { n -> if (settings != null) settings?.getOrNull(n)?.press?.invoke() else row(n)?.let { r -> later({ Core.press(n, r.key) }) { act(it) } } }
+        list.press = { n -> if (settings != null) settings?.getOrNull(n)?.press?.invoke() else if (narrow && player?.small == true && plays(n)) toFront() else row(n)?.let { r -> later({ Core.press(n, r.key) }) { act(it) } } }
         list.hold = { n -> openMenu(if (settings == null) row(n) else null, -1) }
         list.edge = { if (it < 0) side.requestFocus() else if (settings == null) toStar() }
         list.moved = ::moved
@@ -533,16 +720,10 @@ class MainActivity : Activity(), Around {
         about = null
         update({ into() }) { Core.resume() }
         list.requestFocus()
-        // Before anything is refreshed, because some providers allow one connection only.
-        if (fresh) begin { background(true) } else background(true)
-        main.removeCallbacks(lookForUpdate)
-        // The app has long opened by then, and a channel has probably started.
-        main.postDelayed(lookForUpdate, 10_000)
-        main.removeCallbacks(minute)
-        main.postDelayed(minute, 60_000)
-        followRecording()
-        followPlans()
-        share(3000)
+    }
+
+    private fun statusLine() = object : View(this) {
+        override fun onDraw(c: Canvas) = drawStatus(c, width.toFloat(), height / 2f)
     }
 
     /** The lists were not shown yet, so the app may begin with the last channel. */
@@ -645,7 +826,7 @@ class MainActivity : Activity(), Around {
 
     /** The channels are shown with their programmes along the time. */
     private var timed = false
-    private val guiding get() = timed && settings == null
+    private val guiding get() = timed && settings == null && !narrow
     /** The row that is chosen now. */
     private val here get() = if (guiding) guide.at else list.at
 
@@ -806,7 +987,7 @@ class MainActivity : Activity(), Around {
         text.setLineSpacing(4 * dp, 1f)
         val scroll = android.widget.ScrollView(this).apply {
             setBackgroundColor(look.bg)
-            setPadding(px(110), px(36), px(110), px(24))
+            if (touch) setPadding(px(22), px(24), px(22), px(24)) else setPadding(px(110), px(36), px(110), px(24))
             isFocusable = true
             defaultFocusHighlightEnabled = false
             addView(text)
@@ -843,7 +1024,7 @@ class MainActivity : Activity(), Around {
             if (!built) return@later
             val (busy, what, row) = now
             if (what > 0 && player == null) {
-                if (colours[0] != look.bg || colours[6] != look.accent || colours[11] / 100f != size) build()
+                if (differs(colours)) build()
                 if (settings == null) update { row }
             }
             if (settings != null && (what > 0 || shared != (busy == 1))) openSettings(here, false)
@@ -1035,7 +1216,7 @@ class MainActivity : Activity(), Around {
         val v = updates.found ?: return
         if (told == v.code || player != null || updates.note.isNotEmpty()) return
         told = v.code
-        card = label("IPanaTV ${v.name} is here.\nHold OK, or open Settings, to install it.", 16f, look.text).apply {
+        card = label("IPanaTV ${v.name} is here.\n" + (if (touch) "Open Settings, About, to install it." else "Hold OK, or open Settings, to install it."), 16f, look.text).apply {
             setPadding(px(18), px(12), px(18), px(12))
             background = box(look.raised, look.accentLine)
         }
@@ -1090,12 +1271,12 @@ class MainActivity : Activity(), Around {
         // Locked again just now.
         if (said[8].isNotEmpty()) return locked { build() }
         if (settings != null) return status.invalidate()
-        rail.fill(PLACES.size, places[0])
-        sideColumn.visibility = View.VISIBLE
+        rail.fill(PLACES.size, places[0], if (narrow) PLACES.size else 1, if (narrow) 54f else 53f)
+        if (!narrow) sideColumn.visibility = View.VISIBLE
         val searching = places[0] == SEARCH && series.isEmpty()
         search.visibility = if (searching) View.VISIBLE else View.GONE
         if (places[0] != SEARCH && search.text.isNotEmpty()) search.setText("")
-        if (!searching) phoneSlot.removeAllViews()
+        if (!searching || touch) phoneSlot.removeAllViews()
         else if (phoneSlot.childCount == 0) phoneSlot.addView(phoneCard("Search on the TV", "The TV looks for it in your channels, movies and series.", listOf("tWords of the title")) { all ->
             search.setText(all[0].trim())
             search.setSelection(search.text.length)
@@ -1104,19 +1285,20 @@ class MainActivity : Activity(), Around {
         // The small picture needs its room, whatever the list has to tell.
         val high = if (guiding || player != null) BOX_HEIGHT + 8 else DETAILS
         if (details.layoutParams.height != px(high)) details.layoutParams = details.layoutParams.apply { height = px(high) }
-        details.visibility = if (said[5].isNotEmpty() && !searching && l.list[0] > 0) View.VISIBLE else if (player != null) View.INVISIBLE else View.GONE
+        details.visibility = if (narrow) View.GONE else if (said[5].isNotEmpty() && !searching && l.list[0] > 0) View.VISIBLE else if (player != null) View.INVISIBLE else View.GONE
         heading.text = if (series.isEmpty()) "‹  " + PLACES[places[0]].second.let { if (it == "Live") "Live TV" else it } else "Seasons"
         title.text = series
-        title.visibility = if (title.text.isEmpty()) View.GONE else View.VISIBLE
+        title.visibility = if (title.text.isEmpty() || narrow) View.GONE else View.VISIBLE
         side.fill(sides.size, l.list[2])
+        named()
         list.visibility = if (guiding) View.GONE else View.VISIBLE
         guide.visibility = if (guiding) View.VISIBLE else View.GONE
         if (guiding) guide.fill(l.list[0], l.row, guide.count == l.list[0]) else guide.fill(0, 0, false)
         fillList(l.list[0], l.row)
         empty.visibility = if (l.list[0] > 0) View.GONE else View.VISIBLE
-        empty.text = when {
+        empty.text = worded(when {
             shut -> "This category is locked. Press OK on its name to enter the PIN."
-            searching -> if (search.text.isBlank()) "Press OK to type. The keyboard has a microphone for speaking instead." else "Nothing found."
+            searching -> if (search.text.isBlank()) if (touch) "" else "Press OK to type. The keyboard has a microphone for speaking instead." else "Nothing found."
             places[0] == LIVE && sides.getOrNull(l.list[2])?.name == "Favourites" -> "Nothing here right now. Hold OK on a channel to make it a favourite, or to follow events like it."
             places[0] == RECORDINGS -> "No recordings. Hold OK on a channel and choose Record to make one."
             places[0] == LIVE -> "No channels here."
@@ -1124,7 +1306,7 @@ class MainActivity : Activity(), Around {
             sides.getOrNull(l.list[2])?.name == "Continue" -> "What you watch is listed here, the latest first."
             sides.getOrNull(l.list[2])?.name == "Watch next" -> "Nothing here any more. Holding OK on a film or an episode adds it."
             else -> "Nothing here."
-        }
+        })
         status.invalidate()
         about = null
         starred(l.loved)
@@ -1140,7 +1322,7 @@ class MainActivity : Activity(), Around {
     }
 
     private fun fillList(count: Int, row: Int) {
-        val room = list.width.takeIf { it > 0 } ?: (resources.displayMetrics.widthPixels - px(360))
+        val room = list.width.takeIf { it > 0 } ?: (resources.displayMetrics.widthPixels - px(if (narrow) 16 else 360))
         val columns = if (covers) maxOf(2, ((room / dp + 14) / (118 + 14)).toInt()) else 1
         val wide = (room / dp - 14 * (columns - 1)) / columns
         list.fill(count, row, columns, if (covers) wide * 1.5f + 46 else if (series.isEmpty()) ROW else 48f)
@@ -1190,6 +1372,8 @@ class MainActivity : Activity(), Around {
         if (player != null && place != LIVE) closePlayer(false, false)
         if (place == SETTINGS) return openSettings()
         settings = null
+        list.loosen()
+        pick(false)
         update({ if (into) into() }) { Core.go(place) }
     }
 
@@ -1202,6 +1386,7 @@ class MainActivity : Activity(), Around {
 
     private fun chooseSide(n: Int, into: Boolean) {
         waiting = null
+        list.loosen()
         if (series.isNotEmpty()) {
             // Only another place in the same list.
             later({ Core.chooseSide(n) }) { row -> if (built) { list.choose(row, true); if (into) list.requestFocus() } }
@@ -1225,7 +1410,7 @@ class MainActivity : Activity(), Around {
             // Colours reach everything on screen.
             SETTINGS_AGAIN -> {
                 val at = here
-                later({ Core.colours() }) { if (it[0] != look.bg || it[6] != look.accent || it[11] / 100f != size) build(); openSettings(at) }
+                later({ Core.colours() }) { if (differs(it)) build(); openSettings(at) }
             }
             BEGIN -> start()
             CARRY -> carry(row)
@@ -1375,7 +1560,8 @@ class MainActivity : Activity(), Around {
         var at = from
         side.requestFocus()
         side.choose(at)
-        hint("Up and down move it. Press OK when it is in its place.", 60_000)
+        pick(true)
+        hint(if (touch) "Tap where it should go, and then on it when it is in its place." else "Up and down move it. Press OK when it is in its place.", 60_000)
         side.carry = { way ->
             if (way == 0) {
                 side.carry = null
@@ -1394,7 +1580,7 @@ class MainActivity : Activity(), Around {
     /** A few words at the bottom that go away by themselves. */
     private fun hint(text: String, time: Long) {
         hint?.let { root.removeView(it) }
-        val view = label(text, 17f, look.text).apply {
+        val view = label(worded(text), 17f, look.text).apply {
             setPadding(px(20), px(12), px(20), px(12))
             background = box(look.raised, look.accentLine)
         }
@@ -1518,7 +1704,7 @@ class MainActivity : Activity(), Around {
         closeMenu()
         earlier = before
         val all = listOf(Entry(name, press = null)) + offers + (if (offers.isEmpty() || places.isEmpty()) listOf() else listOf(Entry("", press = null))) + places
-        val lines = Lines(this, 39f, 1f) { c, r, n, on -> drawEntry(c, r, all[n], on) }
+        val lines = Lines(this, if (touch) 47f else 39f, 1f) { c, r, n, on -> drawEntry(c, r, all[n], on) }
         lines.skip = { all[it].press == null }
         lines.say = { all[it].name }
         lines.press = { n ->
@@ -1534,7 +1720,7 @@ class MainActivity : Activity(), Around {
                 setBackgroundColor(look.panel)
                 setPadding(px(14), px(14), px(14), px(14))
                 addView(lines, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-            }, FrameLayout.LayoutParams(px(if (all.any { it.name.length > 37 }) 640 else 360), MATCH_PARENT))
+            }, FrameLayout.LayoutParams(room(if (all.any { it.name.length > 37 }) 640 else 360), MATCH_PARENT))
         }
         root.addView(menu, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         lines.requestFocus()
@@ -1585,7 +1771,7 @@ class MainActivity : Activity(), Around {
             sides = pages.map { Side("${it.first}\u001f\u001f${if (it.first == "About" && new != null) "1" else ""}") }
             val first = settings == null
             for (v in listOf(details, search, guide, empty)) v.visibility = View.GONE
-            for (v in listOf(sideColumn, list, title)) v.visibility = View.VISIBLE
+            for (v in if (narrow) listOf(list) else listOf(sideColumn, list, title)) v.visibility = View.VISIBLE
             heading.text = "‹  Settings"
             starred(-1)
             rail.choose(SETTINGS)
@@ -1594,7 +1780,9 @@ class MainActivity : Activity(), Around {
             side.fill(pages.size, page)
             openPage(page, at)
             status.invalidate()
-            if (focus && menu == null) if (first) side.requestFocus() else list.requestFocus()
+            if (narrow && first) pick(true)
+            named()
+            if (focus && menu == null) if (narrow) (if (picking) side else list).requestFocus() else if (first) side.requestFocus() else list.requestFocus()
         }
     }
 
@@ -1653,7 +1841,12 @@ class MainActivity : Activity(), Around {
     /** The small box is at the top right, and the whole screen is what a player has otherwise. */
     private fun place(view: PlayerView, small: Boolean) {
         view.small = small
+        // Above the list as wide as the screen, or in the corner.
+        val high = (root.width - root.paddingLeft - root.paddingRight) * 9 / 16
+        staged(if (small && narrow) high else 0)
+        whole(!small)
         view.layoutParams = if (!small) FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)
+        else if (narrow) FrameLayout.LayoutParams(MATCH_PARENT, high, Gravity.TOP)
         else FrameLayout.LayoutParams(px(BOX_WIDTH), px(BOX_HEIGHT), Gravity.TOP or Gravity.END).apply { setMargins(0, px(12), px(20), 0) }
         view.bringToFront()
         strayed = false
@@ -1662,6 +1855,13 @@ class MainActivity : Activity(), Around {
         status.invalidate()
     }
 
+    /** Room for the picture above the one column. */
+    private fun staged(high: Int) {
+        if (narrow && stage.layoutParams.height != high) stage.layoutParams = stage.layoutParams.apply { height = high }
+    }
+
+    override fun front() = toFront()
+
     /** The lists come back, and the picture goes on in the small box. */
     private fun toBack() {
         val view = player ?: return
@@ -1669,6 +1869,7 @@ class MainActivity : Activity(), Around {
         images.rest(false)
         closeMenu()
         place(view, true)
+        if (!guiding) return list.requestFocus().let { again() }
         // The category may have been another one since.
         if (at in 0 until guide.count && plays(at)) guide.choose(at)
         guide.toNow()
@@ -1691,7 +1892,7 @@ class MainActivity : Activity(), Around {
         val p = Play(answer)
         if (p.link.isEmpty()) return more("A recording is running", here)
         // From the guide it starts in the small box, and OK once more gives it the screen.
-        val small = chosen && guiding && p.live && !watching
+        val small = chosen && (guiding || narrow) && p.live && !watching
         images.rest(!small)
         val view = player ?: PlayerView(this, look, this, leaving).also {
             root.addView(it, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
@@ -1704,7 +1905,10 @@ class MainActivity : Activity(), Around {
             place(view, true)
         } else if (view.small) {
             toFront()
-        } else if (menu == null) view.requestFocus()
+        } else {
+            whole(true)
+            if (menu == null) view.requestFocus()
+        }
     }
 
     override fun record(play: Play, position: Long, length: Long) =
@@ -1716,7 +1920,7 @@ class MainActivity : Activity(), Around {
 
     override fun lastChannel() = later({ Core.lastChannel() }) { if (it.isNotEmpty() && player != null) play(it) }
 
-    override fun back(over: Boolean) = if (guiding && player?.play?.live == true) toBack() else closePlayer(over)
+    override fun back(over: Boolean) = if ((guiding || narrow) && player?.play?.live == true) toBack() else closePlayer(over)
 
     override fun says(text: String) {
         if (text == telling) return
@@ -1740,7 +1944,7 @@ class MainActivity : Activity(), Around {
 
     /** The channels of the list, over the picture. */
     override fun channels() {
-        if (guiding && menu == null) return toBack()
+        if ((guiding || narrow) && menu == null) return toBack()
         if (menu != null || list.count == 0 || covers || series.isNotEmpty()) return
         rows.evictAll()
         val lines = Lines(this, ROW, 2f) { c, r, n, on -> drawRow(c, r, n, on, true) }
@@ -1783,7 +1987,7 @@ class MainActivity : Activity(), Around {
                 addView(lines, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             }, LinearLayout.LayoutParams(px(430), MATCH_PARENT))
             // Something of the picture stays in view where there is room.
-            addView(beside, LinearLayout.LayoutParams(minOf(px(470), resources.displayMetrics.widthPixels - px(430)), MATCH_PARENT))
+            if (!narrow) addView(beside, LinearLayout.LayoutParams(minOf(px(470), resources.displayMetrics.widthPixels - px(430)), MATCH_PARENT))
         }
         earlier = player
         root.addView(menu, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
@@ -1872,6 +2076,8 @@ class MainActivity : Activity(), Around {
         // The lists cover the picture until that has ended: VLC must not lose its view before.
         lists.bringToFront()
         lists.setBackgroundColor(look.bg)
+        staged(0)
+        whole(false)
         details.invalidate()
         view.close()
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -1919,6 +2125,7 @@ class MainActivity : Activity(), Around {
             menu != null -> closeMenu()
             watching -> back(false)
             !built -> back?.invoke() ?: leave()
+            touch -> goBack()
             settings != null -> if (rail.isFocused) leave() else if (side.isFocused) rail.requestFocus() else side.requestFocus()
             // Back to what plays after looking around. Once more leads on, as ever.
             guide.isFocused && strayed && player != null -> toFront()
@@ -1929,6 +2136,18 @@ class MainActivity : Activity(), Around {
             search.isFocused -> rail.requestFocus()
             side.isFocused -> rail.requestFocus()
             else -> leave()
+        }
+    }
+
+    /** Back with a finger does not go through what the arrows would. */
+    private fun goBack() {
+        when {
+            narrow && settings != null && !picking -> pick(true)
+            settings != null -> go(LIVE, true)
+            picking -> pick(false)
+            series.isNotEmpty() -> update({ list.requestFocus() }) { Core.leave().coerceAtLeast(0) }
+            player?.small == true -> closePlayer(false)
+            else -> { fresh = true; moveTaskToBack(true) }
         }
     }
 
@@ -2149,7 +2368,7 @@ class MainActivity : Activity(), Around {
     private fun drawSetting(c: Canvas, r: RectF, s: Line, on: Boolean) {
         val y = r.centerY()
         if (s.name.isEmpty()) {
-            look.text(c, r.left + 14 * dp, y, r.width() - 28 * dp, s.value, 14f, look.muted)
+            look.text(c, r.left + 14 * dp, y, r.width() - 28 * dp, worded(s.value), if (narrow) 12.5f else 14f, look.muted)
             return
         }
         if (on) look.fill(c, r, look.raised, 9f)
@@ -2161,19 +2380,23 @@ class MainActivity : Activity(), Around {
     private fun drawStatus(c: Canvas, w: Float, y: Float) {
         val clock = SimpleDateFormat("HH:mm", Locale.ROOT).format(Date())
         var right = w - 4 * dp
-        right -= look.textEnd(c, right, y, clock, 15f, look.text, true) + 20 * dp
-        right -= look.textEnd(c, right, y, said[2], 13.5f, look.muted) + 20 * dp
+        // A phone shows the time itself, and has no room for more than what goes on.
+        if (!narrow) {
+            right -= look.textEnd(c, right, y, clock, 15f, look.text, true) + 20 * dp
+            right -= look.textEnd(c, right, y, said[2], 13.5f, look.muted) + 20 * dp
+        }
         var left = 16 * dp
         if (recording.isNotEmpty()) {
             val (name, _, state) = fields(recording)
             look.dot(c, left + 2 * dp, y)
             left += 14 * dp + look.text(c, left + 14 * dp, y, right - left, "Recording $name  ·  $state", 13.5f, look.text) + 20 * dp
         }
-        val taken = if (settings != null) 0f else look.text(c, left, y, right - left, said[0], 13.5f, look.muted) + 20 * dp
-        look.text(c, left + taken, y, right - left - taken, said[1].ifEmpty { if (strayed) "Back returns to ${player?.play?.title}" + (if (telling.isEmpty()) "" else "  ·  $telling") else telling }.ifEmpty { if (fetching.isNotEmpty()) "Refreshing the $fetching…" else "" }, 13.5f, look.text)
+        val taken = if (settings != null || narrow) 0f else look.text(c, left, y, right - left, said[0], 13.5f, look.muted) + 20 * dp
+        look.text(c, left + taken, y, right - left - taken, worded(said[1]).ifEmpty { if (strayed && !touch) "Back returns to ${player?.play?.title}" + (if (telling.isEmpty()) "" else "  ·  $telling") else telling }.ifEmpty { if (fetching.isNotEmpty()) "Refreshing the $fetching…" else "" }, 13.5f, look.text)
     }
 
     private companion object {
+        const val LIGHT = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
         /** The height of a row. */
         const val ROW = 56f
         /** The height of what is told about the chosen title. */

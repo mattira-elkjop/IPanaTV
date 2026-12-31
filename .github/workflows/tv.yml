@@ -66,6 +66,10 @@ jobs:
         # The oldest Android that the app is for, and a newer one.
         android: [26, 34]
         tests: ${{ fromJSON(inputs.tests && '["named"]' || '["play", "plans"]') }}
+        kind: [android-tv]
+        include: ${{ fromJSON((!inputs.tests || inputs.tests == 'touch') && '[{"android":30,"tests":"touch","kind":"google_apis"}]' || '[]') }}
+        # Only the phone, when it is asked for alone.
+        exclude: ${{ fromJSON(inputs.tests == 'touch' && '[{"tests":"named"}]' || '[]') }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -81,9 +85,9 @@ jobs:
           export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
           mkdir -p "$ANDROID_AVD_HOME"
           tools="$ANDROID_HOME/cmdline-tools/latest/bin"
-          image="system-images;android-${{ matrix.android }};android-tv;x86"
+          image="system-images;android-${{ matrix.android }};${{ matrix.kind }};x86"
           yes | "$tools/sdkmanager" emulator platform-tools "$image" > /dev/null
-          echo no | "$tools/avdmanager" create avd -n tv -k "$image" -d tv_1080p
+          echo no | "$tools/avdmanager" create avd -n tv -k "$image" -d ${{ matrix.kind == 'android-tv' && 'tv_1080p' || 'pixel_5' }}
           # A remote has no letters, but the tests type. This keeps the keyboard off the screen.
           echo 'hw.keyboard=yes' >> "$ANDROID_AVD_HOME/tv.avd/config.ini"
           # Pausing a channel wants more room than it has by itself.
@@ -107,7 +111,7 @@ jobs:
           adb shell "wm size; wm density"
       - run: python3 android/test/run.py app-x86-release.apk pictures $TESTS
         env:
-          TESTS: ${{ inputs.tests || matrix.tests }}
+          TESTS: ${{ matrix.tests == 'named' && inputs.tests || matrix.tests }}
       - if: always()
         uses: actions/upload-artifact@v7
         with:
