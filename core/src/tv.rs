@@ -646,6 +646,11 @@ impl Tv {
         self.lib.nameless()
     }
 
+    /// The looking was cut short: it begins again at the next chance.
+    pub fn names_later(&mut self) {
+        self.names_tried = None;
+    }
+
     /// Takes the names that were found into use. `key` is the title that is chosen now: returns its
     /// row, or None if nothing has changed.
     pub fn take_names(&mut self, names: Names, key: &str) -> Option<usize> {

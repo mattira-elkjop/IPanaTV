@@ -192,6 +192,11 @@ fn answer(app: &mut App, what: &str, with: &[&str]) -> String {
         }
         // What to look for in the provider's lists: series that the playlist does not name. Or nothing.
         "nameless" => tv.nameless().map_or(String::new(), |w| serde_json::to_string(&w).unwrap_or_default()),
+        "rowOf" => tv.row_of(word(0)).map_or("-1".into(), |r| r.to_string()),
+        "namesLater" => {
+            tv.names_later();
+            String::new()
+        }
         // Looks for them in a worker of its own: the id of the playlist, and what to look for. Slow.
         "makeNames" => {
             store::keep_in(word(0).into());

@@ -1159,8 +1159,15 @@
     refreshing = true;
     Core.ask('findNames', keyHere()).then(function (n) {
       refreshing = false;
-      if (+n >= 0 && built && !settings && !menu) update(function () { return n; });
+      if (+n >= 0) named();
     });
+  }
+  function named() {
+    if (!built || settings || playing()) return;
+    if (menu) return void setTimeout(named, 2000);
+    // The chosen one keeps its place, unless its series has a name now.
+    var key = keyHere();
+    update(function () { return Core.ask('rowOf', key).then(function (n) { return +n < 0 ? here() : n; }); });
   }
   function refresh(more, asked) {
     if (refreshing) return;
@@ -1297,6 +1304,8 @@
         return (load ? Core.ask('take', p ? p.key : '') : Promise.resolve()).then(function () { return p ? Core.ask('played', p.key, at) : at; });
       }, function () { focus(settings ? list : focused === list || focused === guide || !focused ? shown() : focused); });
       share(2000);
+      // The search that made way for it goes on.
+      setTimeout(nameSeries, 3000);
     },
   };
   function played(s) {
@@ -1349,7 +1358,9 @@
           head.appendChild(el('h1', 'one', a[0]));
           head.appendChild(el('div', 'facts one', a[1]));
           if (a[4] !== '') head.appendChild(part(a[4] / 1000));
-          if (a[2]) head.appendChild(el('p', '', a[2]));
+          // What comes next is in the list below.
+          var text = coming.length ? a[2].split(/\n*Next\n/)[0] : a[2];
+          if (text) head.appendChild(el('p', '', text));
           if (coming.length) head.appendChild(el('h2', '', '', focused === left ? el('small', '', 'Right goes there') : null, el('span', '', 'Programmes')));
           if (a[3] && times < 20) tell(row, start, times + 1);
         });

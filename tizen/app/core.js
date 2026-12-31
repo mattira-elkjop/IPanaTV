@@ -570,7 +570,7 @@ function Engine(tell) {
     }
     if (waiting) return waiting.push(m);
     if (m.ask && m.ask[0] === 'findNames') return broken ? answer(m) : findNames(m);
-    if (m.ask && m.ask[0] === 'flow' && stopNames) stopNames();
+    if (m.ask && m.ask[0] === 'flow' && stopNames) { stopNames(); safely(function () { ask(['namesLater']); }); }
     // The long ones first fetch what they need, while others are answered.
     var long = m.ask && (m.ask[0] === 'fetch' ? 'list' : m.ask[0] === 'guide' && m.ask[1] === '1' ? 'guide' : '');
     if (!long || broken) return answer(m);

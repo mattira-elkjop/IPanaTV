@@ -7,7 +7,7 @@ Samsung TVs get most of what the Android TV app has. A TV with 1.26.0 fetches th
 - **The channel plays small beside the guide**, so you can go on looking. Press OK again for the full screen, without a new connection
 - **Press OK on a programme** to watch it, be reminded of it, or see it from the beginning if the provider keeps it
 - **Catch-up can be wound**: forward, back, and to live
-- **The list of channels over the picture**, with what is on now and next: press left, or the guide button
+- **Press left while a channel plays** to get back to the guide. The channel goes on beside it. From other lists, such as search results, the channels come over the picture, with what is on now and next
 - **Channel numbers** with the number buttons of the remote control
 - **Hold OK while something plays** for the whole menu: favourite, sleep timer, tracks and the rest
 - **Sleep timer**, also until the end of what plays

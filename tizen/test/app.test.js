@@ -53,6 +53,8 @@ const server = http.createServer((q, a) => {
   if (url === '/player_api.php') {
     const action = (/action=(\w+)/.exec(q.url) || [])[1] || '';
     apis.push(action);
+    // The first time it is slow, so that something plays before it ends.
+    if (action === 'get_series_info' && apis.filter((a) => a === action).length === 1) return setTimeout(() => give(types.json, JSON.stringify(lists(action))), 20000);
     return give(types.json, JSON.stringify(lists(action)));
   }
   if (/^\/(playlist|guide|logo|live|movie|series)/.test(url)) {
@@ -261,27 +263,17 @@ test('a number leads to its channel, and over the picture to the next one', asyn
   await see('Favourite');
   await shot('menu-playing');
   await key(BACK);
-  // The list over the picture, which goes on playing.
+  // Left leads to the guide, and the channel goes on beside it.
   const before = await page.run('played.length');
-  if (await page.run('document.querySelector("#player .pv-bar") !== null')) await key(BACK);
-  if (await page.run('Player.small')) throw new Error('it became small');
   await key(LEFT);
-  await see('Channel 4');
-  await see('Programme 2');
-  await sleep(500);
-  await shot('channels-playing');
-  if (await page.run('played.length') !== before) throw new Error('something else plays');
-  await keys(DOWN, OK);
-  await until('/\\/4.ts$/.test(played[played.length-1])');
-  await until('!Player.small');
-  await sleep(300);
+  await until(small);
+  await on('Channel 3');
+  if (await page.run('played.length') !== before) throw new Error('it was opened again');
   await key(413);
   await until('!Player.isOpen');
 });
 
 test('holding OK opens the menu, and makes a favourite', async () => {
-  await on('Channel 4');
-  await key(UP);
   await on('Channel 3');
   await key(OK, 800);
   await see('About this programme');
@@ -319,7 +311,8 @@ test('films have covers, and resume where they stopped', async () => {
   if (film !== '') await on(film.split(' (')[0].split(' 20')[0]);
 });
 
-test('a series without a name gets it from the provider, who is asked once', async () => {
+half = 'app';
+test('a series without a name gets it from the provider, also if something played meanwhile', async () => {
   await key(LEFT);
   await key(LEFT);
   await key(DOWN);
@@ -329,7 +322,43 @@ test('a series without a name gets it from the provider, who is asked once', asy
   const t = await text();
   if (/no series name/.test(t)) throw new Error('one is without a name: ' + t.slice(0, 500));
   await shot('series');
-  if (apis.filter((a) => a === 'get_series_categories').length !== 1) throw new Error('asked: ' + apis);
+  const times = apis.filter((a) => a === 'get_series_categories').length;
+  if (times !== 2) throw new Error('asked ' + times + ' times: ' + apis);
+});
+
+test('without the guide the channels come over the picture, with what is on next', async () => {
+  for (let n = 0; n < 6 && !(await page.run('document.querySelector("#lists").classList.contains("rails")')); n++) await key(LEFT);
+  await keys(UP, UP, UP, UP, UP);
+  await on('Search');
+  await key(OK);
+  await sleep(500);
+  await page.run('(function(){var i=document.querySelector("input#search,#search input,input");i.value="channel";i.dispatchEvent(new Event("input",{bubbles:true}))})();0');
+  await see('Channel 2');
+  await sleep(500);
+  await key(DOWN);
+  await on('Channel 1');
+  await key(OK);
+  await until('Player.isOpen && !Player.small');
+  await until('webapis.avplay.getState()==="PLAYING"');
+  await sleep(6000);
+  await key(LEFT);
+  await see('Right goes there');
+  await see('Programme 3');
+  await on('Channel 1');
+  await key(DOWN);
+  await sleep(700);
+  await shot('channels-playing');
+  if (/undefined|NaN/.test(await text())) throw new Error(await text());
+  await key(RIGHT);
+  await keys(DOWN, DOWN, OK);
+  await see('Remind me when it starts');
+  await key(BACK);
+  if (!await page.run('Player.isOpen && !Player.small')) throw new Error('it stopped');
+  await key(LEFT);
+  await keys(DOWN, OK);
+  await until('/\\/2.ts$/.test(played[played.length-1])');
+  await key(413);
+  await until('!Player.isOpen');
 });
 
 async function resumes() {
