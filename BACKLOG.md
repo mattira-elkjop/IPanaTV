@@ -7,6 +7,14 @@ Everything must keep to the rules in `CLAUDE.md`: private, light, and with nothi
 - **Reminders while the app is closed**: now they come only while it is open
 - **Recording to cloud drives, and every episode of a series**: see [the plan](#plan-for-recording). Recording at once and planned, to a folder, USB drive or network share, is built
 
+## Samsung TV
+Built in 1.23.0: the app (`tizen/`) and its installer in the phone app. Neither has met a real TV yet. In this order:
+- **On the owner's TV**: the sign-in and the installing, then the picture, subtitles inside films and episodes (SRT, ASS, PGS, DVB), sound tracks, resuming, changing channels quickly, one connection only, and an update that keeps the history. While something plays, **Technical details** tells all of it, to be photographed
+- **The TV key in the encrypted sync**, so that a lost phone doesn't cost the TV its history. `Keys.give` and `Keys.take` are there for it. Until then: **Save the TV key**
+- The TV guide along the time, the small picture beside the list, and skipping intros with times learned on other devices, through the sync
+- The installer in the app for Windows, for those without an Android phone
+- Samsung's public certificate in `android/app/src/main/assets/samsung` ends in June 2029
+
 ## When the app is more or less finished
 - **Easy to install on every device, from here alone**. No app stores to begin with: their tests and reviews are a lot of work. The README is rewritten for people who have never installed an app by hand:
   - At its top, one link for each device that always gets the newest file: Windows, Android TV, Android phones and tablets, and Samsung and LG TVs if there are versions for them
@@ -62,10 +70,9 @@ Room, which a stick or a Chromecast has very little of:
 In this order: 1. recording at once to a folder or USB drive (**built**, in `core/src/recorder.rs`), 2. the schedule with waking and warnings (**built**, in `core/src/schedule.rs`. Still to do: trying it on a real Chromecast, stick and PC, and the questions about a battery), 3. network shares (**built**, in `core/src/share.rs` and `core/src/place.rs`), 4. cloud drives. The schedule and the sums of room belong in the core, with tests that interrupt a recording in every way.
 
 ## Other devices
-Possible ports, not decided. Android has a plan. Tizen has been looked into, and comes after Android if at all:
+Built: Android and Samsung TVs. LG TVs run web apps too, so the screens of `tizen/` might serve them:
 - **Android**: first of all what plugs into a TV and can install an Android app: Chromecast with Google TV, Google TV Streamer, Nvidia Shield, and boxes and sticks with Android. Then phones and tablets
 - **Phones and tablets**: built, in the same APK as for the TV. Still to do: trying it on real ones, the TV guide along the time on a phone held upright, sound that goes on with the screen off, and buttons in the small window
-- **Tizen**: Samsung TVs. An Android stick in the TV gives the whole app without this work
 
 ### Plan for Android
 One repository with a shared core in Rust and two front ends: the Windows app as it is, and one in Kotlin for TV and phone. What is added to one app comes to the other too, wherever the system allows it.
