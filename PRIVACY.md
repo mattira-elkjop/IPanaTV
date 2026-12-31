@@ -30,7 +30,7 @@ Android TV can show a QR code, so that you can type a link, login, key or passwo
 ## Putting IPanaTV on a Samsung TV
 The app for Android phones and tablets can do this over your home network. It only starts when you choose it.
 
-- **The sign-in** is on Samsung's own page in your browser. The app never sees your password. It gets an access from Samsung, uses it once to ask for your certificates, and does not save it.
+- **The sign-in** is on Samsung's own page. It opens in your browser, where the app can't see what you type, or inside the app if you choose that. The app doesn't read or keep your password. It gets an access from Samsung, uses it once to ask for your certificates, and does not save it.
 - **What Samsung receives** for the certificates: your account's number, your email address, and the number of each TV that you install on. Samsung puts the email address and the numbers into a certificate, which goes to the TV as a part of the app.
 - **What stays on your phone**, encrypted: the key made for your TV with its certificates, and the name, address and number of each TV. The key leaves the phone only in a file that you save, encrypted with your password.
 - **In your network**, the app looks for Samsung TVs only when you tell it to.

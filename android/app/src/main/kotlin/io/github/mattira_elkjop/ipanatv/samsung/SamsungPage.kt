@@ -83,9 +83,9 @@ class SamsungPage(private val activity: Activity, private val room: Room) {
                 if (renew) "3. Renew and update on the TV" else if (there) "3. Update on the TV" else "3. Install on the TV",
                 if (there) "Version ${tv?.version}" else "",
                 if (renew) "Makes a new certificate and keeps the TV's watch history. You sign in to Samsung once more."
-                else if (there) "Keeps the watch history on the TV." else "You sign in to Samsung in the browser once. A free account is enough.",
-                "A Samsung TV only takes apps that are signed for it. IPanaTV asks Samsung for a certificate of your own, which lasts about a year. For that you sign in on Samsung's page in your browser. " +
-                    "IPanaTV never sees your password, and forgets the sign-in when the certificate is there. Samsung learns the number of your TV and puts your email address into the certificate. The app comes from the project's page on GitHub.",
+                else if (there) "Keeps the watch history on the TV." else "You sign in to Samsung once. A free account is enough.",
+                "A Samsung TV only takes apps that are signed for it. IPanaTV asks Samsung for a certificate of your own, which lasts about a year. For that you sign in on Samsung's own page. " +
+                    "IPanaTV doesn't read or keep your password, and forgets the sign-in when the certificate is there. Samsung learns the number of your TV and puts your email address into the certificate. The app comes from the project's page on GitHub.",
             ) { fromProject() },
             Setting("Samsung sign-in opens in", if (inside) "IPanaTV" else "Your browser", "Change this if the browser doesn't lead back to IPanaTV after the sign-in.",
                 "Your browser is the safer choice, because IPanaTV can't see what you type there. Some browsers don't let Samsung's page lead back to IPanaTV. Then the page can open inside IPanaTV instead. It is still Samsung's own page, IPanaTV doesn't read or keep your password, and what the page saves is deleted afterwards.") { inside = !inside; room.again() },

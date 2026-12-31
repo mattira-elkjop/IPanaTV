@@ -1,6 +1,6 @@
 # IPanaTV
 
-A light IPTV player for Windows 10 and 11 (64-bit), Android TV, and Android phones and tablets. The VLC engine is included, so nothing else needs to be installed.
+A light IPTV player for Windows 10 and 11 (64-bit), Android TV, Android phones and tablets, and Samsung TVs from 2020 or newer. Nothing else needs to be installed for playing.
 
 > **IPanaTV is only a player.** It includes no channels, films, playlists or other content, and it is not connected to or working with any IPTV provider. You add your own playlist, from a provider whose content you have the right to watch.
 
@@ -65,6 +65,9 @@ Download `IPanaTV-<version>.zip` from the [latest release](https://github.com/ma
 For Android TV, Google TV, and Android phones and tablets the app is on the same page, `IPanaTV-TV-<version>.apk`: one file for all of them. See [its notes](android/README.md).
 
 The app tells when there is a new version and installs it if you want, also automatically after you close it.
+
+### Samsung TV (from 2020 or newer)
+An Android phone or tablet puts it on the TV: in IPanaTV there, open **Settings**, **Samsung TV** and follow the three steps. You need a free Samsung account, and both have to be in the same network. This version is new and has less than the others: no recording, no pausing of live TV and no skipping of intros.
 
 ### "Windows protected your PC"
 Windows shows this the first time you start a downloaded program that has no paid signature. To open it anyway, choose **More info**, then **Run anyway**.

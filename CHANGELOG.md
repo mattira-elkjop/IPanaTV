@@ -1,5 +1,19 @@
 # Changes
 
+## 1.23.0
+
+- **IPanaTV for Samsung TVs from 2020 or newer**, put there by your Android phone or tablet. This is the first version, and it has not been tried on many TVs yet
+  - It has live TV with what is on, movies, series, search, favourites, categories, resuming, audio tracks, subtitles, playback speed and the same settings and colours
+  - It shares watch history, favourites and settings with your other devices through Google Drive, if you turn it on
+  - **Get it from your phone** brings your playlists and history to the TV without typing
+  - Not in it yet: the TV guide along the time, the small picture beside the list, skipping intros, and what a web app on a TV can't do: recording and pausing live TV
+
+On Android phones and tablets also:
+- **Samsung TV** in the settings: puts the app on the TV in three steps, over your home network. You need a free Samsung account, and the TV's developer mode
+  - Your phone makes a key and a certificate of your own for the TV. The certificate lasts about a year: IPanaTV on the phone and on the TV reminds you a month before, and renewing keeps the history
+  - Updates go the same way, and keep what is on the TV
+  - **Save the TV key** keeps it in a file with a password, for a new phone
+
 ## 1.22.0
 
 - **Clearer texts everywhere**: settings, menus, questions and messages are rewritten in shorter, everyday words, and the same thing has the same name in every app

@@ -142,7 +142,7 @@ jobs:
             printf %s "$KEY" | base64 -d > "$RUNNER_TEMP/key.p12"
             export IPANATV_KEY="$RUNNER_TEMP/key.p12"
           fi
-          JAVA_HOME="$JAVA_HOME_21_X64" "$RUNNER_TEMP/gradle-9.9.4/bin/gradle" assembleRelease
+          JAVA_HOME="$JAVA_HOME_21_X64" "$RUNNER_TEMP/gradle-9.9.4/bin/gradle" testDebugUnitTest assembleRelease
           rm -f "$RUNNER_TEMP/key.p12"
       # An app with another key would not install over the one that people have.
       - env:
