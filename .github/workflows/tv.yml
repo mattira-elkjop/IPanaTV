@@ -15,7 +15,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: tv-${{ github.ref }}
+  group: tv-${{ github.ref }}-${{ inputs.tests }}
   cancel-in-progress: true
 jobs:
   app:
