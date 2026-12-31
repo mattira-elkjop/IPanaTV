@@ -632,7 +632,7 @@ class MainActivity : Activity(), Around {
             guide = Timeline(context, look, ::drawChannel).apply { visibility = View.GONE }
             phoneSlot = FrameLayout(this@MainActivity)
             empty = label("", 17f, look.muted).apply { setPadding(px(8), px(10), 0, 0); visibility = View.GONE }
-            purpose = label("", 14.5f, look.muted).apply { setPadding(px(14), px(6), px(14), px(2)); setLines(2); ellipsize = android.text.TextUtils.TruncateAt.END; visibility = View.GONE }
+            purpose = label("", 16f, look.muted).apply { setPadding(px(14), px(6), px(14), px(2)); setLines(2); ellipsize = android.text.TextUtils.TruncateAt.END; visibility = View.GONE }
             star = starButton()
             head = label("", 21f).apply { setPadding(px(10), px(10), px(10), px(10)); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END; setOnClickListener { headed() } }
             stage = View(context)
@@ -718,7 +718,7 @@ class MainActivity : Activity(), Around {
         list.press = { n -> if (settings != null) settings?.getOrNull(n)?.press?.invoke() else if (narrow && player?.small == true && plays(n)) toFront() else row(n)?.let { r -> later({ Core.press(n, r.key) }) { act(it) } } }
         list.hold = { n ->
             val more = settings?.getOrNull(n)?.more ?: ""
-            if (more.isEmpty()) openMenu(if (settings == null) row(n) else null, -1) else hint(more, 25_000)
+            if (more.isEmpty()) openMenu(if (settings == null) row(n) else null, -1) else { hint(more, 60_000); explained = hint }
         }
         list.edge = { if (it < 0) side.requestFocus() else if (settings == null) toStar() }
         list.moved = ::moved
@@ -1592,8 +1592,9 @@ class MainActivity : Activity(), Around {
             setPadding(px(20), px(12), px(20), px(12))
             background = box(look.raised, look.accentLine)
         }
+        view.setOnClickListener { root.removeView(it) }
         hint = view
-        root.addView(view, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = px(44) })
+        root.addView(view, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { setMargins(px(20), 0, px(20), px(44)) })
         main.postDelayed({ if (view.isAttachedToWindow) root.removeView(view) }, time)
     }
 
@@ -1803,8 +1804,13 @@ class MainActivity : Activity(), Around {
         hinted()
     }
 
+    /** What a setting has told when it was held. It goes with the next move. */
+    private var explained: View? = null
+
     /** What the chosen setting is for, below the list. By touch it stands below each of them. */
     private fun hinted() {
+        explained?.let { root.removeView(it) }
+        explained = null
         val lines = settings
         purpose.visibility = if (lines == null || touch) View.GONE else View.VISIBLE
         purpose.text = if (list.isFocused) lines?.getOrNull(list.at)?.help ?: "" else ""
