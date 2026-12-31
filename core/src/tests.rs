@@ -3095,11 +3095,15 @@ fn devices_share_what_was_done(dir: &std::path::Path) {
     tv.toggle_favourite("tv/live/11", "Eleven");
     tv.settings.skip_intro = !tv.settings.skip_intro;
     let intro = tv.settings.skip_intro;
+    // How it looks belongs to each device.
+    (pc.settings.background, pc.settings.accent) = ([1, 2, 3], [4, 5, 6]);
+    (tv.settings.background, tv.settings.accent) = ([7, 8, 9], [10, 11, 12]);
     synced(&mut a, &mut tv);
     at(&mut pc, "live/13", 0, now);
     pc.settings.next_episode = true;
     synced(&mut b, &mut pc);
     assert_eq!((position(&pc, "movie/7"), pc.picks.0["pc"].favourites.len(), pc.settings.skip_intro), (None, 1, intro));
+    assert_eq!((pc.settings.background, tv.settings.background, pc.settings.accent, tv.settings.accent), ([1, 2, 3], [7, 8, 9], [4, 5, 6], [10, 11, 12]));
     assert!(position(&pc, "live/13").is_some() && position(&tv, "movie/7").is_none());
     synced(&mut a, &mut tv);
     assert!(position(&tv, "live/13").is_some() && position(&tv, "movie/7").is_none());

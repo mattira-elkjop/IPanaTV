@@ -1107,7 +1107,8 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             }
             val shown = until > now() || paused || message.isNotEmpty() || after > 0
             if (!shown || swipe != Swipe.NONE) return
-            val (x, y) = width / 2f to height * 0.42f
+            // Above the bar, however much that has to tell.
+            val (x, y) = width / 2f to minOf(height * 0.45f, (height - words.covered) * 0.62f)
             round(c, Icon.BACK, 40 * dp, 40 * dp, 24 * dp) { around.back(after > 0) }
             if (after > 0) return
             round(c, Icon.MORE, width - 40 * dp, 40 * dp, 24 * dp) { around.menu(p) }
@@ -1137,16 +1138,16 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             val on = now.takeIf { !timed }
             // A finger finds the buttons without going to them.
             val choosing = button >= 0 || touch
-            if (touch) buttons = actions(p).filter { it.first != "More" && it.first != "Next episode" && it.first != "Earlier episode" }
+            if (touch) buttons = actions(p).filter { it.first != "More" && it.first != "Next episode" && it.first != "Earlier episode" && it.first != skip?.name }
             val aired = aired(p)
             // What a channel shows is told here, too, so that nobody has to look for it.
-            val told = if (p.live && on != null && on.text.isNotEmpty()) look.high(width - 80 * dp, on.text, 15f, 3) + 14 * dp else 0f
-            val high = (if (choosing) 158 else if (p.live && on != null) 142 else 112) * dp + told
+            val told = if (p.live && on != null && on.text.isNotEmpty()) look.high(width - 80 * dp, on.text, 15f, if (touch) 2 else 3) + 14 * dp else 0f
+            val high = (if (touch && buttons.isEmpty() && say.isEmpty()) (if (p.live && on != null) 82 else 78) else if (choosing) 158 else if (p.live && on != null) 142 else 112) * dp + told
             words.covered = if (shown && after == 0L) high else 0f
             if (after > 0) return end(c, p, time)
             val offer = skip
             if (offer?.new == true && button < 0) {
-                val bottom = height - if (shown) 130 * dp else 40 * dp
+                val bottom = height - if (!shown) 40 * dp else if (touch) high + 12 * dp else 130 * dp
                 val say = if (touch) offer.name else "${offer.name}: press OK"
                 box.set(width - 76 * dp - look.width(say, 17f, true), bottom - 46 * dp, width - 40 * dp, bottom)
                 look.fill(c, box, look.accent)
@@ -1183,7 +1184,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
                 y += 28 * dp
                 look.text(c, side, y, width - 2 * side, on.facts, 15f, 0xFFC8C9CB.toInt())
                 look.progress(c, side, y + 20 * dp, width - side, on.part, look.glow, 0xFF4A4A4E.toInt(), 4f)
-                if (told > 0) look.lines(c, side, y + 34 * dp, width - 2 * side, on.text, 15f, WHITE, 3)
+                if (told > 0) look.lines(c, side, y + 34 * dp, width - 2 * side, on.text, 15f, WHITE, if (touch) 2 else 3)
                 y += told
             } else if (k != null && timed) {
                 look.progress(c, side, y + 24 * dp, width - side, ((if (target >= 0) target else position) - k.oldest) / maxOf(1, k.length - k.oldest).toFloat(), look.glow, 0xFF4A4A4E.toInt(), 4f)

@@ -115,9 +115,9 @@ fn read<T: DeserializeOwned>(text: &str) -> Option<T> {
     serde_json::from_str(text).ok()
 }
 
-/// Settings that suit every device. Sizes, layouts and buffers belong to the one they were chosen on,
+/// Settings that suit every device. How the app looks (colours, sizes, layouts) and buffers belong to the one they were chosen on,
 /// and so does the PIN and whatever asks other services.
-const SHARED: [&str; 17] = ["background", "accent", "subtitle", "audio", "images", "refresh_hours", "next_episode", "skip_intro", "sort", "descending", "loved", "descriptions", "tidy_names", "hide_new", "recent", "numbers", "guide_shift"];
+const SHARED: [&str; 15] = ["subtitle", "audio", "images", "refresh_hours", "next_episode", "skip_intro", "sort", "descending", "loved", "descriptions", "tidy_names", "hide_new", "recent", "numbers", "guide_shift"];
 
 fn settings_of(s: &Settings) -> BTreeMap<String, String> {
     let all = serde_json::to_value(s).unwrap_or_default();

@@ -611,7 +611,7 @@ def test_touch_playlist():
     begin()
     see('Your playlist')
     lying(False)
-    tap('Playlist link')
+    # The field for the link has been chosen already, and its hint is too faint to read.
     sh(f"input text '{provider.HOST}/list.m3u'")
     time.sleep(1)
     tap('Open')
@@ -623,6 +623,10 @@ def test_touch_playlist():
 
 def test_touch_channel():
     tap('Steady One')
+    # First above the list, and over the whole screen when it is touched.
+    say(f'above the list at second {plays()}')
+    see('Steady Two')
+    part(0.5, 0.15)
     lying()
     plays()
     part(0.5, 0.15)

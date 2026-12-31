@@ -10,6 +10,8 @@
   - The player shows how far behind live you are, and has **Go to live**
   - It takes no second connection, also while the channel is being recorded. What was kept is deleted when you leave the channel, or at the next start after a crash
 
+- **Colours are chosen for each device** and are no longer synced or part of a backup, like the size of texts already. Each device keeps the colours that it has now
+
 On Android also:
 - All of this is here too. With it turned on, OK shows the bar first and pauses when it is pressed again, and left and right go back and forward
 - **Pages for phones and tablets**, in the same app: the sections at the bottom of a phone, the categories behind the name at the top, and the picture above the list. A tablet looks like the TV and the PC
