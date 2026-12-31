@@ -38,14 +38,14 @@ var Safe = (function () {
     try {
       var head = JSON.parse(new TextDecoder().decode(bytes.slice(0, end))), at = end + 1;
       if (sum(bytes, at) !== head.sum || bytes.length - at !== head.size) return null;
-      return { count: head.count, files: head.files.map(function (f) { at += f.size; return { path: f.path, time: f.time, data: bytes.slice(at - f.size, at) }; }) };
+      return { count: head.count, files: head.files.map(function (f) { at += f.size; return { path: f.path, time: f.time, n: f.n, data: bytes.slice(at - f.size, at) }; }) };
     } catch (e) { return null; }
   }
   function pack() {
     var names = Object.keys(held), size = 0, at = 0;
     names.forEach(function (n) { size += held[n].data.length; });
     var all = new Uint8Array(size);
-    var files = names.map(function (n) { all.set(held[n].data, at); at += held[n].data.length; return { path: n, time: held[n].time, size: held[n].data.length }; });
+    var files = names.map(function (n) { all.set(held[n].data, at); at += held[n].data.length; return { path: n, time: held[n].time, n: held[n].n, size: held[n].data.length }; });
     var head = new TextEncoder().encode(JSON.stringify({ count: ++count, sum: sum(all, 0), size: size, files: files }) + '\n');
     var whole = new Uint8Array(head.length + size);
     whole.set(head);

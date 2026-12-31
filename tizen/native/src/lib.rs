@@ -362,9 +362,11 @@ fn answer(app: &mut App, what: &str, with: &[&str]) -> String {
             None => String::new(),
         },
         // The address of a missing cover, "0" if there surely is none, or nothing if it could not be asked.
-        "find" => match ipanatv_core::finder::About::from_text(word(0)).zip(tv.finds()).map(|(a, key)| ipanatv_core::finder::find_and_keep(&a, &key)) {
-            Some(Ok(Some(link))) => link,
-            Some(Ok(None)) => "0".into(),
+        "find" => match ipanatv_core::finder::About::from_text(word(0)).zip(tv.finds()).map(|(a, key)| aside::attempt(word(0), || ipanatv_core::finder::find_and_keep(&a, &key))) {
+            Some(Some(Ok(Some(link)))) => link,
+            Some(Some(Ok(None))) => "0".into(),
+            // It is on its way, and `core.js` asks again when it is there.
+            Some(None) => "\u{1d}".into(),
             _ => String::new(),
         },
         "askPin" => { tv.ask_pin(); String::new() }

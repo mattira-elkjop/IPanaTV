@@ -1932,9 +1932,11 @@ class MainActivity : Activity(), Around {
 
     private var menu: View? = null
     private var earlier: View? = null
+    /** Opens the menu again that led to the next one, while a line of it is carried out. */
+    private var from: (() -> Unit)? = null
 
     /** What can be done with a title or a category, and below that the way to every place. */
-    private fun openMenu(row: Row?, sideRow: Int, playing: Play? = null) {
+    private fun openMenu(row: Row?, sideRow: Int, playing: Play? = null, line: Int = 0) {
         if (menu != null) return
         val at = here
         val key = playing?.key ?: row?.key ?: ""
@@ -1956,7 +1958,7 @@ class MainActivity : Activity(), Around {
                 if (player != null) Entry("Stop playing") { closePlayer(false) } else null,
             )
             val new = updates.found?.takeIf { playing == null }?.let { listOf(Entry("Install IPanaTV ${it.name}") { updates.install() }) } ?: listOf()
-            showMenu(name, new + (if (playing != null) player?.entries() ?: listOf() else listOf()) + offerEntries(offers, at) + more, places)
+            showMenu(name, new + (if (playing != null) player?.entries() ?: listOf() else listOf()) + offerEntries(offers, at) + more, places, line) { openMenu(row, sideRow, playing, it) }
         }
     }
 
@@ -1966,19 +1968,20 @@ class MainActivity : Activity(), Around {
         val icon = when (whole.first()) { '☆' -> Icon.STAR; '★' -> Icon.STAR_FULL; else -> null }
         val name = if (icon == null) whole else whole.drop(1).trim()
         Entry(name, icon, more.isNotEmpty(), icon == Icon.STAR_FULL) {
+            val back = from
             later({ Core.choose(n, at) }) {
                 // Ticking a word leaves the menu as it is, with the same line chosen.
-                if (it[0] == MENU && (whole.startsWith("+  ") || whole.startsWith("✓  "))) more("Follow events like this", at, n + 1)
-                else handle(it, name, at)
+                if (it[0] == MENU && (whole.startsWith("+  ") || whole.startsWith("✓  "))) more("Follow events like this", at, n + 1, back)
+                else handle(it, name, at, back)
             }
         }
     }
 
     /** Goes on after a choice in a menu, or after something was typed. */
-    private fun handle(then: IntArray, name: String, at: Int) {
+    private fun handle(then: IntArray, name: String, at: Int, back: (() -> Unit)? = null) {
         val playing = player?.play?.takeIf { watching }
         when {
-            then[0] == MENU -> more(name.ifEmpty { "Found" }, at)
+            then[0] == MENU -> more(name.ifEmpty { "Found" }, at, 0, back)
             then[0] == ASK -> question(at)
             playing != null && then[0] == LISTS -> {
                 if (name.startsWith("Remind")) hint("You will be reminded a minute before", 4000)
@@ -1996,12 +1999,17 @@ class MainActivity : Activity(), Around {
     }
 
     /** The menu that the core has ready, with what is chosen now marked. */
-    private fun more(name: String, at: Int, line: Int = 0) = later({ Core.more() }) { offers -> showMenu(name, offerEntries(offers, at), listOf(), if (line == 0 && offers.any { it.startsWith("+  ") }) 2 else line) }
+    private fun more(name: String, at: Int, line: Int = 0, back: (() -> Unit)? = null) = later({ Core.more() }) { offers ->
+        from = back
+        showMenu(name, offerEntries(offers, at), listOf(), if (line == 0 && offers.any { it.startsWith("+  ") }) 2 else line)
+        from = null
+    }
 
-    /** `line` is the one to choose, or 0 for what is on now. */
-    private fun showMenu(name: String, offers: List<Entry>, places: List<Entry>, line: Int = 0) {
+    /** `line` is the one to choose, or 0 for what is on now. `again` opens this menu once more, at a line of it. */
+    private fun showMenu(name: String, offers: List<Entry>, places: List<Entry>, line: Int = 0, again: ((Int) -> Unit)? = null) {
         if (!built && !guest) return
         val before = earlier ?: currentFocus
+        val back = from
         closeMenu()
         earlier = before
         val all = listOf(Entry(name, press = null)) + offers + (if (offers.isEmpty() || places.isEmpty()) listOf() else listOf(Entry("", press = null))) + places
@@ -2010,9 +2018,15 @@ class MainActivity : Activity(), Around {
         lines.say = { all[it].name }
         lines.press = { n ->
             closeMenu()
+            from = again?.let { { it(n) } } ?: back
             all[n].press?.invoke()
+            from = null
         }
-        lines.edge = { if (it > 0) closeMenu() }
+        // Right goes where the arrow points, and left goes back.
+        lines.edge = {
+            if (it > 0) { if (all[lines.at].more) lines.press(lines.at) else closeMenu() }
+            else if (back != null) { closeMenu(); back() }
+        }
         lines.fill(all.size, if (line in 1 until all.size) line else all.indexOfFirst { it.on && it.icon != Icon.STAR_FULL || it.name.startsWith("✓") }.takeIf { it > 0 && (offers.isEmpty() || places.isEmpty()) } ?: 1)
         menu = FrameLayout(this).apply {
             setBackgroundColor(0x99000000.toInt())

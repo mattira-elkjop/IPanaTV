@@ -289,7 +289,7 @@ impl Asker {
         let told = self.told(ask, quiet);
         complete(told, ask.looks, || {
             let (about, key) = (ask.about.as_ref()?, key?);
-            std::thread::sleep(Duration::from_millis(600));
+            aside::pause(Duration::from_millis(600));
             finder::find_plot(about, key).ok().map(Option::unwrap_or_default)
         })
     }
@@ -344,6 +344,7 @@ fn fresh(info: &Info, ask: &Ask, path: &std::path::Path) -> bool {
     }
 }
 
+#[derive(Clone)]
 struct Job {
     ask: Ask,
     account: Account,
@@ -389,6 +390,7 @@ impl Infos {
                 Some(i) if fresh(&i, &job.ask, &path) => State::Known(i.into()),
                 had if job.saved => State::Unknown(had.map(Arc::new)),
                 had => match asker.ask(&job.ask, job.quiet, job.find.as_deref()) {
+                    _ if aside::unanswered() => return true,
                     Some(i) => {
                         if i.to_keep() {
                             save(&path, &i);

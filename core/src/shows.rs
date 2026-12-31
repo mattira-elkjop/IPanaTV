@@ -161,8 +161,14 @@ const EPISODES: [&str; 9] = ["e", "ep", "episode", "folge", "episodio", "avsnitt
 
 /// Some providers type the letter O for a zero: "SO1E06", or "SO1 EO6". Returns the word in lower
 /// case, put right. The length stays the same.
-fn with_zeros(word: &str) -> String {
-    let lower = word.to_ascii_lowercase();
+fn with_zeros(word: &str, lower: &mut String) {
+    lower.clear();
+    lower.push_str(word);
+    lower.make_ascii_lowercase();
+    // Most words are something else.
+    if !lower.contains('o') || !lower.starts_with(['s', 'e']) {
+        return;
+    }
     let digits = |s: &str| s.bytes().any(|b| b.is_ascii_digit()) && s.bytes().all(|b| b.is_ascii_digit() || b == b'o');
     let ok = match lower.strip_prefix('s') {
         // Both numbers must have a real digit, so no ordinary word is meant.
@@ -172,34 +178,42 @@ fn with_zeros(word: &str) -> String {
         },
         None => lower.strip_prefix('e').is_some_and(|e| digits(e.strip_prefix('p').unwrap_or(e))),
     };
-    if ok && lower.contains('o') { lower.replace('o', "0") } else { lower }
+    if ok {
+        *lower = lower.replace('o', "0");
+    }
 }
 
 /// "S01E02", "S01 E02", "1x02", "Season 1 Episode 2" or "EP02" somewhere in a title.
 pub fn place(title: &str) -> Option<Place> {
+    // Every way to tell it has a digit.
+    if !title.bytes().any(|b| b.is_ascii_digit()) {
+        return None;
+    }
     let number = |s: &str, max: usize| (!s.is_empty() && s.len() <= max && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse::<u16>().ok()).flatten();
     // "02", and also the first of "02E03".
     let leading = |s: &str| number(&s[..s.bytes().position(|b| !b.is_ascii_digit()).unwrap_or(s.len())], 4);
     // "S01" or "E02": the letters and the number after them.
-    let split = |w: &str| {
+    fn split(w: &str) -> Option<(&str, usize)> {
         let at = w.bytes().position(|b| b.is_ascii_digit())?;
-        Some((w[..at].to_string(), at))
-    };
+        Some((&w[..at], at))
+    }
     let start = |w: &str| w.as_ptr() as usize - title.as_ptr() as usize;
     let words: Vec<&str> = title.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
     let mut season: Option<(usize, u16)> = None;
     let mut weak = None;
     let mut n = 0;
+    let mut lower = String::new();
     while n < words.len() {
         let (w, next) = (words[n], words.get(n + 1).copied().unwrap_or(""));
-        let lower = with_zeros(w);
+        with_zeros(w, &mut lower);
+        let lower = lower.as_str();
         // 1x02
         if let Some((a, b)) = lower.split_once('x')
             && let (Some(s), Some(e), 2..=3) = (number(a, 2), number(b, 3), b.len())
         {
             return Some(Place { name_end: start(w), season: s, number: e, sure: true });
         }
-        if let Some((letters, at)) = split(&lower) {
+        if let Some((letters, at)) = split(lower) {
             let rest = &lower[at..];
             if letters == "s" {
                 // S01E02, S01EP02
@@ -223,13 +237,13 @@ pub fn place(title: &str) -> Option<Place> {
                     weak = weak.or(Some(Place { name_end: start(w), season: 1, number: e, sure: false }));
                 }
             }
-        } else if SEASONS.contains(&lower.as_str()) && n > 0 || SEASONS[..7].contains(&lower.as_str()) {
+        } else if SEASONS.contains(&lower) && n > 0 || SEASONS[..7].contains(&lower) {
             if let Some(s) = number(next, 3) {
                 season = Some((start(w), s));
                 n += 2;
                 continue;
             }
-        } else if EPISODES.contains(&lower.as_str())
+        } else if EPISODES.contains(&lower)
             && let Some(e) = number(next, 4)
         {
             if let Some((at, s)) = season {
@@ -267,7 +281,12 @@ pub fn place_code(season: u16, number: u16) -> String {
 
 /// The show's name in an episode's title. Empty if the title has none.
 pub fn name(title: &str) -> &str {
-    place(title).map_or(title, |p| &title[..p.name_end]).trim_matches([' ', '-', '–', '—', ':', '|', '.', ',', '(', '[', '_'])
+    name_by(title, place(title))
+}
+
+/// The same, with its place known already.
+fn name_by(title: &str, place: Option<Place>) -> &str {
+    place.map_or(title, |p| &title[..p.name_end]).trim_matches([' ', '-', '–', '—', ':', '|', '.', ',', '(', '[', '_'])
 }
 
 /// The episode's own name in "Alex - S01E02 - The Key", or nothing.
@@ -283,7 +302,7 @@ pub fn episode_name(title: &str) -> &str {
 
 /// An episode whose title does not say which show it is from.
 pub fn nameless(title: &str) -> bool {
-    place(title).is_some() && name(title).is_empty()
+    place(title).is_some_and(|p| name_by(title, Some(p)).is_empty())
 }
 
 /// Letters and digits in lower case, to compare names that are written differently.
@@ -417,7 +436,7 @@ pub fn collect<'a>(episodes: impl Iterator<Item = Title<'a>>) -> (Vec<Show>, Vec
         let title = full.unwrap_or(title);
         let p = place(title);
         let (season, number) = p.map_or((1, 0), |p| (p.season, p.number));
-        let own = name(title);
+        let own = name_by(title, p);
         let show = if own.is_empty() {
             // Nameless ones belong together while they follow each other and the numbers go up.
             match last.get(&group) {

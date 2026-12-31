@@ -14,7 +14,8 @@ Built in 1.23.0: the app (`tizen/`) and its installer in the phone app. Neither 
 - **Try the updating of the Samsung app on a real TV** (built in 1.26.0): whether it runs scripts that were not in the package. Settings, About says so if it doesn't. Then the phone goes on installing the updates
 - **The TV key in the encrypted sync**, so that a lost phone doesn't cost the TV its history. `Keys.give` and `Keys.take` are there for it. Until then: **Save the TV key**
 - Skipping intros with times learned on other devices, through the sync. The TV's own player doesn't tell how loud the sound is, so the TV can't learn them itself
-- **Try the small picture beside the guide on a real TV** (built in 1.27.0): how fast it changes between small and full screen
+- **The small picture beside the guide**: on a projector from 2022 it stayed black when a channel came from the full screen, with the sound going on. 1.28.0 places it in another way, which only a real TV can prove. If it still stays black: does it also when the channel starts small? If not, open the channel again when it shrinks
+- **The key of the sync password** is worked out by the core, once for every new device that shares. On a slow TV everything stands still meanwhile, maybe for a minute. The web engine can do it beside that, as it does for a backup (`know`)
 - Not possible with the TV's own player: recording and pausing live TV without a second connection, speeds between the whole steps, moving sound or subtitles in time, a volume for each channel, and matching the refresh rate
 - The installer in the app for Windows, for those without an Android phone
 - Samsung's public certificate in `android/app/src/main/assets/samsung` ends in June 2029
@@ -85,7 +86,7 @@ In this order:
 2. **Trial on real devices**, above all the slowest, such as a Chromecast with Google TV: a small APK that opens a playlist and plays a channel, to settle speed, memory and the engine before any screens are made
 3. **TV screens** for a remote control, then the phone layout. In steps, with a version to try after each:
    - Built: lists and covers, series with all seasons, the menu when OK is held, favourites, watch history, resuming, search, TV guide, descriptions, sorting and filters, names for series without one, settings with the size of everything, categories sorted by the app or by hand, and updates inside the app. The player has the choice of sound and subtitles, skip intro, next episode, sleep timer and the list of channels over the picture
-   - Next: decide after longer use whether VLC is worth its size
+   - Next: the owner has not missed VLC and would drop it. It is about 22 of the 27 MB of the app. Before that, find out what only VLC plays (Dolby and DTS sound on devices that can't decode it, moving sound and subtitles in time) and whether Media3 can get it another way
 4. **Moving history and favourites** between devices with the backup file (built)
 
 Keeping the two apps in step:

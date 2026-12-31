@@ -1,5 +1,5 @@
 /* Tries the whole app for Samsung TVs with a pretend TV and a pretend provider, whose channels are made up:
- *   tizen/build.sh && node tizen/test/app.test.js [--old=<chrome of Chromium 69>] [--shots=<folder>] [part of a test's name]
+ *   tizen/build.sh && node tizen/test/app.test.js [--old=<chrome of Chromium 69>] [--shots=<folder>] [part of the names of tests, or a pattern]
  * `app` or `updates` instead of a name runs that half, so that both can run at the same time. */
 'use strict';
 const fs = require('fs');
@@ -19,6 +19,8 @@ let moved = false, asking = false, wiki = 0; // how often a public database was 
 let cores = 0; // how often a worker has fetched the core
 const apis = []; // what the provider's own lists were asked
 let down = false, channels = 40;
+let drag = 0; // so many milliseconds a public database takes
+let shut = false; // whether the database of the TV refuses everything
 const logo = '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="70"><rect width="120" height="70" rx="12" fill="#4aa3df"/></svg>';
 function time(t) { return new Date(t).toISOString().replace(/[-:T]/g, '').slice(0, 14) + ' +0000'; }
 function playlist(port) {
@@ -71,7 +73,8 @@ const server = http.createServer((q, a) => {
     // The first is asked for its text too, because it is the chosen one.
     if (film > 1 || !asking) wiki++;
     // The second has none, and the address of the third is gone at first.
-    return give(types.json, JSON.stringify({ query: { pages: film === 2 ? [] : [{ index: 1, title: 'Lone ' + film, description: '201' + film + ' film', thumbnail: { source: base + (film === 3 && !moved ? 'gone' : 'logo') + '.svg?' + film }, extract: 'About it.' }] } }));
+    const found = JSON.stringify({ query: { pages: film === 2 ? [] : [{ index: 1, title: 'Lone ' + film, description: '201' + film + ' film', thumbnail: { source: base + (film === 3 && !moved ? 'gone' : 'logo') + '.svg?' + film }, extract: 'About it.' }] } });
+    return void setTimeout(() => give(types.json, found), drag);
   }
   if (url === '/latest.json') { if (newest) return give(types.json, JSON.stringify(newest)); a.writeHead(404); return a.end(); }
   if (url === '/update.bin') {
@@ -112,12 +115,17 @@ function offer(version, bytes, more) {
   update = bytes;
   newest = { version, link: base + 'IPanaTV.wgt', update: Object.assign({ link: base + 'update.bin', sha256: crypto.createHash('sha256').update(bytes).digest('hex'), size: bytes.length, needs: 1 }, more) };
 }
+function swapped(s, from, to) {
+  if (!s.includes(from)) throw new Error('"' + from + '" is not there');
+  return s.replace(from, to);
+}
 // The app as the tests need it: it looks for updates here, and when it is told to.
 function served(name, bytes) {
   if (!/^(index.html|starter.js|app.js|core.js)$/.test(name)) return bytes;
   let s = bytes.toString();
   if (name === 'index.html' && installed) s = s.replace(/data-version=".*?"/, 'data-version="' + installed + '"');
   if (name === 'starter.js') s = s.replace(/KEY = '.*?'/, "KEY = '" + publicKey.export({ format: 'der', type: 'spki' }).toString('base64') + "'").replace('waited >= 60', 'waited >= ' + patience);
+  if (name === 'core.js' && shut) s = swapped(s, 't.oncomplete = then;', 't.abort();');
   // The public databases are made up too.
   if (name === 'core.js') s = s.replace('x.open(how, url, !waits);', 'x.open(how, url.replace("https://en.wikipedia.org", "' + base + 'wiki"), !waits);');
   if (name === 'app.js') s = s.replace('https://raw.githubusercontent.com/mattira-elkjop/IPanaTV/main/tizen/latest.json', '/latest.json').replace('var due = 0', 'window.look = function () { due = 0; lookForUpdate(); }; var due = 0').replace('    lookForUpdate();\n    // Told once.', '').replace('}, 15000);\n', '}, 1000);\n');
@@ -289,6 +297,23 @@ test('holding OK opens the menu, and makes a favourite', async () => {
   await on('Channel 3');
 });
 
+test('right opens what has an arrow in the menu, and left goes back', async () => {
+  await key(OK, 800);
+  await see('About this programme');
+  const line = () => page.run('(function(){var e=document.querySelector("#over .menu .on");return e?e.innerText:""})()');
+  for (let n = 0; n < 12 && !(await page.run('!!document.querySelector("#over .menu .on .more")')); n++) await key(DOWN);
+  const into = await line();
+  await key(RIGHT);
+  await sleep(500);
+  if (await page.run('!document.querySelector("#over .menu")') || /About this programme/.test(await text())) throw new Error('"' + into + '" did not open');
+  await key(LEFT);
+  await see('About this programme');
+  if (await line() !== into) throw new Error('back at "' + await line() + '" and not "' + into + '"');
+  await key(UP);
+  await key(BACK);
+  await on('Channel 3');
+});
+
 half = 'both';
 test('films have covers, and resume where they stopped', async () => {
   await keys(LEFT, LEFT, DOWN);
@@ -394,6 +419,39 @@ test('the TV loses the database, and the second copy brings all back', async () 
   await resumes();
 });
 
+test('what the database refuses is in the second copy, which then counts', async () => {
+  shut = true;
+  await open();
+  // It fails a few times first, and only then the user hears of it.
+  await see('Playlist updated', 30);
+  if (/could not save/.test(await text())) throw new Error('it complains at once');
+  await see('A second copy has it', 40);
+  await resumes();
+  await setting('Playback', 'Autoplay next');
+  const was = await chosen();
+  await key(OK);
+  await sleep(500);
+  const now = await chosen();
+  if (now === was) throw new Error('the setting stays "' + was + '"');
+  await page.run('Object.defineProperty(document,"hidden",{value:true,configurable:true});document.dispatchEvent(new Event("visibilitychange"));0');
+  await away();
+  shut = false;
+  await open();
+  await see('brought back', 30);
+  await resumes();
+  await setting('Playback', 'Autoplay next');
+  if (await chosen() !== now) throw new Error('it is "' + await chosen() + '" again and not "' + now + '"');
+  // From the database again, which has it now.
+  await sleep(1000);
+  await open();
+  await resumes();
+  await sleep(3000);
+  if (/brought back/.test(await text())) throw new Error('the database does not have it');
+  await key(OK);
+  await sleep(300);
+  await key(BACK);
+});
+
 test('a copy that was cut off does not count', async () => {
   await away();
   await sleep(500);
@@ -482,11 +540,20 @@ test('missing covers are found elsewhere, and their addresses are kept', async (
   await sleep(500);
   wiki = 0;
   asking = true;
+  drag = 4000;
   await lone();
-  for (let n = 0; n < 50 && await pictures() !== '100'; n++) await sleep(100);
+  await sleep(1000);
+  // Whatever a server takes, the menu is there.
+  const begun = Date.now();
+  await key(OK, 800);
+  await until('!!document.querySelector("#over .menu")', 3);
+  if (Date.now() - begun > 2500) throw new Error('the menu took ' + (Date.now() - begun) + ' ms');
+  await key(BACK);
+  for (let n = 0; n < 200 && await pictures() !== '100'; n++) await sleep(100);
   if (await pictures() !== '100') throw new Error('covers: ' + await pictures());
   await shot('covers-found');
-  await sleep(2000);
+  await sleep(drag * 2);
+  drag = 0;
   // The third is asked for twice, because its picture is gone.
   if (wiki !== 3) throw new Error('asked ' + wiki + ' times');
   moved = true;
@@ -742,7 +809,7 @@ test('a newer installation from the phone goes before what was fetched', async (
   console.log(browser.name);
   page = await browser.page();
   let wrong = 0;
-  for (const [name, body] of tests.filter((t, n) => !n || t[0].includes(wanted) || t[2] === wanted || t[2] === 'both')) {
+  for (const [name, body] of tests.filter((t, n) => !n || new RegExp(wanted).test(t[0]) || t[2] === wanted || t[2] === 'both')) {
     try { await body(); console.log('ok    ' + name); } catch (e) { wrong++; console.log('WRONG ' + name + '\n      ' + String(e.message).split('\n').slice(0, 30).join('\n      ')); await shot('wrong-' + wrong); if (tests[0][0] === name) break; }
   }
   await browser.end();

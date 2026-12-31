@@ -736,7 +736,11 @@
     by('over').className = 'shown';
   }
 
-  function showMenu(name, offers, ways, line) {
+  // `again` opens this menu once more, at a line of it. `from` is the one that led to the next menu, while a
+  // line of it is carried out.
+  var from = null;
+  function showMenu(name, offers, ways, line, again) {
+    var back = from;
     var all = [{ name: name }].concat(offers, offers.length && ways.length ? [{ name: '' }] : [], ways), box = el('div');
     var lines = List(box, {
       draw: function (n) {
@@ -749,8 +753,16 @@
         return e;
       },
       skip: function (n) { return !all[n].press; },
-      press: function (n) { close(); all[n].press(); },
-      edge: function (way) { if (way > 0) close(); },
+      press: function (n) {
+        close();
+        from = again ? function () { again(n); } : back;
+        all[n].press();
+        from = null;
+      },
+      // Right goes where the arrow points, and left goes back.
+      edge: function (way) {
+        if (way > 0) { if (all[lines.at].more) lines.press(lines.at); else close(); } else if (back) { close(); back(); }
+      },
     });
     over(lines, el('div', 'menu' + (all.some(function (o) { return o.name.length > 37; }) ? ' wide' : ''), '', box));
     var lit = -1;
@@ -763,17 +775,24 @@
     return entries(s).map(function (o, n) {
       var f = fields(o), whole = f[0], shape = whole[0] === '☆' ? 'star' : whole[0] === '★' ? 'starFull' : '', name = shape ? whole.slice(1).trim() : whole;
       return { name: name, icon: shape, on: shape === 'starFull', more: !!f[1], press: function () {
+        var back = from;
         Core.ask('choose', n, at).then(function (then) {
-          if (fields(then)[0] === 'menu') more(/^[+✓]  /.test(whole) ? 'Follow events like this' : name || 'Found', at, /^[+✓]  /.test(whole) ? n + 1 : 0);
+          if (fields(then)[0] === 'menu') more(/^[+✓]  /.test(whole) ? 'Follow events like this' : name || 'Found', at, /^[+✓]  /.test(whole) ? n + 1 : 0, back);
           else act(then);
         });
       } };
     });
   }
-  function more(name, at, line) { Core.ask('more').then(function (s) { showMenu(name, offerEntries(s, at), [], line || (/(^|\x1e)\+  /.test(s) ? 2 : 0)); }); }
+  function more(name, at, line, back) {
+    Core.ask('more').then(function (s) {
+      from = back || null;
+      showMenu(name, offerEntries(s, at), [], line || (/(^|\x1e)\+  /.test(s) ? 2 : 0));
+      from = null;
+    });
+  }
 
   // `start` is that of a programme in the guide, and `p` what plays over the whole screen.
-  function openMenu(r, sideRow, start, p) {
+  function openMenu(r, sideRow, start, p, line) {
     if (menu) return;
     var at = here(), none = !r;
     (none && sideRow < 0 ? Promise.resolve('') : Core.ask('menu', none ? -1 : at, r ? r.key : '', sideRow >= 0 ? sideRow : '', start || '', !!p)).then(function (s) {
@@ -784,7 +803,7 @@
       var also = none ? [] : [{ name: start ? 'About this programme' : 'About this title', press: function () { openAbout(at, r.key, 0, null, start); } }];
       if (playing()) also.push({ name: 'Stop playing', press: function () { Player.close(); } });
       if (p && Player.play !== p) return;
-      showMenu(r ? r.title : (sides[sideRow] || {}).name || 'Menu', (p ? Player.entries() : []).concat(offerEntries(s, at), also), ways);
+      showMenu(r ? r.title : (sides[sideRow] || {}).name || 'Menu', (p ? Player.entries() : []).concat(offerEntries(s, at), also), ways, line, function (n) { openMenu(r, sideRow, start, p, n); });
     });
   }
 
@@ -1065,6 +1084,10 @@
           s[3] ? { name: 'Use the next playlist', press: function () { message('Opening the playlist…'); Core.ask('other').then(function (e) { if (e) login(e, null, true); else build(); }); } } : null,
           { name: 'Remove this playlist', press: function () { Core.ask('removal').then(function (m) { showMenu('Remove this playlist?', offerEntries(m, 0), []); }); } },
         ],
+        'Playback': [{ name: 'Small picture beside the guide', value: cornered() ? 'On' : 'Off', help: 'Turn it off if it stays black on this TV. Back then closes the channel.', press: function () {
+          localStorage.setItem('corner', cornered() ? 'off' : 'on');
+          openSettings(here(), true);
+        } }],
         'Backup and sync': [{ name: 'Get playlists and history from your phone', help: 'Adds what IPanaTV on your phone has. Nothing on the TV is lost.', press: fromPhone }],
         'About': [
           { name: 'Open source licences', press: licences },
@@ -1073,7 +1096,7 @@
           until ? { name: '', value: 'This installation works until ' + new Date(until * 1000).toLocaleDateString() + (ending() ? '. Renew it with IPanaTV on your phone: Settings, Samsung TV.' : '') } : null,
           Starter.refused ? { name: '', value: 'IPanaTV ' + Starter.refused.version + ' did not start on this TV (' + Starter.refused.why + '), so ' + version + ' goes on. Nothing is lost.' } : null,
           unable ? { name: '', value: 'This TV can\'t update IPanaTV by itself (' + unable + '). Your phone does it.' } : null,
-          { name: '', value: ['IPanaTV ' + version + (version !== Starter.installed ? ', installed as ' + Starter.installed : ''), model(), 'engine ' + (navigator.userAgent.match(/Chrom\w*\/(\d+)/) || ['', '?'])[1] + ' ' + Core.where(), Safe.trouble()].filter(Boolean).join('  ·  ') },
+          { name: '', value: ['IPanaTV ' + version + (version !== Starter.installed ? ', installed as ' + Starter.installed : ''), model(), 'engine ' + (navigator.userAgent.match(/Chrom\w*\/(\d+)/) || ['', '?'])[1] + ' ' + Core.where(), opening, unsaved, Safe.trouble()].filter(Boolean).join('  ·  ') },
         ],
       };
       entries(all[0]).forEach(function (e, n) {
@@ -1292,8 +1315,8 @@
     replayed: function (key, played) { Core.ask('replayed', key, played); },
     channel: function (key) { Core.ask('playChannel', key).then(function (s) { if (s && playing()) play(s); }); },
     menu: function (p) { openMenu({ key: p.key, title: p.title }, -1, 0, p); },
-    back: function (p) { if (guiding() && p.live) toBack(); else Player.close(); },
-    channels: function (p) { if (guiding()) toBack(); else channels(p); },
+    back: function (p) { if (guiding() && p.live && cornered()) toBack(); else Player.close(); },
+    channels: function (p) { if (guiding() && cornered()) toBack(); else channels(p); },
     closed: function (p) {
       var at = here(), load = stale;
       stale = strayed = false;
@@ -1403,6 +1426,7 @@
   }
 
   // `chosen`: in the list or the guide that is shown.
+  function cornered() { return localStorage.getItem('corner') !== 'off'; }
   function play(s, chosen) {
     var p = played(s);
     if (!p) return update(here);
@@ -1412,7 +1436,7 @@
     around.buffer = +said[4] || 2000;
     list.choose(p.row);
     // From the guide it starts in the corner, and OK once more gives it the screen.
-    var corner = !!chosen && guiding() && p.live && !watching();
+    var corner = !!chosen && guiding() && p.live && !watching() && cornered();
     if (!corner) by('lists').style.display = 'none';
     unhint();
     Player.open(p, around, corner);
@@ -1433,7 +1457,12 @@
         if (s === '0') return login('');
         function load() {
           message(anew ? 'Downloading the playlist from your provider…' : 'Opening the playlist…');
-          Core.ask('load', '').then(function (wrong) { if (wrong) login(wrong, null, false); else build(); });
+          var from = performance.now();
+          Core.ask('load', '').then(function (wrong) {
+            // It tells whether a slow start is because of the playlist.
+            opening = 'opened in ' + (performance.now() / 1000).toFixed(1) + ' s, the playlist in ' + ((performance.now() - from) / 1000).toFixed(1) + ' s';
+            if (wrong) login(wrong, null, false); else build();
+          });
         }
         if (said[5]) locked(load); else load();
       });
@@ -1486,6 +1515,7 @@
     if (!playing()) hint('IPanaTV ' + not + ' did not start on this TV, so ' + version + ' goes on. Nothing is lost.', 15000);
   }, 15000);
 
+  var unsaved = '', opening = '';
   var hinting = null;
   function unhint() { by('hint').className = ''; clearTimeout(hinting); }
   function hint(text, time) { by('hint').textContent = text; by('hint').className = 'shown'; clearTimeout(hinting); hinting = setTimeout(unhint, time); }
@@ -1497,7 +1527,14 @@
     if (after) Core.ask('start', '/data', country()).then(after); else begin();
   };
   Core.news = function () { /* descriptions ask again by themselves */ };
-  Core.unsaved = function () { hint('The TV has no room to save your watch history. Remove an app, then try again.', 15000); };
+  // It is tried again by itself, and the second copy has it. So the user only hears of it if that goes on.
+  Core.unsaved = function (u) {
+    if (u.why) unsaved = (u.large ? 'Not saved: ' : 'History not saved: ') + u.why + ' (' + clock(Date.now() / 1000) + ')';
+    if (u.times !== 3) return;
+    Safe.now();
+    hint((u.full ? 'The TV has no room left for IPanaTV. ' : 'The TV could not save your watch history. ') +
+      (Safe.trouble() ? (u.full ? 'Remove an app' : 'Turn the TV off and on') + ', or new history may be lost.' : 'A second copy has it, so nothing is lost.'), 15000);
+  };
   // `own`: something in the app went wrong, and not in the TV.
   Core.broken = function (why, again, own) {
     built = false;

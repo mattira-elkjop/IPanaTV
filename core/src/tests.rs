@@ -3495,3 +3495,55 @@ fn catch_up_only_where_there_is_some() {
     assert!(a.most == 3_600_000 && !a.note.contains("behind") && a.note.contains(&crate::when(t - 90_000, "%A at %H:%M")), "{}", a.note);
     assert!(past::aired(channel, 0, t).is_none());
 }
+
+/// The quick way to read the line about a title gives the same as looking for each part on its own.
+#[test]
+fn unusual_lines_about_titles() {
+    let list = |info: &str| data::parse_playlist(format!("#EXTM3U\n{info}\nhttp://example.com/live/1.ts\n"));
+    for (info, title, id, logo, group) in [
+        ("#EXTINF:-1 tvg-id=\"a.fi\" tvg-name=\"One, two\" tvg-logo=\"http://example.com/a.png\" group-title=\"News, all\",One, two", "One, two", "a.fi", "http://example.com/a.png", "News, all"),
+        ("#EXTINF:-1 group-title=\" Films \" tvg-id=\"\",  Spaces  ", "Spaces", "", "", "Films"),
+        ("#EXTINF:-1,Nothing else", "Nothing else", "", "", "(no category)"),
+        ("#EXTINF:-1 tvg-id=\"x\" group-title=\"G\",The \"big\" one, again", "The \"big\" one, again", "x", "", "G"),
+        ("#EXTINF:-1, tvg-id=\"late\" group-title=\"G\",Name", "tvg-id=\"late\" group-title=\"G\",Name", "late", "", "G"),
+        ("#EXTINF:-1 tvg-id=\"first\" tvg-id=\"second\" group-title=\"Å & ö\",Ärla", "Ärla", "first", "", "Å & ö"),
+        ("#EXTINF:-1 tvg-id=\"open group-title=\"G\",Name", "Name", "open group-title=", "", "G"),
+    ] {
+        let list = list(info);
+        let i = list.item(0);
+        assert_eq!((i.title, i.guide_id, i.logo, list.groups[i.group].name.as_str()), (title, id, logo, group), "{info}");
+    }
+}
+
+/// Opening with the index must give exactly what reading the playlist gives, and a damaged one nothing.
+#[test]
+fn what_a_playlist_becomes() {
+    let text = format!("#EXTM3U url-tvg=\"http://example.com/g.xml\"\n{}", [
+        ("tvg-id=\"a\" tvg-logo=\"http://example.com/a.png\" group-title=\"News &amp; more\" catchup=\"append\" catchup-days=\"3\" catchup-source=\"?utc={utc}\"", "Ärla HD", "live/u/p/1.ts"),
+        ("group-title=\"Films\"", "Made up (2011)", "movie/u/p/2.mkv"),
+        ("group-title=\"Shows\"", "Harbour S01 E02", "series/u/p/3.mkv"),
+        ("group-title=\"Shows\"", "Harbour S01E01", "series/u/p/4.mp4"),
+        ("tvg-name=\"Lighthouse S02 E03\" group-title=\"Shows\"", "S02 E03", "series/u/p/5.mkv"),
+        ("group-title=\"Shows\"", "Mill", "series/u/p/0.mp4#series=12,1700000000"),
+        ("", "", "live/u/p/6.ts"),
+    ].map(|(about, title, end)| format!("#EXTINF:-1 {about},{title}\nhttp://example.com/{end}\n")).concat());
+    let list = data::parse_playlist(text.clone());
+    let index = list.index(b"this file");
+    let again = data::Playlist::by_index(text.clone(), b"this file", &index).ok().unwrap();
+    assert_eq!(again.index(b"this file"), index);
+    assert_eq!((again.len(), again.text(), again.shows.len()), (7, list.text(), 3));
+    assert_eq!((again.item(0).title, again.past(0)), ("Ärla HD", Some((3, "append", "?utc={utc}"))));
+    assert_eq!(again.groups[0].search, "news & more");
+    assert_eq!(again.stubs, list.stubs);
+    // Another file, another text, and every way to be damaged.
+    assert!(data::Playlist::by_index(text.clone(), b"that file", &index).is_err());
+    assert!(data::Playlist::by_index(format!("{text}\n"), b"this file", &index).is_err());
+    for n in 0..index.len() {
+        assert!(data::Playlist::by_index(text.clone(), b"this file", &index[..n]).is_err());
+        let mut other = index.clone();
+        other[n] ^= 0x41;
+        let _ = data::Playlist::by_index(text.clone(), b"this file", &other).map(|l| (0..l.len()).for_each(|n| { let _ = (l.item(n).title.len(), l.show_of(n).map(|s| l.show_logo(s).len())); }));
+    }
+    // If this is another number now, `data::PARSED` has to be raised: TVs would go on with what they found before.
+    assert_eq!(data::hash(&format!("{index:?}")), 15658527171259928640);
+}

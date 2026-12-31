@@ -39,14 +39,14 @@ function Files() {
     node: function (path) { return nodes[path]; },
     fd: function (n) { return open[n]; },
     inside: inside,
-    restore: function (path, data, time) {
+    restore: function (path, data, time, n) {
       for (var p = above(path); !nodes[p]; p = above(p)) nodes[p] = { folder: true, time: time };
-      nodes[path] = { data: data, size: data.length, time: time };
+      nodes[path] = { data: data, size: data.length, time: time, n: n };
     },
     put: function (path, data) { nodes[path] = { data: data, size: data.length, time: Date.now() }; touch(path); },
     all: function () {
       return Object.keys(nodes).filter(function (p) { return !nodes[p].folder; }).map(function (p) {
-        return { path: p, data: nodes[p].data.slice(0, nodes[p].size), time: nodes[p].time };
+        return { path: p, data: nodes[p].data.slice(0, nodes[p].size), time: nodes[p].time, n: nodes[p].n };
       });
     },
     has: function () { return Object.keys(nodes).length > 1; },
@@ -81,13 +81,16 @@ function Files() {
         Object.keys(open).forEach(function (n) { if (open[n].path === p) open[n].path = there; });
       });
     },
-    // What has changed since the last time: the path and its bytes, or null if it is gone.
-    changes: function () {
-      var all = Object.keys(changed).map(function (p) {
+    changed: function () { return Object.keys(changed); },
+    // What has changed since the last time: the path and its bytes, or null if it is gone. All of it gets this
+    // number, by which the newer one of two copies is known.
+    changes: function (paths, number) {
+      var all = (paths || Object.keys(changed)).map(function (p) {
         var n = nodes[p];
-        return { path: p, time: n ? n.time : 0, folder: !!(n && n.folder), data: n && !n.folder ? n.data.slice(0, n.size) : null };
+        delete changed[p];
+        if (n) n.n = number;
+        return { path: p, n: number, time: n ? n.time : 0, folder: !!(n && n.folder), data: n && !n.folder ? n.data.slice(0, n.size) : null };
       });
-      changed = {};
       return all;
     },
     again: function (paths) { paths.forEach(function (p) { changed[p] = true; }); },
@@ -281,8 +284,8 @@ function System(files, memory) {
 
 // Asks servers, and waits for them: that is why this is not on the screen's own thread. A long list is
 // fetched ahead (`ahead`), so that the lists of the app go on meanwhile.
-function Net(memory) {
-  var parts = [], ready = {}, lost = '';
+function Net(memory, came) {
+  var parts = [], ready = {}, lost = '', later = {};
   function text(at, length) { return new TextDecoder().decode(new Uint8Array(memory().buffer, at, length).slice()); }
   function made(how, url, headers, waits) {
     var x = new XMLHttpRequest();
@@ -294,6 +297,14 @@ function Net(memory) {
     return x;
   }
   function got(x) { return { status: x.status, body: new Uint8Array(x.response || 0), headers: x.getAllResponseHeaders() || '', url: x.responseURL || '' }; }
+  // Holds the answer until the core has taken its parts.
+  function give(answer, url) {
+    if (answer.status === -1 || answer.status === 0) lost = url;
+    if (!(answer.status > 0)) { parts = [new Uint8Array(0), new Uint8Array(0), new Uint8Array(0)]; return answer.status || -1; }
+    var e8 = new TextEncoder();
+    parts = [answer.body, e8.encode(answer.headers), e8.encode(answer.url || url)];
+    return answer.status;
+  }
   // On the thread of the screen the engine gives no bytes to those who wait, only text.
   var worker = typeof importScripts === 'function';
 
@@ -340,12 +351,33 @@ function Net(memory) {
           answer = { status: Date.now() - begun >= q[2] * 1000 - 50 || e.name === 'TimeoutError' ? -2 : -1 };
         }
       }
-      if (answer.status === -1 || answer.status === 0) lost = url;
-      if (!(answer.status > 0)) { parts = [new Uint8Array(0), new Uint8Array(0), new Uint8Array(0)]; return answer.status || -1; }
-      var e8 = new TextEncoder();
-      parts = [answer.body, e8.encode(answer.headers), e8.encode(answer.url || url)];
-      return answer.status;
+      return give(answer, url);
     },
+    // The same without waiting: -3 as long as there is no answer. `came` is called when there is one.
+    askLater: function (number, pause, at, length, body, size) {
+      var q = text(at, length).split('\n'), l = later[number];
+      if (l) {
+        if (!l.answer) return -3;
+        delete later[number];
+        return give(l.answer, q[1]);
+      }
+      l = later[number] = { answer: null };
+      function done(answer) { if (!l.answer) { l.answer = answer; came(); } }
+      var bytes = size ? new Uint8Array(memory().buffer, body, size).slice() : null;
+      setTimeout(function () {
+        try {
+          var x = made(q[0], q[1], q.slice(3), false);
+          x.responseType = 'arraybuffer';
+          x.timeout = q[2] * 1000;
+          x.onload = function () { done(got(x)); };
+          x.onerror = x.onabort = function () { done({ status: -1 }); };
+          x.ontimeout = function () { done({ status: -2 }); };
+          x.send(bytes);
+        } catch (e) { done({ status: -1 }); }
+      }, pause);
+      return -3;
+    },
+    isThere: function (number) { return !later[number] || later[number].answer ? 1 : 0; },
     length: function (n) { return parts[n].length; },
     take: function (n, to) {
       new Uint8Array(memory().buffer, to, parts[n].length).set(parts[n]);
@@ -358,7 +390,20 @@ function Net(memory) {
 function Shelf(name) {
   var base;
   function wrong(e) { return String(e && (e.message || e.name) || e); }
+  function full(e) { return !!e && e.name === 'QuotaExceededError'; }
   return {
+    // Opens it once more: a connection that has failed may never work again.
+    again: function (then) {
+      try {
+        var r = indexedDB.open(name, 1);
+        r.onsuccess = function () {
+          try { base.close(); } catch (e) { /* it is closed */ }
+          base = r.result;
+          then();
+        };
+        r.onerror = then;
+      } catch (e) { then(); }
+    },
     open: function (then, fail) {
       try {
         var r = indexedDB.open(name, 1);
@@ -369,7 +414,7 @@ function Shelf(name) {
           var all = [], t = base.transaction('files'), c = t.objectStore('files').openCursor();
           c.onsuccess = function () {
             if (!c.result) return;
-            all.push({ path: c.result.key, data: c.result.value.data, time: c.result.value.time, folder: c.result.value.folder });
+            all.push({ path: c.result.key, data: c.result.value.data, time: c.result.value.time, n: c.result.value.n, folder: c.result.value.folder });
             c.result.continue();
           };
           t.oncomplete = function () { then(all); };
@@ -382,12 +427,15 @@ function Shelf(name) {
         // Newer engines would otherwise say that it is done before it is on the disk.
         var t = base.transaction('files', 'readwrite', { durability: 'strict' }), s = t.objectStore('files');
         changes.forEach(function (c) {
-          if (c.data || c.folder) s.put({ data: c.data, time: c.time, folder: c.folder }, c.path);
+          if (c.data || c.folder) s.put({ data: c.data, time: c.time, n: c.n, folder: c.folder }, c.path);
           else s.delete(c.path);
         });
         t.oncomplete = then;
-        t.onerror = t.onabort = function () { fail(wrong(t.error)); };
-      } catch (e) { fail(wrong(e)); }
+        // Only the last word counts: after an error it is always given up.
+        t.onabort = function () { fail(wrong(t.error), full(t.error)); };
+        // Without this the engine waits for more, and gives it up if this thread is busy for a minute.
+        if (t.commit) t.commit();
+      } catch (e) { fail(wrong(e), full(e)); }
     },
   };
 }
@@ -400,26 +448,76 @@ function Engine(tell) {
   var files = Files(), wasm, net, key = null, shelf = Shelf('ipanatv');
   var code = null; // of the core, for another worker
   var beside = false; // whether such a worker has ever fetched something
-  var saving = false, idle = null, broken = false, waiting = [];
+  var saving = false, idle = null, broken = false, waiting = [], later = [];
   function memory() { return wasm.memory; }
 
+  function copy(changes) {
+    var these = changes.filter(function (c) { return !c.folder && dear(c.path); });
+    if (these.length) tell({ keep: these.map(function (c) { return { path: c.path, data: c.data, time: c.time, n: c.n }; }) });
+  }
+  // The history, the settings and the like go first and on their own, so that nothing large can hold them up.
+  // What could not be saved is tried again, and the second copy gets it anyway.
+  var number = 0, failed = 0, failedLarge = 0, notBefore = 0;
+  var owed = null; // what the database refused, until it is tried again
   function save() {
     if (saving || broken === 'files') return;
-    var changes = files.changes();
-    if (!changes.length) return;
+    if (owed) {
+      // Meanwhile the second copy goes on.
+      var news = files.changed().filter(dear);
+      if (news.length) copy(files.changes(news, ++number));
+      news.forEach(function (p) { owed[p] = true; });
+      return;
+    }
+    var all = files.changed(), paths = all.filter(dear), large = !paths.length;
+    if (large) paths = Date.now() < notBefore ? [] : all;
+    if (!paths.length) return;
+    var changes = files.changes(paths, ++number);
     saving = true;
     shelf.save(changes, function () {
       saving = false;
-      var all = changes.filter(function (c) { return !c.folder && dear(c.path); });
-      if (all.length) tell({ keep: all.map(function (c) { return { path: c.path, data: c.data, time: c.time }; }) });
+      if (large) failedLarge = 0; else { if (failed) tell({ unsaved: { times: 0 } }); failed = 0; }
+      copy(changes);
       save();
-    }, function (why) {
-      // It is tried again with the next change, and in a while.
-      saving = false;
-      files.again(changes.map(function (c) { return c.path; }));
-      tell({ unsaved: why });
-      setTimeout(save, 10000);
+      release();
+    }, function (why, full) {
+      if (!saving) return;
+      var those = changes.map(function (c) { return c.path; });
+      if (large) files.again(those);
+      else {
+        owed = {};
+        those.forEach(function (p) { owed[p] = true; });
+      }
+      copy(changes);
+      if (large) notBefore = Date.now() + Math.min(300000, 10000 * Math.pow(2, failedLarge++)); else failed++;
+      tell({ unsaved: { why: why, full: !!full, times: large ? 0 : failed, large: large } });
+      shelf.again(function () {
+        saving = false;
+        release();
+        setTimeout(function () {
+          if (!large) { files.again(Object.keys(owed)); owed = null; }
+          save();
+        }, large ? Math.max(0, notBefore - Date.now()) + 10 : Math.min(60000, 5000 * failed));
+      });
     });
+  }
+
+  // An older engine gives up what is being saved if this thread is busy for a minute, as a slow TV may be with
+  // a long playlist. So such work waits until it is saved, but not for ever.
+  var LONG = { load: 1, other: 1, take: 1, add: 1, fetch: 1, guide: 1 }, held = [], limit = null, freed = false;
+  function release() {
+    if (!held.length || saving && !freed) return;
+    clearTimeout(limit);
+    limit = null;
+    var all = held;
+    held = [];
+    freed = true;
+    try { all.forEach(take); } finally { freed = false; }
+  }
+  function hold(m) {
+    if (freed || broken || !held.length && !(saving && m.ask && LONG[m.ask[0]])) return false;
+    held.push(m);
+    if (!limit) limit = setTimeout(function () { freed = true; release(); freed = false; }, 8000);
+    return true;
   }
 
   function ask(words) {
@@ -448,6 +546,14 @@ function Engine(tell) {
     save();
     rest(did ? 0 : 400);
   }
+  // A server has answered, so what waited for it goes on.
+  function came() {
+    var all = later;
+    later = [];
+    all.forEach(answer);
+    if (idle) { clearTimeout(idle); idle = null; }
+    rest(0);
+  }
   function rest(wait) { if (!idle && !broken) idle = setTimeout(goOn, wait); }
 
   function answer(m) {
@@ -455,6 +561,8 @@ function Engine(tell) {
     var said = safely(function () { return ask(m.ask); });
     if (said === null) return;
     save();
+    // It waits for a server, and is asked again then.
+    if (said === '\x1d') { later.push(m); return; }
     tell({ id: m.id, answer: said, lost: net.lost() });
     if (idle) { clearTimeout(idle); idle = null; }
     rest(30);
@@ -462,7 +570,7 @@ function Engine(tell) {
 
   function begin(m) {
     var temp = 0;
-    net = Net(memory);
+    net = Net(memory, came);
     var system = System(files, memory), imports = {
       wasi_snapshot_preview1: system,
       env: { setTempRet0: function (n) { temp = n; }, getTempRet0: function () { return temp; } },
@@ -474,7 +582,7 @@ function Engine(tell) {
         },
         // How far the clock of the wall is ahead, at that moment.
         ahead: function (at) { return -new Date(at * 1000).getTimezoneOffset() * 60; },
-        ask: net.ask, length: net.length, take: net.take,
+        ask: net.ask, ask_later: net.askLater, answer_is_there: net.isThere, length: net.length, take: net.take,
       },
     };
     WebAssembly.instantiate(m.wasm, imports).then(function (made) {
@@ -492,16 +600,36 @@ function Engine(tell) {
   function start(m) {
     key = m.key;
     shelf.open(function (all) {
-      var there = all.some(function (f) { return f.data && dear(f.path); });
-      // The database is gone or empty, but the second copy is not.
-      var from = there || !m.copy ? all : all.concat(m.copy);
-      from.forEach(function (f) { if (f.data) files.restore(f.path, f.data, f.time); else files.makeFolder(f.path); });
-      if (from === all) files.changes();
-      else files.again(m.copy.map(function (f) { return f.path; }));
+      var there = {}, some = false, most = 0, again = [];
+      all.forEach(function (f) {
+        number = Math.max(number, f.n || 0);
+        if (!f.data || !dear(f.path)) return;
+        there[f.path] = f;
+        some = true;
+        most = Math.max(most, f.n || 0);
+      });
+      // What the second copy has newer than the database: it is written even if the database can't be. Versions
+      // before 1.28 gave no numbers.
+      var better = (m.copy || []).filter(function (f) {
+        var d = there[f.path];
+        number = Math.max(number, f.n || 0);
+        if (!some) return true;
+        if (!f.n) return false;
+        return d ? d.n ? f.n > d.n : f.time > d.time : most > 0 && f.n > most;
+      });
+      all.forEach(function (f) {
+        if (!f.data) return files.makeFolder(f.path);
+        files.restore(f.path, f.data, f.time, f.n);
+        // From now on it has a number too.
+        if (dear(f.path) && !f.n) again.push(f.path);
+      });
+      better.forEach(function (f) { files.restore(f.path, f.data, f.time, f.n); again.push(f.path); });
+      files.changes(null, number);
+      files.again(again);
       if (!files.node('/data')) files.makeFolder('/data');
-      m.restored = from !== all && m.copy.length > 0;
+      m.restored = better.length > 0;
       // The second copy always has all of them.
-      tell({ keep: from.filter(function (f) { return f.data && dear(f.path); }).map(function (f) { return { path: f.path, data: f.data.slice(), time: f.time }; }) });
+      tell({ keep: files.all().filter(function (f) { return dear(f.path); }) });
       begin(m);
     }, function (why) {
       // Nothing may be written over what can't be read now.
@@ -569,6 +697,7 @@ function Engine(tell) {
       return begin(m);
     }
     if (waiting) return waiting.push(m);
+    if (hold(m)) return;
     if (m.ask && m.ask[0] === 'findNames') return broken ? answer(m) : findNames(m);
     if (m.ask && m.ask[0] === 'flow' && stopNames) { stopNames(); safely(function () { ask(['namesLater']); }); }
     // The long ones first fetch what they need, while others are answered.

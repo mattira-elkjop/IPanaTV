@@ -460,8 +460,12 @@ def plan():
     to_channels()
     menu()
     see('Record')
-    # After the star and Play.
-    keys(DOWN, DOWN, OK, wait=1)
+    # After the star and Play. Right opens what has an arrow, and left goes back to the same line.
+    keys(DOWN, DOWN, RIGHT, wait=1)
+    see('Choose a time')
+    keys(LEFT, wait=1)
+    see('About this')
+    keys(RIGHT, wait=1)
     see('Choose a time')
     keys(*[DOWN] * 12, OK, wait=0.3)
     see('Tomorrow')

@@ -192,6 +192,7 @@ pub fn fetch_playlist(account: &Account) -> Result<data::Playlist, String> {
     let packed = packed.write_all(list.text().as_bytes()).and_then(|_| packed.finish()).map_err(|e| e.to_string())?;
     let sealed = secret::seal_large(&store::folder(), &packed).ok_or("it could not be encrypted")?;
     store::write(&account.playlist_file(), &sealed).map_err(|e| e.to_string())?;
+    keep_index(account, &list, &sealed);
     Kept::fetch(account, &list);
     episodes::refresh(account, &list);
     Ok(filled(account, list))
@@ -321,11 +322,49 @@ pub fn read_playlist(account: &Account) -> Result<data::Playlist, String> {
     let packed = secret::open(&store::folder(), &sealed).ok_or("it can't be decrypted")?;
     let mut bytes = vec![];
     ZlibDecoder::new(&packed[..]).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-    playlist(bytes).map(|list| filled(account, list))
+    // Reading every title again takes a slow TV long.
+    let mut again = true;
+    let list = if INDEXED && let Some(index) = std::fs::read(account.index_file()).ok().and_then(|i| secret::open(&store::folder(), &i)) {
+        match data::Playlist::by_index(text_of(bytes), start_of(&sealed), &index) {
+            Ok(list) => {
+                again = false;
+                Ok(list)
+            }
+            Err(text) => read_text(text),
+        }
+    } else {
+        playlist(bytes)
+    }?;
+    if again {
+        keep_index(account, &list, &sealed);
+    }
+    Ok(filled(account, list))
+}
+
+/// The others are quick enough without it.
+const INDEXED: bool = cfg!(any(target_family = "wasm", test));
+
+/// No two sealed files begin the same.
+fn start_of(sealed: &[u8]) -> &[u8] {
+    &sealed[..sealed.len().min(48)]
+}
+
+/// What was found in the text of this playlist file, for the next start. Without it that takes longer.
+fn keep_index(account: &Account, list: &data::Playlist, sealed: &[u8]) {
+    if INDEXED && let Some(index) = secret::seal_large(&store::folder(), &list.index(start_of(sealed))) {
+        let _ = store::write(&account.index_file(), &index);
+    }
+}
+
+fn text_of(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
 fn playlist(bytes: Vec<u8>) -> Result<data::Playlist, String> {
-    let text = String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    read_text(text_of(bytes))
+}
+
+fn read_text(text: String) -> Result<data::Playlist, String> {
     let list = data::parse_playlist(text);
     if list.len() == 0 { Err("the playlist is empty".into()) } else { Ok(list) }
 }

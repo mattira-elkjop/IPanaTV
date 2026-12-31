@@ -1,5 +1,17 @@
 # Changes
 
+## 1.28.0
+
+On Samsung TVs. A TV with 1.26.0 or newer fetches this version by itself:
+- **Opens a long playlist much faster.** The TV remembers what it found in the playlist, from the second start with this version on. **Settings**, **About** tells how long the last start took
+- **The menu opens at once when you hold OK**, also while descriptions, scores, covers or the sync wait for a server
+- Fixed: the app said that there was no room for the watch history although there was. On a slow TV the first attempt to save could be cut off while the playlist was being opened
+- **The watch history is saved on its own**, before anything large. If the TV refuses to save it, the second copy still gets it, and the newer of the two counts at the next start
+- **The small picture beside the guide** could stay black on some TVs. The app now places it in another way. If it still stays black, turn it off under **Settings**, **Playback**
+
+On all TVs:
+- **Press right to open a line with an arrow** in a menu, and left to go back. OK still works too
+
 ## 1.27.0
 
 Samsung TVs get most of what the Android TV app has. A TV with 1.26.0 fetches this version by itself:

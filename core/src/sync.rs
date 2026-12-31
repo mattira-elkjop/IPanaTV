@@ -961,8 +961,12 @@ impl Sync {
         let (send, running) = mpsc::channel();
         self.running = Some(running);
         let s = self.state.clone();
-        crate::aside::aside(move || {
-            let _ = send.send(exchange(&s.place, &s.password, &s.access, s.anew, s.clean, s.bundle));
+        crate::aside::asking(move || {
+            let result = exchange(&s.place, &s.password, &s.access, s.anew, s.clean, s.bundle.clone());
+            if crate::aside::unanswered() {
+                return;
+            }
+            let _ = send.send(result);
             wake();
         });
     }
@@ -990,12 +994,12 @@ impl Sync {
         self.fetching = Some((fetching, exact));
         self.note(lib);
         let State { place, access, password, bundle, .. } = self.state.clone();
-        crate::aside::aside(move || {
+        crate::aside::asking(move || {
             let get = || {
                 let stamp = crate::when(now(), STAMP);
                 let name = format!("{EARLIER}{stamp}.backup");
                 let kept = if exact { Some(bundle.seal(&password).ok_or("It could not be encrypted")?) } else { None };
-                match place {
+                match &place {
                     Place::Folder(f) => {
                         let bytes = store::read(&f.join(&id)).map_err(|_| "The restore point couldn't be read")?;
                         kept.map_or(Ok(()), |k| store::write(&f.join(name), &k)).map_err(|_| "The current state couldn't be saved")?;
@@ -1009,7 +1013,11 @@ impl Sync {
                     }
                 }
             };
-            let _ = send.send(get());
+            let result = get();
+            if crate::aside::unanswered() {
+                return;
+            }
+            let _ = send.send(result);
             wake();
         });
     }

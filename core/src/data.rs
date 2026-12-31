@@ -28,7 +28,7 @@ impl Section {
 /// The kind of file and the section. The address decides where it can, as in ".../series/user/password/5.mkv".
 fn sort_out(url: &str, title: &str) -> (&'static str, Section) {
     let kind = kind_of(url);
-    let path = url.split(['?', '#']).next().unwrap_or("");
+    let path = &url[..url.bytes().position(|b| b == b'?' || b == b'#').unwrap_or(url.len())];
     let named = path.rsplit('/').nth(3).unwrap_or("");
     let section = if named.eq_ignore_ascii_case("series") {
         Section::Series
@@ -288,6 +288,50 @@ fn attr<'a>(line: &'a str, key: &str) -> &'a str {
     line[start..].find('"').map_or("", |end| line[start..start + end].trim())
 }
 
+/// What every line about a title is asked for, found in one go: a playlist has hundreds of thousands.
+#[derive(Default)]
+struct Told<'a> {
+    title: &'a str,
+    group: &'a str,
+    guide_id: &'a str,
+    logo: &'a str,
+}
+
+impl<'a> Told<'a> {
+    fn by(line: &'a str) -> Self {
+        let bytes = line.as_bytes();
+        let mut told: [Option<&str>; 3] = [None; 3];
+        let (mut quoted, mut from) = (false, None);
+        for (at, b) in bytes.iter().enumerate() {
+            match b {
+                b'"' => {
+                    quoted = !quoted;
+                    match from.take() {
+                        Some((n, start)) if n < 3 => told[n] = Some(line[start..at].trim()),
+                        Some(_) => {}
+                        None if at > 0 && bytes[at - 1] == b'=' => {
+                            let name = &bytes[..at - 1];
+                            let which = if name.ends_with(b"tvg-id") { 0 } else if name.ends_with(b"tvg-logo") { 1 } else if name.ends_with(b"group-title") { 2 } else { 3 };
+                            // The first of a name counts. The others are followed to their end too.
+                            from = Some((if which < 3 && told[which].is_none() { which } else { 3 }, at + 1));
+                        }
+                        None => {}
+                    }
+                }
+                // The title may have quotes too.
+                b',' if !quoted && bytes[at..].contains(&b'"') => break,
+                b',' if !quoted => {
+                    let [guide_id, logo, group] = told.map(Option::unwrap_or_default);
+                    return Told { title: line[at + 1..].trim(), group, guide_id, logo };
+                }
+                _ => {}
+            }
+        }
+        // Something about it is unusual, so each is looked for on its own.
+        Told { title: title_of(line), group: attr(line, "group-title=\""), guide_id: attr(line, "tvg-id=\""), logo: attr(line, "tvg-logo=\"") }
+    }
+}
+
 fn title_of(line: &str) -> &str {
     let mut quoted = false;
     for (i, b) in line.bytes().enumerate() {
@@ -301,7 +345,7 @@ fn title_of(line: &str) -> &str {
 }
 
 fn kind_of(url: &str) -> &'static str {
-    let path = url.split(['?', '#']).next().unwrap_or("");
+    let path = &url[..url.bytes().position(|b| b == b'?' || b == b'#').unwrap_or(url.len())];
     let file = path.rsplit('/').next().unwrap_or("");
     let ext = file.rsplit_once('.').map_or("", |(_, e)| e);
     VIDEO.iter().find(|v| v.eq_ignore_ascii_case(ext)).copied().unwrap_or(LIVE)
@@ -309,7 +353,8 @@ fn kind_of(url: &str) -> &'static str {
 
 pub fn is_web_link(s: &str) -> bool {
     let has = |p: &str| s.len() > p.len() && s.is_char_boundary(p.len()) && s[..p.len()].eq_ignore_ascii_case(p);
-    (has("http://") || has("https://")) && !s.contains(|c: char| c.is_whitespace() || c.is_control() || c == '"')
+    let plain = s.bytes().all(|b| b > b' ' && b < 0x7f && b != b'"');
+    (has("http://") || has("https://")) && (plain || !s.contains(|c: char| c.is_whitespace() || c.is_control() || c == '"'))
 }
 
 /// Some providers leave codes of web pages in their titles, such as "Leif &amp; Billy".
@@ -326,16 +371,217 @@ pub fn without_codes(text: &str) -> std::borrow::Cow<'_, str> {
     text
 }
 
-pub fn parse_playlist(mut text: String) -> Playlist {
-    // Only in the lines about titles. An address must stay as it is.
-    if ["&amp;", "&#", "&quot;", "&apos;", "&nbsp;"].iter().any(|c| text.contains(c)) {
-        text = text.split_inclusive('\n').map(|l| if l.trim_start().starts_with("#EXTINF") { without_codes(l) } else { l.into() }).collect();
-    }
+pub fn parse_playlist(text: String) -> Playlist {
+    let text = tidied(text);
     let mut list = parse(&text);
     list.text = text;
     list.entries.shrink_to_fit();
     list.collect();
     list
+}
+
+fn tidied(text: String) -> String {
+    // Only in the lines about titles. An address must stay as it is.
+    let coded = |at: usize| ["&amp;", "&#", "&quot;", "&apos;", "&nbsp;"].iter().any(|c| text[at..].starts_with(c));
+    if text.match_indices('&').any(|(at, _)| coded(at)) {
+        text.split_inclusive('\n').map(|l| if l.trim_start().starts_with("#EXTINF") { without_codes(l) } else { l.into() }).collect()
+    } else {
+        text
+    }
+}
+
+/// Raise this when `parse_playlist` makes something else of a text than before. `what_a_playlist_becomes` in
+/// the tests tells when that is.
+const PARSED: u32 = 1;
+
+/// What `parse_playlist` has found, for doing without that the next time: a slow TV takes long for it. It holds
+/// only places in the text and the names of shows. A number takes a byte for every seven bits.
+struct Pen(Vec<u8>, i64);
+
+impl Pen {
+    fn number(&mut self, mut n: u64) {
+        while n > 127 {
+            self.0.push(n as u8 | 128);
+            n >>= 7;
+        }
+        self.0.push(n as u8);
+    }
+    /// From where the one before ended, because most follow each other.
+    fn span(&mut self, s: Span) {
+        let step = s.0 as i64 - self.1;
+        self.number((step << 1 ^ step >> 63) as u64);
+        self.number((s.1 - s.0) as u64);
+        self.1 = s.1 as i64;
+    }
+    fn text(&mut self, t: &str) {
+        self.number(t.len() as u64);
+        self.0.extend_from_slice(t.as_bytes());
+    }
+}
+
+struct Eye<'a>(&'a [u8], i64, &'a str);
+
+impl Eye<'_> {
+    fn number(&mut self) -> Option<u64> {
+        let mut n = 0;
+        for shift in (0..64).step_by(7) {
+            let (b, rest) = self.0.split_first()?;
+            self.0 = rest;
+            n |= ((b & 127) as u64) << shift;
+            if b & 128 == 0 {
+                return Some(n);
+            }
+        }
+        None
+    }
+    fn small<T: TryFrom<u64>>(&mut self) -> Option<T> {
+        self.number()?.try_into().ok()
+    }
+    /// How many follow. Each takes a byte at least.
+    fn count(&mut self) -> Option<usize> {
+        self.small().filter(|n| *n <= self.0.len())
+    }
+    fn span(&mut self) -> Option<Span> {
+        let n = self.number()?;
+        let from = self.1.checked_add((n >> 1) as i64 ^ -((n & 1) as i64))?;
+        let to = from.checked_add(self.small()?)?;
+        self.1 = to;
+        self.2.get(usize::try_from(from).ok()?..usize::try_from(to).ok()?)?;
+        Some((from as u32, to as u32))
+    }
+    fn text(&mut self) -> Option<String> {
+        let n = self.count()?;
+        let (t, rest) = self.0.split_at(n);
+        self.0 = rest;
+        String::from_utf8(t.into()).ok()
+    }
+}
+
+impl Playlist {
+    /// `of` tells which file the text is in.
+    pub fn index(&self, of: &[u8]) -> Vec<u8> {
+        let mut p = Pen(Vec::with_capacity(self.entries.len() * 16), 0);
+        [PARSED, shows::RULES].iter().for_each(|n| p.number(*n as u64));
+        p.number(of.len() as u64);
+        p.0.extend_from_slice(of);
+        p.number(self.text.len() as u64);
+        p.text(&self.guide_link);
+        p.number(self.groups.len() as u64);
+        for g in &self.groups {
+            p.text(&g.name);
+            g.counts.iter().for_each(|n| p.number(*n as u64));
+        }
+        p.number(self.entries.len() as u64);
+        for e in &self.entries {
+            let kind = VIDEO.iter().position(|v| *v == e.kind).unwrap_or(VIDEO.len());
+            p.number(e.section as u64 | (kind as u64) << 2);
+            p.number(e.group as u64);
+            p.number(e.kept as u64);
+            p.number((e.show.wrapping_add(1)) as u64);
+            [e.guide_id, e.logo, e.title, e.url].iter().for_each(|s| p.span(*s));
+        }
+        p.number(self.shows.len() as u64);
+        for s in &self.shows {
+            p.text(&s.name);
+            p.text(&s.base);
+            p.number(s.also.len() as u64);
+            s.also.iter().for_each(|a| p.text(a));
+            p.number(s.group as u64);
+            p.number(s.episodes.len() as u64);
+            s.episodes.iter().for_each(|e| [e.item, e.season as u32, e.number as u32].iter().for_each(|n| p.number(*n as u64)));
+            p.number(s.series.len() as u64);
+            s.series.iter().for_each(|(n, at)| [*n, *at as u64].iter().for_each(|n| p.number(*n)));
+            p.number(s.stub.map_or(0, |n| n as u64 + 1));
+        }
+        // In their order, so that the same list always gives the same.
+        let mut full: Vec<_> = self.full.iter().collect();
+        full.sort();
+        p.number(full.len() as u64);
+        for (n, s) in full {
+            p.number(*n as u64);
+            p.span(*s);
+        }
+        let mut past: Vec<_> = self.past.iter().collect();
+        past.sort();
+        p.number(past.len() as u64);
+        for (n, (kind, form)) in past {
+            p.number(*n as u64);
+            p.span(*kind);
+            p.span(*form);
+        }
+        p.number(self.stubs.len() as u64);
+        for s in &self.stubs {
+            [s.item as u64, s.series, s.changed as u64].iter().for_each(|n| p.number(*n));
+        }
+        p.0
+    }
+
+    /// The list again. The text comes back if the index is not of this one, was made by other rules, or is damaged.
+    pub fn by_index(text: String, of: &[u8], index: &[u8]) -> Result<Self, String> {
+        let text = tidied(text);
+        match Self::read_index(&text, of, index) {
+            Some(list) => Ok(Self { text, ..list }),
+            None => Err(text),
+        }
+    }
+
+    fn read_index(text: &str, of: &[u8], index: &[u8]) -> Option<Self> {
+        let mut e = Eye(index, 0, text);
+        if e.number()? != PARSED as u64 || e.number()? != shows::RULES as u64 || e.count()? != of.len() {
+            return None;
+        }
+        e.0 = e.0.strip_prefix(of)?;
+        if e.number()? != text.len() as u64 {
+            return None;
+        }
+        let mut list = Self { guide_link: e.text()?, ..Default::default() };
+        for _ in 0..e.count()? {
+            let name = e.text()?;
+            let mut counts = [0; 4];
+            for c in &mut counts {
+                *c = e.small()?;
+            }
+            list.groups.push(Group { search: name.to_lowercase(), name, counts });
+        }
+        let groups = list.groups.len();
+        let many = e.count()?;
+        list.entries.reserve_exact(many);
+        for _ in 0..many {
+            let what = e.number()?;
+            let section = [Section::Live, Section::Movies, Section::Series][..].get(what as usize & 3).copied()?;
+            let kind = VIDEO.get((what >> 2) as usize).copied().unwrap_or(LIVE);
+            let group = e.small().filter(|g| (*g as usize) < groups)?;
+            let (kept, show) = (e.small()?, e.small::<u32>()?.wrapping_sub(1));
+            let (guide_id, logo, title, url) = (e.span()?, e.span()?, e.span()?, e.span()?);
+            list.entries.push(Entry { title, url, guide_id, logo, group, kind, section, kept, show });
+        }
+        let item = |e: &mut Eye| e.small::<u32>().filter(|n| (*n as usize) < many);
+        for _ in 0..e.count()? {
+            let (name, base) = (e.text()?, e.text()?);
+            let also = (0..e.count()?).map(|_| e.text()).collect::<Option<_>>()?;
+            let group = e.small().filter(|g| *g < groups)?;
+            let episodes = (0..e.count()?).map(|_| Some(shows::Episode { item: item(&mut e)?, season: e.small()?, number: e.small()? })).collect::<Option<_>>()?;
+            let series = (0..e.count()?).map(|_| Some((e.number()?, e.number()? as i64))).collect::<Option<_>>()?;
+            let stub = match e.small::<u32>()? {
+                0 => None,
+                n => Some(n - 1).filter(|n| (*n as usize) < many).map(Some)?,
+            };
+            list.shows.push(Show { name, base, also, group, episodes, series, stub });
+        }
+        if list.entries.iter().any(|e| e.show != NONE && e.show as usize >= list.shows.len()) {
+            return None;
+        }
+        for _ in 0..e.count()? {
+            list.full.insert(item(&mut e)?, e.span()?);
+        }
+        for _ in 0..e.count()? {
+            list.past.insert(item(&mut e)?, (e.span()?, e.span()?));
+        }
+        for _ in 0..e.count()? {
+            list.stubs.push(Stub { item: item(&mut e)?, series: e.number()?, changed: e.number()? as i64 });
+        }
+        (e.0.is_empty() && many > 0).then_some(list)
+    }
 }
 
 fn parse(text: &str) -> Playlist {
@@ -351,6 +597,7 @@ fn parse(text: &str) -> Playlist {
     let mut list = Playlist::default();
     let mut index: HashMap<&str, usize> = HashMap::new();
     let mut entry: Option<&str> = None;
+    let mut before = ("", 0);
     for (n, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
         let line = line.trim();
         if n == 0 && line.starts_with("#EXTM3U") {
@@ -367,14 +614,19 @@ fn parse(text: &str) -> Playlist {
             if !is_web_link(line) {
                 continue;
             }
-            let name = attr(info, "group-title=\"");
+            let about = Told::by(info);
+            let name = about.group;
             let name = if name.is_empty() { "(no category)" } else { name };
             let groups = &mut list.groups;
-            let group = *index.entry(name).or_insert_with(|| {
-                groups.push(Group { name: name.to_string(), search: name.to_lowercase(), counts: [0; 4] });
-                groups.len() - 1
-            });
-            let title = title_of(info);
+            // Most follow another one of their category.
+            if before.0 != name {
+                before = (name, *index.entry(name).or_insert_with(|| {
+                    groups.push(Group { name: name.to_string(), search: name.to_lowercase(), counts: [0; 4] });
+                    groups.len() - 1
+                }));
+            }
+            let group = before.1;
+            let title = about.title;
             let (kind, section) = sort_out(line, title);
             if section == Section::Series && shows::nameless(title) {
                 let full = attr(info, "tvg-name=\"");
@@ -403,8 +655,8 @@ fn parse(text: &str) -> Playlist {
             list.entries.push(Entry {
                 title: span(title),
                 url: span(line),
-                guide_id: span(attr(info, "tvg-id=\"")),
-                logo: span(attr(info, "tvg-logo=\"")),
+                guide_id: span(about.guide_id),
+                logo: span(about.logo),
                 group: group as u32,
                 kind,
                 section,

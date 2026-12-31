@@ -1,5 +1,6 @@
 //! Requests of a core that runs as WebAssembly: the web engine around it makes them, and waits for the
 //! whole answer. `ask.rs` does the same on the other systems.
+use crate::aside;
 use std::io::{Cursor, Read};
 use std::time::Duration;
 
@@ -8,6 +9,10 @@ unsafe extern "C" {
     /// Asks with `question`: how, the address, the seconds that it may take, and then the names and what
     /// is in the headers, each on a line. Returns the status, or below 0: -1 not reached, -2 too slow.
     fn ask(question: *const u8, length: usize, body: *const u8, body_length: usize) -> i32;
+    /// The same without waiting: -3 as long as there is no answer to the question with this number. It is
+    /// asked after so many milliseconds.
+    fn ask_later(number: i32, pause: u32, question: *const u8, length: usize, body: *const u8, body_length: usize) -> i32;
+    fn answer_is_there(number: i32) -> i32;
     /// How long a part of the answer is: 0 its body, 1 its headers, 2 the address that it came from.
     fn length(part: i32) -> usize;
     /// Copies that part, and lets go of it.
@@ -46,7 +51,15 @@ impl Request {
 
     pub fn send(self, body: &[u8]) -> Result<Response, String> {
         let question = format!("{}\n{}{}", self.question, self.limit.as_secs().max(1), self.headers);
-        let status = unsafe { ask(question.as_ptr(), question.len(), body.as_ptr(), body.len()) };
+        let changes = !self.question.starts_with("GET\n");
+        let later = aside::answered(&self.question, changes, |number, pause| match unsafe { ask_later(number, pause, question.as_ptr(), question.len(), body.as_ptr(), body.len()) } {
+            -3 => None,
+            status => Some(Self::read(status)),
+        });
+        later.unwrap_or_else(|| Self::read(unsafe { ask(question.as_ptr(), question.len(), body.as_ptr(), body.len()) }))
+    }
+
+    fn read(status: i32) -> Result<Response, String> {
         let part = |n| {
             let mut bytes = vec![0u8; unsafe { length(n) }];
             unsafe { take(n, bytes.as_mut_ptr()) };
@@ -60,6 +73,11 @@ impl Request {
     }
 }
 
+pub fn is_there(number: i32) -> bool {
+    unsafe { answer_is_there(number) != 0 }
+}
+
+#[derive(Clone)]
 pub struct Response {
     pub status: u16,
     body: Vec<u8>,

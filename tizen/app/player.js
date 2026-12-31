@@ -275,7 +275,8 @@
     opened = true;
     if (!call('open', link)) return broken('PLAYER_ERROR_INVALID_URI');
     call('setListener', listener(mine));
-    call('setDisplayRect', ...(small ? CORNER : WHOLE));
+    method = '';
+    place(small ? CORNER : WHOLE);
     if (p.agent) call('setStreamingProperty', 'USER_AGENT', p.agent);
     // AVPlay takes no less than 4 seconds.
     const seconds = Math.max(4, Math.round((p.live ? ahead : 0) / 1000));
@@ -573,6 +574,14 @@
     show();
   }
 
+  // Where the picture was put last. A TV may leave a small picture black if it is told more than has changed, or
+  // before the page has made room for it.
+  let method = '', lies = '';
+  function place(rect) {
+    lies = rect.join(' ');
+    return call('setDisplayRect', rect[0], rect[1], rect[2], rect[3]);
+  }
+
   function applyShape() {
     if (!opened) return;
     // As large as it has to be for the picture to reach all edges, with what is too much outside of the screen.
@@ -590,10 +599,11 @@
         rect = [0, Math.round((1080 - h) / 2), 1920, h];
       }
     }
-    call('setDisplayMethod', shape === 'stretch' && !small ? 'PLAYER_DISPLAY_MODE_FULL_SCREEN' : 'PLAYER_DISPLAY_MODE_LETTER_BOX');
-    if (!call('setDisplayRect', rect[0], rect[1], rect[2], rect[3]) && shape === 'fill') {
+    const how = shape === 'stretch' && !small ? 'PLAYER_DISPLAY_MODE_FULL_SCREEN' : 'PLAYER_DISPLAY_MODE_LETTER_BOX';
+    if (how !== method && call('setDisplayMethod', how)) method = how;
+    if (!place(rect) && shape === 'fill') {
       shape = 'own';
-      call('setDisplayRect', 0, 0, 1920, 1080);
+      place(WHOLE);
       tell('This TV can’t cut the edges. Try “Stretch to fill screen”');
     }
   }
@@ -1250,7 +1260,8 @@
       if (c === KEY.UP || c === KEY.DOWN) { menuMove(c === KEY.UP ? -1 : 1); return true; }
       if (c === KEY.OK) { if (!held) menuPress(); return true; }
       if (c === KEY.BACK || c === KEY.LEFT) { if (!held) menuBack(); return true; }
-      if (c === KEY.RIGHT) return true;
+      // Right goes where the arrow points, and left goes back.
+      if (c === KEY.RIGHT) { if (!held && menu.entries[menu.at] && menu.entries[menu.at].more) menuPress(); return true; }
       menu = null;
     }
     if (after) {
@@ -1699,6 +1710,7 @@
       'State: ' + status + (seeking ? ', seeking' : '') + (buffering ? ', buffering ' + percent + ' %' : '') + (paused ? ', paused by the user' : ''),
       'Place: ' + (p.live ? 'live, clock ' + (clockAt < 0 ? 'silent' : clock(clockAt)) : clock(position) + ' of ' + (length ? clock(length) : 'unknown') + (target >= 0 ? ', going to ' + clock(target) : '')),
       'First picture: ' + (first ? 'after ' + seconds(first) : 'not yet') + (tries ? ', try ' + tries : ''),
+      'Place on the screen: ' + (lies || 'none yet'),
       'Picture: ' + SHAPES.filter(function (s) { return s.id === shape; })[0].name + (speed ? ', bandwidth ' + speed : '')
     ];
     all.push(['TV', [device() || 'unknown']]);
@@ -1766,8 +1778,13 @@
     document.documentElement.classList.toggle('pv-open', !to);
     document.documentElement.classList.toggle('pv-small', to);
     if (to) clearLines(); else around.says('');
-    if (free()) applyShape();
     show();
+    // First the page, then the picture, and once more in case the TV was not ready for it.
+    const mine = turn;
+    const again = function () { if (mine === turn && p && ui && small === to && free()) applyShape(); };
+    again();
+    requestAnimationFrame(function () { setTimeout(again, 60); });
+    setTimeout(again, 500);
   }
 
   // What the app around it may leave out.

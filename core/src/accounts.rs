@@ -66,6 +66,10 @@ impl Account {
     pub fn playlist_file(&self) -> PathBuf {
         crate::store::file(&format!("playlist-{}.dat", self.id))
     }
+    /// What was found in it, which can be found again.
+    pub fn index_file(&self) -> PathBuf {
+        crate::store::file(&format!("playlist-{}.index", self.id))
+    }
     pub fn guide_file(&self, n: usize) -> PathBuf {
         crate::store::file(&format!("guide-{}-{n}.dat", self.id))
     }
@@ -234,6 +238,7 @@ impl Account {
     /// Removes everything stored for this playlist.
     pub fn delete_files(&self) {
         let _ = std::fs::remove_file(self.playlist_file());
+        let _ = std::fs::remove_file(self.index_file());
         let _ = std::fs::remove_file(self.names_file());
         let _ = std::fs::remove_file(self.episodes_file());
         let _ = std::fs::remove_file(self.intros_file());

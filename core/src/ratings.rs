@@ -356,6 +356,7 @@ fn scores(ask: &Ask, id: &str, link: &dyn Fn(String) -> String) -> Result<Scores
     find(by)
 }
 
+#[derive(Clone)]
 struct Job {
     ask: Ask,
     look: Look,
@@ -393,6 +394,9 @@ impl Ratings {
             if ask {
                 let before = rated.clone();
                 problem = fetch(&job.ask, &job.look, &mut rated);
+                if aside::unanswered() {
+                    return true;
+                }
                 if rated != before {
                     info::save(&path, &rated);
                 }

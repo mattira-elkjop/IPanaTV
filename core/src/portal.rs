@@ -143,7 +143,7 @@ impl Portal {
         let page = |n: usize| {
             let query = format!("type={kind}&action=get_ordered_list&category={category}&genre={category}&sortby=added&p={n}");
             (0..3).find_map(|n| {
-                std::thread::sleep(std::time::Duration::from_millis(n * 700));
+                crate::aside::pause(std::time::Duration::from_millis(n * 700));
                 self.ask(&query).ok()
             }).ok_or(format!("the portal sent only part of its {}", if kind == "vod" { "films" } else { "series" }))
         };
