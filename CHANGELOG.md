@@ -1,5 +1,20 @@
 # Changes
 
+## 1.27.0
+
+Samsung TVs get most of what the Android TV app has. A TV with 1.26.0 fetches this version by itself:
+- **The TV guide along the time**: channels below each other, programmes beside them. Go right for what comes later, and left for what has been on
+- **The channel plays small beside the guide**, so you can go on looking. Press OK again for the full screen, without a new connection
+- **Press OK on a programme** to watch it, be reminded of it, or see it from the beginning if the provider keeps it
+- **Catch-up can be wound**: forward, back, and to live
+- **The list of channels over the picture**, with what is on now and next: press left, or the guide button
+- **Channel numbers** with the number buttons of the remote control
+- **Hold OK while something plays** for the whole menu: favourite, sleep timer, tracks and the rest
+- **Sleep timer**, also until the end of what plays
+- **Channels that keep stopping** get a larger buffer by themselves, and then the offer of a lighter version of the channel
+- **Reminders have a button that opens the channel**
+- **Series without a name in the playlist** get it from the provider, as in the other apps
+
 ## 1.26.0
 
 On Samsung TVs:

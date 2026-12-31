@@ -189,6 +189,7 @@ pub fn search(account: &Account, mut names: Names, mut wanted: Vec<Wanted>, know
             !found
         });
         // Not all at once, for the sake of the server.
+        #[cfg(not(target_family = "wasm"))]
         std::thread::sleep(Duration::from_millis(50));
     }
     if all {

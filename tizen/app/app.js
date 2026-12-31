@@ -253,7 +253,7 @@
     focused = what;
     if (before && before !== what) { if (before.blur) before.blur(); if (before.draw) before.draw(); }
     by('lists').classList.toggle('rails', what === rail);
-    if (before !== what && (before === rail || what === rail) && built) list.draw();
+    if (before !== what && (before === rail || what === rail) && built) shown().draw();
     if (what && what.draw) what.draw();
     if (built && settings) hinted();
   }
@@ -264,10 +264,16 @@
   var settings = null, pages = [], page = 0, fetching = '', refreshing = false, stale = false, fresh = true, size = 1, colours = '', version = Starter.version, until = 0, newer = '', ready = '';
   var PLACES = [['search', 'Search'], ['live', 'Live'], ['movies', 'Movies'], ['series', 'Series'], ['recordings', 'Recordings'], ['settings', 'Settings']];
 
-  function here() { return list.at; }
-  function keyHere() { var r = !settings && rows[list.at]; return r ? r.key : ''; }
+  // The channels are shown with their programmes along the time, so the guide stands where the list is otherwise.
+  var timed = false, many = 0;
+  function guiding() { return timed && !settings; }
+  function shown() { return guiding() ? guide : list; }
+  function here() { return shown().at; }
+  function keyHere() { var r = !settings && rows[here()]; return r ? r.key : ''; }
   function shut() { return said[6] !== ''; }
   function playing() { return Player.isOpen; }
+  // The player has the screen, and is not in the corner.
+  function watching() { return Player.isOpen && !Player.small; }
 
   function row(s) {
     var f = fields(s);
@@ -279,15 +285,15 @@
   function need(from, to) {
     if (settings) return;
     var first = -1, last = -1;
-    for (var n = Math.max(0, from - 4); n < Math.min(list.count, to + 12); n++) if (!rows[n] && !asking[n]) { if (first < 0) first = n; last = n; }
+    for (var n = Math.max(0, from - 4); n < Math.min(many, to + 12); n++) if (!rows[n] && !asking[n]) { if (first < 0) first = n; last = n; }
     if (first < 0) return;
     for (n = first; n <= last; n++) asking[n] = true;
     var mine = round;
     Core.ask('rows', first, last + 1).then(function (s) {
       if (mine !== round) return;
       entries(s).forEach(function (r, i) { delete asking[first + i]; if (r) rows[first + i] = row(r); });
-      if (!settings) list.draw();
-      if (first <= list.at && list.at <= last && built) moved(list.at, true);
+      if (!settings) shown().draw();
+      if (first <= here() && here() <= last && built) moved(here(), true);
     });
   }
   function forget() { rows = {}; asking = {}; round++; }
@@ -299,7 +305,7 @@
   var sought = {}, dead = {}, wants = [], seeking = false;
   // Covers that the playlist lacks are looked for one at a time, those on the screen first.
   function seek() {
-    if (seeking || playing()) return;
+    if (seeking || watching()) return;
     var what = wants.pop();
     if (!what) return;
     seeking = true;
@@ -317,11 +323,11 @@
     Core.ask('found', what).then(function (link) {
       if (!link) { wants.push(what); setTimeout(seek, 300); return; }
       sought[what] = link;
-      if (link !== '0' && !settings && !playing()) redraw();
+      if (link !== '0') redraw();
     });
   }
   var drawing = null;
-  function redraw() { if (!drawing) drawing = setTimeout(function () { drawing = null; if (!settings && !playing()) list.draw(); }, 30); }
+  function redraw() { if (!drawing) drawing = setTimeout(function () { drawing = null; if (!settings && !watching()) shown().draw(); }, 30); }
   function picture(r) {
     // Its own, unless that is gone, or else what was found elsewhere.
     var link = r.logo && images[r.logo] !== 'no' ? r.logo : '', what = '';
@@ -436,6 +442,43 @@
     moved: moved,
   });
 
+  // The channels with their programmes along the time.
+  var strayed = false;
+  var guide = Timeline(by('guide'), {
+    size: function () { return size; },
+    focus: function () { return focused === guide; },
+    ask: function (from, to, first, last) {
+      need(first, last);
+      return Core.ask('programmes', first, last, from, to).then(function (s) {
+        return s.split('\x1e').map(function (row) {
+          var f = row ? row.split('\x1f') : [], all = [];
+          for (var n = 0; n + 2 < f.length; n += 3) all.push({ title: f[n], start: +f[n + 1], stop: +f[n + 2] });
+          return all;
+        });
+      });
+    },
+    title: function (n) { return rows[n] ? rows[n].title : ''; },
+    name: function (n) {
+      var r = rows[n], e = el('div');
+      if (!r) return e;
+      if (r.number) e.appendChild(el('span', 'number', r.number));
+      if (r.framed) e.appendChild(picture(r));
+      e.appendChild(el('b', '', r.title));
+      if (r.star) e.appendChild(icon('starFull', '', 'var(--accentLine)'));
+      return e;
+    },
+    press: function (n, start) {
+      var r = rows[n];
+      if (!r) return;
+      // What plays in the corner already gets the whole screen.
+      if (Player.small && Player.play.key === r.key && start <= Date.now() / 1000) return toFront();
+      if (start) Core.ask('pressProgramme', n, start).then(act); else Core.ask('press', n, r.key).then(act);
+    },
+    hold: function (n, start) { if (rows[n]) openMenu(rows[n], -1, start); },
+    moved: function () { strayed = Player.small; picked = true; moved(guide.at, true); },
+    edge: function () { focus(side); },
+  });
+
   // A field to type in. The TV's own keyboard opens with it.
   function field(input, o) {
     var typing = false;
@@ -495,7 +538,7 @@
     about(0);
     clearTimeout(looks);
     looks = setTimeout(function () {
-      if (!built || !series || playing() || menu || !sides.some(function (s) { return s.news; })) return;
+      if (!built || !series || watching() || menu || !sides.some(function (s) { return s.news; })) return;
       var shown = list.shown();
       Core.ask('saw', shown[0], shown[1]);
       Core.ask('side').then(function (s) { if (!settings) { sides = entries(s).map(aside); side.draw(); } });
@@ -506,13 +549,13 @@
 
   // An opened series tells about itself until another episode is chosen.
   var told = 0, picked = false;
-  function tellAll() { var r = rows[list.at]; if (r && !heads[list.at]) openAbout(series && !picked ? -1 : list.at, r.key, 0); }
+  function tellAll() { var n = here(), r = rows[n]; if (r && !heads[n]) openAbout(series && !picked ? -1 : n, r.key, 0, null, guiding() ? guide.start : 0); }
   function about(times) {
-    var r = rows[list.at], mine = ++told;
-    if (settings || !built || !r || said[2] === undefined || playing()) { if (!r || settings) empty(by('about')); return; }
+    var n = here(), r = rows[n], mine = ++told, start = guiding() ? guide.start : 0;
+    if (settings || !built || !r || said[2] === undefined || watching()) { if (!r || settings) empty(by('about')); return; }
     setTimeout(function () {
       if (mine !== told) return;
-      Core.ask('about', series && !picked ? -1 : list.at, r.key).then(function (s) {
+      (start ? Core.ask('programme', n, start) : Core.ask('about', series && !picked ? -1 : n, r.key)).then(function (s) {
         if (mine !== told || settings) return;
         var a = fields(s), e = empty(by('about'));
         // The right arrow leads to all of it.
@@ -548,6 +591,7 @@
         series = l[3];
         heads = {};
         if (l[4]) l[4].split(',').forEach(function (n) { heads[n] = true; });
+        timed = !!l[5];
         show(+l[0], at, +l[2]);
         if (then) then();
       });
@@ -580,6 +624,14 @@
   }
 
   function fillList(count, at) {
+    many = count;
+    // Whoever was in one of the two is in the other now.
+    var one = guiding() ? list : guide;
+    if (focused === one) focused = shown();
+    if (before === one) before = shown();
+    by('lists').classList.toggle('guiding', guiding());
+    if (guiding()) { list.fill(0, 0); return guide.fill(count, at, guide.count === count); }
+    guide.fill(0, 0);
     var room = by('list').clientWidth, columns = covers ? Math.max(2, Math.floor((room + 28) / (236 * size + 28))) : 1;
     coverWide = (room - 28 * (columns - 1)) / columns;
     list.fill(count, at, columns, covers ? Math.round(coverWide * 1.5 + 96 * size) : Math.round((series ? 96 : 112) * size), covers ? 8 : 4);
@@ -587,12 +639,13 @@
 
   function status() {
     by('count').textContent = settings ? '' : said[0];
-    by('note').textContent = said[1] || (fetching ? 'Refreshing the ' + fetching + '…' : '');
+    by('note').textContent = says || said[1] || (fetching ? 'Refreshing the ' + fetching + '…' : '');
     by('state').textContent = said[2];
     by('clock').textContent = clock();
   }
 
   function into() {
+    if (guiding() && !shut() && guide.count) return focus(guide);
     if (settings) return focus(list);
     if (shut()) return Core.ask('askPin').then(function () { question(here()); });
     if (list.count) focus(list); else if (places[0] === SEARCH) focus(search);
@@ -600,7 +653,7 @@
 
   function rest() {
     var key = keyHere();
-    if (built && !settings && key) Core.ask('rest', list.at, key);
+    if (built && !settings && key) Core.ask('rest', here(), key);
   }
 
   function go(place, enter) {
@@ -614,23 +667,25 @@
   function chooseSide(n, enter) {
     drop();
     if (series) return Core.ask('chooseSide', n).then(function (at) { list.choose(+at); moved(+at, true); if (enter) focus(list); });
-    update(function () { return Core.ask('chooseSide', n); }, function () { if (enter && (shut() || list.count)) into(); });
+    update(function () { return Core.ask('chooseSide', n); }, function () { if (enter && (shut() || many)) into(); });
   }
 
   // Does what the core says is next: what, and with which row.
   function act(s) {
     if (!built) return;
     var f = fields(s), what = f[0], n = +f[1];
+    // Another page takes the place of the picture.
+    if (Player.isOpen && (what === 'opened' || what === 'settings' || what === 'anew' || what === 'signin')) Player.close();
     if (what === 'lists' || what === 'settings') share(5000);
     if (what === 'lists') update(function () { return n; });
-    else if (what === 'play' || what === 'begin') Core.ask('play', n, what === 'begin').then(play);
+    else if (what === 'play' || what === 'begin') Core.ask('play', n, what === 'begin').then(function (s) { play(s, true); });
     else if (what === 'opened') update(function () { return n; }, function () { focus(list); if (!list.count) askEpisodes(); });
     else if (what === 'settings') { var at = list.at; colour().then(function () { openSettings(at); }); }
     else if (what === 'anew') begin();
     else if (what === 'carry') carry(n);
     else if (what === 'ask') question(n > 0 ? n : here());
-    else if (what === 'menu') more((rows[here()] || {}).text || 'Found', here());
-    else if (what === 'ready') Core.ask('ready').then(play);
+    else if (what === 'menu') more(guiding() && guide.title || (rows[here()] || {}).text || 'Found', here());
+    else if (what === 'ready') Core.ask('ready').then(function (s) { play(s); });
     else if (what === 'signin') signIn();
     else if (what) hint('Not available on this TV yet.', 5000);
   }
@@ -670,7 +725,7 @@
     menu = before = null;
     by('over').className = '';
     empty(by('over'));
-    focus(b || list);
+    focus(b || shown());
   }
   function over(what, content) {
     var b = menu ? before : focused;
@@ -717,16 +772,19 @@
   }
   function more(name, at, line) { Core.ask('more').then(function (s) { showMenu(name, offerEntries(s, at), [], line || (/(^|\x1e)\+  /.test(s) ? 2 : 0)); }); }
 
-  function openMenu(r, sideRow) {
+  // `start` is that of a programme in the guide, and `p` what plays over the whole screen.
+  function openMenu(r, sideRow, start, p) {
     if (menu) return;
     var at = here(), none = !r;
-    (none && sideRow < 0 ? Promise.resolve('') : Core.ask('menu', none ? -1 : at, r ? r.key : '', sideRow >= 0 ? sideRow : '')).then(function (s) {
+    (none && sideRow < 0 ? Promise.resolve('') : Core.ask('menu', none ? -1 : at, r ? r.key : '', sideRow >= 0 ? sideRow : '', start || '', !!p)).then(function (s) {
       var ways = [];
       PLACES.forEach(function (p, n) {
-        if (!rail.off(n)) ways.push({ name: p[1], icon: p[0], on: settings ? n === SETTINGS : n === places[0], press: function () { rail.choose(n); go(n, true); } });
+        if (!rail.off(n)) ways.push({ name: p[1], icon: p[0], on: settings ? n === SETTINGS : n === places[0], press: function () { if (playing() && (n || p)) Player.close(); rail.choose(n); go(n, true); } });
       });
-      var also = none ? [] : [{ name: 'About this title', press: function () { openAbout(at, r.key, 0); } }];
-      showMenu(r ? r.title : (sides[sideRow] || {}).name || 'Menu', offerEntries(s, at).concat(also), ways);
+      var also = none ? [] : [{ name: start ? 'About this programme' : 'About this title', press: function () { openAbout(at, r.key, 0, null, start); } }];
+      if (playing()) also.push({ name: 'Stop playing', press: function () { Player.close(); } });
+      if (p && Player.play !== p) return;
+      showMenu(r ? r.title : (sides[sideRow] || {}).name || 'Menu', (p ? Player.entries() : []).concat(offerEntries(s, at), also), ways);
     });
   }
 
@@ -746,15 +804,15 @@
     p.el.style.fontSize = '27px';
     Starter.file('licences.txt', function (bytes) { if (menu === p && bytes) p.el.textContent = new TextDecoder().decode(bytes).replace(/\f/g, '\n\n'); });
   }
-  function openAbout(at, key, times, p) {
+  function openAbout(at, key, times, p, start) {
     p = p || textPage();
-    Core.ask('about', at, key).then(function (s) {
+    (start ? Core.ask('programme', at, start) : Core.ask('about', at, key)).then(function (s) {
       if (menu !== p) return;
       var a = fields(s), e = empty(p.el);
       e.appendChild(el('h1', '', a[0]));
       if (a[1]) e.appendChild(el('div', '', a[1])).style.color = 'var(--muted)';
       e.appendChild(el('div', '', '\n' + (a[2] || (a[3] ? 'Loading…' : 'No description.'))));
-      if (a[3] && times < 20) setTimeout(function () { if (menu === p) openAbout(at, key, times + 1, p); }, 400);
+      if (a[3] && times < 20) setTimeout(function () { if (menu === p) openAbout(at, key, times + 1, p, start); }, 400);
     });
   }
 
@@ -848,6 +906,7 @@
   // The first page
 
   function login(problem, was, can) {
+    if (playing()) Player.close();
     built = false;
     Starter.good();
     was = was || ['', '', '', ''];
@@ -1026,6 +1085,8 @@
       pages = found.map(function (p) { p.lines = p.lines.concat((extra[p.name] || []).filter(Boolean)); return p; }).filter(function (p) { return p.lines.length; });
       sides = pages.map(function (p) { return { name: p.name, note: '', news: p.name === 'About' && (!!newer || !!ready || ending()) }; });
       by('lists').classList.remove('finds');
+      by('lists').classList.remove('guiding');
+      if (focused === guide) focused = list;
       empty(by('about'));
       by('empty').textContent = '';
       by('heading').textContent = '‹  Settings';
@@ -1080,7 +1141,7 @@
     if (playing() || refreshing) return;
     refreshing = true;
     Core.ask('guideDue', starting).then(function (due) {
-      if (!due && !asked) { refreshing = false; return; }
+      if (!due && !asked) { refreshing = false; return nameSeries(); }
       fetching = 'TV guide';
       status();
       return Core.ask('guide', '1').then(function (problem) {
@@ -1088,7 +1149,17 @@
         fetching = '';
         if (problem && asked) Core.ask('tell', 'Couldn\'t refresh the TV guide: ' + problem + '. The last copy is still used.');
         if (built && !settings && !playing()) update(here); else if (built) status();
+        nameSeries();
       });
+    });
+  }
+  // Some playlists don't tell the names of series, but the provider's own lists do.
+  function nameSeries() {
+    if (playing() || refreshing || !built) return;
+    refreshing = true;
+    Core.ask('findNames', keyHere()).then(function (n) {
+      refreshing = false;
+      if (+n >= 0 && built && !settings && !menu) update(function () { return n; });
     });
   }
   function refresh(more, asked) {
@@ -1110,7 +1181,7 @@
     update(function () { return Core.ask('take', keyHere()).then(function (n) { return +n < 0 ? at : n; }); });
   }
   // The rows may say something new, though they are the same.
-  function again() { forget(); list.draw(); status(); }
+  function again() { forget(); if (guiding()) guide.again(); else list.draw(); status(); }
 
   var sharing = null, shared = false;
   function share(ms) { clearTimeout(sharing); sharing = setTimeout(shareNow, ms); }
@@ -1206,23 +1277,122 @@
     lastChannel: function () { return Core.ask('lastChannel').then(played); },
     onNow: function (key) { return Core.ask('onNow', key).then(function (s) { var a = fields(s); return { title: a[0], facts: a[1], text: a[2], part: a[4] === '' ? null : a[4] / 1000 }; }); },
     source: function (key, url) { return Core.ask('source', key, url); },
+    says: function (text) { if (says !== text) { says = text; status(); } },
+    flow: function (what, position, ahead) { return Core.ask('flow', what, Math.round(position || 0), ahead || 0); },
+    lighter: function (key) { return Core.ask('lighter', key).then(function (s) { var f = s ? s.split('\x1f') : [], all = []; for (var n = 0; n + 1 < f.length; n += 2) all.push({ key: f[n], name: f[n + 1] }); return all; }); },
+    replayAt: function (key, at, to) { return Core.ask('replayAt', key, Math.round(at), Math.round(to)).then(function (s) { var f = fields(s); return s ? { url: f[0], from: +f[1] } : null; }); },
+    aired: function (key, at) { return Core.ask('aired', key, at).then(function (s) { var f = fields(s); return s ? { note: f[0], most: +f[1], channel: f[2] } : null; }); },
+    replayed: function (key, played) { Core.ask('replayed', key, played); },
+    channel: function (key) { Core.ask('playChannel', key).then(function (s) { if (s && playing()) play(s); }); },
+    menu: function (p) { openMenu({ key: p.key, title: p.title }, -1, 0, p); },
+    back: function (p) { if (guiding() && p.live) toBack(); else Player.close(); },
+    channels: function (p) { if (guiding()) toBack(); else channels(p); },
     closed: function (p) {
       var at = here(), load = stale;
-      stale = false;
+      stale = strayed = false;
+      says = '';
       by('lists').style.display = '';
       Safe.now();
       update(function () {
         return (load ? Core.ask('take', p ? p.key : '') : Promise.resolve()).then(function () { return p ? Core.ask('played', p.key, at) : at; });
-      }, function () { focus(settings ? list : focused || list); });
+      }, function () { focus(settings ? list : focused === list || focused === guide || !focused ? shown() : focused); });
       share(2000);
     },
   };
   function played(s) {
     if (!s) return null;
     var f = fields(s);
-    return { row: +f[0], key: f[1], title: f[2], live: !!f[3], start: +f[4], length: +f[5], url: f[6], next: f[7], earlier: !!f[8], autoNext: !!f[9], audio: f[10], subtitle: f[11], agent: f[12] };
+    return { row: +f[0], key: f[1], title: f[2], live: !!f[3], start: +f[4], length: +f[5], url: f[6], next: f[7], earlier: !!f[8], autoNext: !!f[9], audio: f[10], subtitle: f[11], agent: f[12], from: +f[13] || 0, past: f[13] !== '' && f[13] !== undefined };
   }
-  function play(s) {
+  var says = '';
+  // From the guide to the picture and back. What plays goes on.
+  function toFront() {
+    by('lists').style.display = 'none';
+    unhint();
+    Player.box(false);
+    strayed = false;
+  }
+  function toBack() {
+    var p = Player.play;
+    close();
+    by('lists').style.display = '';
+    Player.box(true);
+    if (p.row < guide.count && rows[p.row] && rows[p.row].key === p.key) guide.choose(p.row);
+    guide.toNow();
+    strayed = false;
+    focus(guide);
+    again();
+    about(0);
+  }
+
+  // The channels of the list over the picture, with what the chosen one shows and what comes there.
+  function channels(p) {
+    if (menu || settings || covers || series || !many) return;
+    var box = el('div', 'channels'), all = el('div', 'all'), head = el('div'), times = el('div', 'times'), coming = [], turn = 0, resting = null;
+    box.appendChild(all);
+    box.appendChild(el('div', 'shows', '', head, times));
+    function tell(row, start, times) {
+      var mine = times ? turn : ++turn, now = Math.floor(Date.now() / 1000);
+      clearTimeout(resting);
+      // Once the remote control rests, because holding a key passes many.
+      resting = setTimeout(function () {
+        Promise.all([start ? Core.ask('programme', row, start) : Core.ask('about', row, ''), start ? null : Core.ask('programmes', row, row + 1, now, now + 2 * 86400)]).then(function (got) {
+          if (mine !== turn || menu !== left && menu !== right) return;
+          var a = fields(got[0]);
+          if (got[1] !== null) {
+            var f = got[1] ? got[1].split('\x1f') : [];
+            coming = [];
+            for (var n = 0; n + 2 < f.length; n += 3) coming.push({ title: f[n], start: +f[n + 1], stop: +f[n + 2] });
+            right.fill(coming.length, 0, 1, 72, 2);
+          }
+          empty(head);
+          head.appendChild(el('h1', 'one', a[0]));
+          head.appendChild(el('div', 'facts one', a[1]));
+          if (a[4] !== '') head.appendChild(part(a[4] / 1000));
+          if (a[2]) head.appendChild(el('p', '', a[2]));
+          if (coming.length) head.appendChild(el('h2', '', '', focused === left ? el('small', '', 'Right goes there') : null, el('span', '', 'Programmes')));
+          if (a[3] && times < 20) tell(row, start, times + 1);
+        });
+      }, times ? 400 : 150);
+    }
+    function pressed(n) {
+      var r = rows[n];
+      close();
+      if (r) Core.ask('press', n, r.key).then(act);
+    }
+    var left = List(all, {
+      draw: drawRow,
+      need: need,
+      skip: function (n) { return !!heads[n]; },
+      press: pressed,
+      hold: function (n) { var r = rows[n]; close(); if (r) { list.choose(n); openMenu(r, -1); } },
+      moved: function (n) { tell(n, 0, 0); },
+      edge: function (way) { if (way > 0) { if (coming.length) turnTo(right); else close(); } },
+    });
+    var right = List(times, {
+      draw: function (n) {
+        var c = coming[n], now = Date.now() / 1000, d = new Date(c.start * 1000), other = d.toDateString() !== new Date().toDateString();
+        return el('div', 'time', '', el('small', '', c.start <= now && now < c.stop ? 'Now' : (other ? ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()] + ' ' : '') + clock(c.start)), el('span', 'one', c.title));
+      },
+      press: function (n) {
+        var at = left.at, c = coming[n];
+        if (!c || c.start <= Date.now() / 1000) return pressed(at);
+        // It is still to come: what can be done about it.
+        close();
+        Core.ask('menu', at, '', '', c.start).then(function (s) { showMenu(c.title, offerEntries(s, at), []); });
+      },
+      moved: function (n) { tell(left.at, coming[n].start, 0); },
+      edge: function (way) { if (way < 0) turnTo(left); },
+    });
+    function turnTo(what) { menu = what; focus(what); tell(left.at, what === right ? coming[right.at].start : 0, 0); }
+    over(left, box);
+    left.fill(many, Math.min(p.row, many - 1), 1, Math.round(112 * size), 4);
+    focus(left);
+    tell(left.at, 0, 0);
+  }
+
+  // `chosen`: in the list or the guide that is shown.
+  function play(s, chosen) {
     var p = played(s);
     if (!p) return update(here);
     if (!p.url) return more('Choose', here());
@@ -1230,9 +1400,12 @@
     if (getting) { getting.abort(); due = 0; }
     around.buffer = +said[4] || 2000;
     list.choose(p.row);
-    by('lists').style.display = 'none';
+    // From the guide it starts in the corner, and OK once more gives it the screen.
+    var corner = !!chosen && guiding() && p.live && !watching();
+    if (!corner) by('lists').style.display = 'none';
     unhint();
-    Player.open(p, around);
+    Player.open(p, around, corner);
+    if (!corner) toFront();
   }
 
   // Beginning
@@ -1283,13 +1456,13 @@
     if (!built) return;
     status();
     lookForUpdate();
-    if (!playing() && !settings && places[0] === LIVE && !menu) again();
+    if (!watching() && !settings && places[0] === LIVE && !menu) again();
     background(false);
     share(0);
-    if (!playing() && !menu && !side.carry) Core.ask('reminder').then(function (s) {
-      if (!s || !built || playing() || menu) return;
+    if (!menu && !side.carry) Core.ask('reminder').then(function (s) {
+      if (!s || !built || menu) return;
       var r = fields(s);
-      showMenu(clock(+r[3]) + '  ' + r[2], [{ name: 'Not now', press: function () {} }], []);
+      showMenu(clock(+r[3]) + '  ' + r[2], [{ name: 'Watch ' + r[1], press: function () { Core.ask('playChannel', r[0]).then(function (s) { if (s) play(s); }); } }, { name: 'Not now', press: function () {} }], []);
     });
   }, 60000);
   setTimeout(function () {
@@ -1327,26 +1500,59 @@
   // The remote control. OK that is held opens the menu, so it does its work when it is let go of.
 
   var held = null, gone = false, left = 0;
-  function press() { if (focused && focused.press) focused.press(); }
+  function press() { if (watching() && !menu) Player.key(OK); else if (focused && focused.press) focused.press(); }
+
+  // The number of a channel, typed with the remote control.
+  var digits = '', numbered = -1, tune = null;
+  function digit(code) {
+    var d = code >= 48 && code <= 57 ? code - 48 : code >= 96 && code <= 105 ? code - 96 : -1;
+    if (d < 0 || !built || menu || focused && focused.typing && focused.typing() || (watching() ? !Player.play.live && !Player.play.past : settings || covers || !many)) return false;
+    var all = digits = (digits + d).slice(-5);
+    clearTimeout(tune);
+    Core.ask('number', +all).then(function (s) {
+      if (all !== digits) return;
+      var f = fields(s);
+      numbered = s ? +f[0] : -1;
+      by('number').textContent = all + (s ? '   ' + f[1] : '');
+      by('number').className = 'shown';
+      tune = setTimeout(toNumber, 1600);
+    });
+    return true;
+  }
+  function toNumber() {
+    clearTimeout(tune);
+    var n = numbered;
+    digits = '';
+    numbered = -1;
+    by('number').className = '';
+    if (n < 0 || !built) return;
+    if (watching()) return Core.ask('play', n).then(function (s) { if (s && playing()) play(s); });
+    if (guiding()) guide.choose(n); else { list.choose(n); moved(n); }
+    focus(shown());
+  }
   document.addEventListener('keydown', function (e) {
     var code = e.keyCode;
-    if (playing() && !menu) { if (Player.key(code)) e.preventDefault(); return; }
+    if (!e.repeat && digit(code)) { e.preventDefault(); return; }
+    // OK goes there without waiting for another digit.
+    if (digits && code === OK) { e.preventDefault(); gone = true; toNumber(); return; }
+    if (watching() && !menu && code !== OK) { if (Player.key(code)) e.preventDefault(); return; }
+    if (Player.small && !menu && code === 413) { e.preventDefault(); Player.close(); return; }
     if (by('hint').className && hinting && code !== OK && !side.carry) unhint();
     if (code === OK) {
-      if (focused && focused.enter && focused.enter()) { e.preventDefault(); gone = true; return; }
-      if (!held && !e.repeat && !gone) held = setTimeout(function () { held = null; gone = true; if (focused && focused.hold && !focused.carry) focused.hold(); }, 600);
+      if (!watching() && focused && focused.enter && focused.enter()) { e.preventDefault(); gone = true; return; }
+      if (!held && !e.repeat && !gone) held = setTimeout(function () { held = null; gone = true; if (watching() && !menu) around.menu(Player.play); else if (focused && focused.hold && !focused.carry) focused.hold(); }, 600);
       e.preventDefault();
       return;
     }
     if (code === BACK || code === 27) { e.preventDefault(); return back(); }
-    if (code === 457 && built && !menu && !settings && focused === list) { e.preventDefault(); tellAll(); return; }
+    if (code === 457 && built && !menu && !settings && (focused === list || focused === guide)) { e.preventDefault(); tellAll(); return; }
     if (code === MENU || code === TOOLS) { e.preventDefault(); if (!menu && focused && focused.hold) focused.hold(); return; }
     var used = focused && focused.key && focused.key(code);
     if (used === true) e.preventDefault();
   });
   document.addEventListener('keyup', function (e) {
     if (e.keyCode !== OK) return;
-    if (held) { clearTimeout(held); held = null; if (focused && focused.carry) focused.carry(0); else press(); }
+    if (held) { clearTimeout(held); held = null; if (!watching() && focused && focused.carry) focused.carry(0); else press(); }
     gone = false;
   });
 
@@ -1357,6 +1563,8 @@
     if (side.carry) return side.carry(0);
     if (settings) return focused === rail ? leave() : focus(focused === side ? rail : side);
     if (series) return update(function () { return Core.ask('leave').then(function (n) { return Math.max(0, +n); }); }, function () { focus(list); });
+    // Back to what plays after looking around. Once more leads on, as ever.
+    if (focused === guide) return strayed && Player.small ? toFront() : guide.toNow() || focus(side);
     if (focused === list) return focus(places[0] === SEARCH ? search : side);
     if (focused === search || focused === side) return focus(rail);
     leave();

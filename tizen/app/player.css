@@ -2,12 +2,16 @@
 
 /* The TV draws its picture behind the page, so nothing else may be in front of it. */
 html.pv-open, html.pv-open body { background: transparent; }
-html.pv-open body > *:not(#player) { visibility: hidden; }
+html.pv-open body > *:not(#player):not(#over):not(#hint):not(#number) { visibility: hidden; }
+html.pv-open #over, html.pv-open #hint { z-index: 1100; }
 
 #player {
   position: fixed; left: 0; top: 0; width: 1920px; height: 1080px; overflow: hidden; z-index: 1000;
   color: #f3f3f4; font-family: "SamsungOne", "Roboto", "Noto Sans", Arial, sans-serif; font-size: 32px; line-height: 1.25;
 }
+/* In the corner beside the lists. */
+#player.pv-corner { left: 1368px; top: 24px; width: 512px; height: 288px; z-index: 1; }
+#player.pv-corner .pv-video, #player.pv-corner .pv-cover { width: 512px; height: 288px; }
 #player div { box-sizing: border-box; }
 .pv-video, .pv-cover, .pv-dim, .pv-menu, .pv-details { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; }
 .pv-cover { background: #000; }

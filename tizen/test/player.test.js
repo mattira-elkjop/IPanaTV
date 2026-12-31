@@ -125,7 +125,10 @@ test('one press changes the channel at once, and the first one has none before i
 
 test('last channel, and the keys that are left to the main page', async () => {
   await watch(Main.channel(2));
-  same([await press(K.LEFT), await press(K.RED), await press(49)], [false, false, false]);
+  Main.asked = 0;
+  Player.close();
+  await (Player.open(Main.channel(2), Object.assign({ channels: () => Main.asked++ }, Main.around)), TV.pass(3000));
+  same([await press(K.RED), await press(49), await press(K.LEFT), Main.asked], [false, false, true, 1]);
   await press(K.RIGHT);
   ok(/no earlier channel/.test(said('pv-say')), said('pv-say'));
   Main.last = Main.channel(7);
@@ -334,6 +337,93 @@ test('the end of a film closes it, and episodes by the buttons', async () => {
   await press(K.CH_UP);
   ok(/could not be opened/.test(said('pv-say')), said('pv-say'));
   same(TV.state(), 'PLAYING');
+});
+
+// A programme of the past: a jump needs another address, and the place counts from the programme's beginning.
+test('catch-up jumps with a new address, and writes down the place in the programme', async () => {
+  const asked = [], played = [];
+  const around = Object.assign({}, Main.around, {
+    replayAt: (key, at, to) => { asked.push([Math.round(at / 1000), Math.round(to / 1000)]); return { url: 'http://line.example.com/past/' + Math.floor(to / 60000), from: Math.floor(to / 60000) * 60000 }; },
+    replayed: (key, yes) => played.push(yes), aired: () => ({ note: 'Was on at 18:00', most: 3000000, channel: 'channel 3' }), channel: (key) => { Main.went = key; }
+  });
+  Player.open(Main.film({ key: 'past', past: true, from: 600000, start: 630000, length: 3600000, url: 'http://line.example.com/past/10' }), around);
+  await TV.pass(8000);
+  same([TV.seeks || [], played], [[], [true]]);
+  near(last()[1], 604000, 4000);
+  await press(K.UP);
+  ok(/Was on at 18:00/.test(said('pv-facts')), said('pv-facts'));
+  await press(K.RIGHT, 6);
+  await TV.pass(4000);
+  ok(/past\/11$/.test(TV.opened[1]), TV.opened);
+  same([TV.seeks || [], TV.most, TV.wrong], [[], 1, []]);
+  await TV.pass(6000);
+  near(last()[1], 665000, 6000);
+  // Not beyond what there is yet.
+  await hold(K.RIGHT, 20000);
+  await TV.pass(3000);
+  near(asked[asked.length - 1][1], 3000, 1);
+  await press(K.DOWN);
+  ok(/^Go to live/.test(said('pv-buttons')), said('pv-buttons'));
+  await press(K.OK);
+  same(Main.went, 'channel 3');
+});
+
+test('a programme that the provider does not have says what to do', async () => {
+  TV.defaults.fail = 'PLAYER_ERROR_CONNECTION_FAILED';
+  const played = [];
+  Player.open(Main.film({ key: 'past', past: true, from: 0, start: 0, length: 3600000 }), Object.assign({}, Main.around, { replayed: (key, yes) => played.push(yes), aired: () => ({ note: '', most: 3600000, channel: 'c' }) }));
+  await TV.pass(30000);
+  ok(/No catch-up available/.test(said('pv-say')), said('pv-say'));
+  same([played, Main.records, TV.opened.length], [[false], [], 3]);
+});
+
+test('it plays in the corner beside the lists, and over the whole screen again', async () => {
+  const says = [];
+  Player.open(Main.channel(2), Object.assign({}, Main.around, { says: (s) => says.push(s) }), true);
+  await TV.pass(3000);
+  same([TV.rect, Player.small, said('pv-bar')], [[1368, 24, 512, 288], true, null]);
+  ok(/Connecting/.test(says.join()) && says[says.length - 1] === '', says);
+  Player.box(false);
+  await TV.pass(300);
+  same([TV.rect, Player.small, TV.opened.length], [[0, 0, 1920, 1080], false, 1]);
+  ok(said('pv-bar') !== null);
+  Player.box(true);
+  Player.open(Main.channel(3), Main.around, true);
+  await TV.pass(3000);
+  same([TV.rect, Player.small, TV.most], [[1368, 24, 512, 288], true, 1]);
+  Player.close();
+  same([Player.small, document.documentElement.className], [false, '']);
+});
+
+test('the sleep timer closes it, also after the next title', async () => {
+  await watch(Main.channel(2));
+  Player.entries().filter((e) => /^Sleep timer: off/.test(e.name))[0].press();
+  await TV.pass(300);
+  await press(K.DOWN);
+  await press(K.OK);
+  ok(Player.entries().some((e) => e.name === 'Sleep timer: in 15 min'), Player.entries().map((e) => e.name));
+  await press(K.CH_UP);
+  await TV.pass(880000);
+  ok(Player.isOpen);
+  await TV.pass(30000);
+  same([Player.isOpen, TV.open], [false, 0]);
+});
+
+test('a channel that keeps stopping gets a larger buffer, and then a lighter version', async () => {
+  let help = '';
+  const asked = [];
+  Player.open(Main.channel(2), Object.assign({}, Main.around, { flow: (what, at, ahead) => { asked.push(what); const h = what === 1 ? help : ''; if (h) help = ''; return h; }, lighter: () => [{ key: 'less', name: 'Channel 2 SD' }], channel: (key) => { Main.went = key; } }));
+  await TV.pass(5000);
+  ok(asked[0] === 0 && asked.filter((a) => a === 1).length >= 2, asked);
+  help = '8000';
+  await TV.pass(3000);
+  same(TV.opened.length, 2);
+  ok(/buffer is now 8 s/.test(said('pv-say')), said('pv-say'));
+  help = '-1';
+  await TV.pass(3000);
+  ok(/lighter version/.test(said('pv-say')), said('pv-say'));
+  Player.entries()[0].press();
+  same([Main.went, TV.most], ['less', 1]);
 });
 
 test('tracks are named in English, whatever the TV calls their fields', async () => {

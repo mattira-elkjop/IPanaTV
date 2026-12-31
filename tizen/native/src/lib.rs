@@ -1,8 +1,10 @@
 //! The core for Samsung TVs: what `core.js` calls. Every question and answer is text: the name of what is
 //! wanted and what goes with it. The same as `android/native`, for the parts that this app has so far.
 #![cfg(target_family = "wasm")]
-use ipanatv_core::{accounts::{Account, Kind}, aside, data::Playlist, drive::Step, net, now, portal, secret::{self, Closed, Keeper}, store, tv::{About, Deed, Offer, Place, Play, Then, Tv}};
+use ipanatv_core::{accounts::{Account, Kind}, aside, data::Playlist, drive::Step, media::{Flow, Help}, names, net, now, portal, secret::{self, Closed, Keeper}, store, tv::{About, Deed, Offer, Place, Play, Then, Tv}};
 use std::cell::RefCell;
+use std::sync::atomic::AtomicBool;
+use std::time::Instant;
 
 #[link(wasm_import_module = "ipanatv")]
 unsafe extern "C" {
@@ -19,6 +21,8 @@ struct App {
     tv: Tv,
     /// A newer playlist that waits to be shown.
     newer: Option<(String, Playlist)>,
+    /// How a channel arrives while it plays.
+    flow: Option<Flow>,
 }
 
 thread_local! {
@@ -90,7 +94,7 @@ fn play(tv: &Tv, p: Option<Play>) -> String {
     let s = &tv.lib.settings;
     let [audio, subtitle] = [&s.audio, &s.subtitle].map(|w| w.as_ref().map_or(String::new(), |w| format!("={w}")));
     let agent = net::called_at(&p.url).unwrap_or_default();
-    fields([&p.row.to_string(), &p.key, &p.title, yes(p.live), &p.start.to_string(), &p.length.to_string(), &p.url, &p.next, yes(p.earlier), yes(s.next_episode), &audio, &subtitle, &agent])
+    fields([&p.row.to_string(), &p.key, &p.title, yes(p.live), &p.start.to_string(), &p.length.to_string(), &p.url, &p.next, yes(p.earlier), yes(s.next_episode), &audio, &subtitle, &agent, &p.from.map_or(String::new(), |f| f.to_string())])
 }
 
 /// What a web app can't do is left out of the settings, by its heading.
@@ -186,6 +190,26 @@ fn answer(app: &mut App, what: &str, with: &[&str]) -> String {
             let Some(account) = store::Settings::load().accounts.into_iter().find(|a| a.id == word(1)) else { return "the playlist is gone".into() };
             net::fetch_guides(&account, &links).err().unwrap_or_default()
         }
+        // What to look for in the provider's lists: series that the playlist does not name. Or nothing.
+        "nameless" => tv.nameless().map_or(String::new(), |w| serde_json::to_string(&w).unwrap_or_default()),
+        // Looks for them in a worker of its own: the id of the playlist, and what to look for. Slow.
+        "makeNames" => {
+            store::keep_in(word(0).into());
+            secret::protect_with(Box::new(Safe));
+            if !secret::ready(&store::folder()) {
+                return String::new();
+            }
+            let account = store::Settings::load().accounts.into_iter().find(|a| a.id == word(1));
+            let (Some(account), Ok((wanted, known))) = (account, serde_json::from_str::<(Vec<names::Wanted>, _)>(word(2))) else { return String::new() };
+            let found = names::search(&account, names::Names::load(&account), wanted, &known, &AtomicBool::new(false));
+            serde_json::to_string(&found).unwrap_or_default()
+        }
+        // Shows what was found for the playlist with this id. The last is the title that is chosen now:
+        // returns its row, or -1 if nothing has changed.
+        "named" => match serde_json::from_str(word(1)) {
+            Ok(found) if tv.lib.account.id == word(0) => tv.take_names(found, word(2)).map_or("-1".into(), |r| r.to_string()),
+            _ => "-1".into(),
+        },
         "account" => tv.lib.account.id.clone(),
         "unknown" => yes(tv.unknown().is_some()).into(),
         "episodes" => {
@@ -210,10 +234,11 @@ fn answer(app: &mut App, what: &str, with: &[&str]) -> String {
         "carry" => tv.carry(row(0), word(1) == "1").to_string(),
         // The place in the list of the entry beside it, for a series with seasons.
         "sideAt" => tv.side_at(row(0)).to_string(),
-        // How many rows, whether they are covers, the entry beside them, the open series, and the headings.
+        // How many rows, whether they are covers, the entry beside them, the open series, the headings,
+        // and whether they are channels with their programmes along the time.
         "list" => {
             let heads = tv.headings().iter().map(|n| n.to_string()).collect::<Vec<_>>().join(",");
-            fields([&tv.lib.rows.len().to_string(), yes(tv.covers()), &tv.side_at(row(0)).to_string(), tv.show_name().unwrap_or(""), &heads])
+            fields([&tv.lib.rows.len().to_string(), yes(tv.covers()), &tv.side_at(row(0)).to_string(), tv.show_name().unwrap_or(""), &heads, yes(tv.guides())])
         }
         // Rows from the first number up to the second.
         "rows" => (row(0)..row(1).min(tv.lib.rows.len())).map(|n| {
@@ -223,6 +248,14 @@ fn answer(app: &mut App, what: &str, with: &[&str]) -> String {
             let logo = l.logo.as_deref().map_or(String::new(), |own| tv.picture(n, own));
             fields([&tv.key_at(n), &l.number, &l.title, &l.sub, &l.end, l.text.as_deref().unwrap_or(""), &part, yes(l.star == Some(true)), yes(l.new), yes(l.logo.is_some()), &logo, yes(l.done), &l.badge, yes(l.keeps), yes(tv.starts(n))])
         }).collect::<Vec<_>>().join(NEXT),
+        // The programmes of the rows from the first number up to the second, between two times: title, start
+        // and stop of each, one after the other.
+        "programmes" => (row(0)..row(1).min(tv.lib.rows.len())).map(|n| {
+            tv.programmes(n, number(2), number(3)).iter().map(|(title, start, stop)| fields([title, &start.to_string(), &stop.to_string()])).collect::<Vec<_>>().join("\u{1f}")
+        }).collect::<Vec<_>>().join(NEXT),
+        // The same as "about" for the programme of a row that starts at this time.
+        "programme" => about(tv.programme(row(0), number(1))),
+        "pressProgramme" => then(Some(tv.press_programme(row(0), number(1)))),
         "about" if number(0) < 0 => about(tv.about_opened(true)),
         "about" => { let r = tv.meant(row(0), word(1)); about(tv.about(r, true)) }
         "onNow" => about(tv.on_now(word(0))),
@@ -231,13 +264,14 @@ fn answer(app: &mut App, what: &str, with: &[&str]) -> String {
         "leave" => tv.leave_show().map_or("-1".into(), |r| r.to_string()),
         "saw" => { tv.saw(row(0)..row(1)); String::new() }
         "press" => { let r = tv.meant(row(0), word(1)); then(tv.press(r)) }
-        // The menu of a row and its key, or with a third field of an entry beside the list.
+        // The menu of a row and its key, or with a third field of an entry beside the list. With a fourth it
+        // is that of the programme that starts then, and with a fifth that of a title that plays.
         "menu" => {
             if !word(2).is_empty() {
                 menu(tv.menu_of_side(row(2)))
             } else {
                 let r = if number(0) < 0 { usize::MAX } else { tv.meant(row(0), word(1)) };
-                menu(tv.menu_of_row(r))
+                menu(if !word(4).is_empty() { tv.menu_while_playing(r) } else if number(3) > 0 { tv.menu_of_programme(r, number(3)) } else { tv.menu_of_row(r) })
             }
         }
         "more" => menu(tv.menu()),
@@ -246,6 +280,38 @@ fn answer(app: &mut App, what: &str, with: &[&str]) -> String {
         "ready" => { let p = tv.ready(); play(tv, p) }
         "step" => { let p = tv.step(word(0), word(1) == "1"); play(tv, p) }
         "beside" => { let p = tv.beside(word(0), word(1) == "1"); play(tv, p) }
+        // A channel by its key, also if the list shows something else.
+        "playChannel" => { let p = tv.play_channel(word(0)); play(tv, p) }
+        // The row and name of the channel with this number in the list, or nothing.
+        "number" => tv.number(row(0)).map_or(String::new(), |(row, name)| fields([&row.to_string(), &name])),
+        // Copies of a channel that need less: the key and the quality of each.
+        "lighter" => tv.lighter(word(0)).into_iter().map(|(key, name)| fields([&key, &name])).collect::<Vec<_>>().join("\u{1f}"),
+        // Follows a channel. 0: another one begins. 1: it plays and is at this position, with so many
+        // milliseconds fetched ahead. 2: a wait now is not its fault. 3: the connection was lost. Returns
+        // nothing, or how much to fetch ahead from now on, or -1 if only a lighter channel is a help.
+        "flow" => {
+            let now = Instant::now();
+            let flow = app.flow.get_or_insert_with(|| Flow::new(now));
+            match row(0) {
+                0 => *flow = Flow::new(now),
+                1 => {
+                    flow.playing(now, number(1));
+                    match flow.help(now, number(2) as f32 / 1000.0) {
+                        Help::Nothing => {}
+                        Help::Larger(seconds) => return ((seconds * 1000.0) as i64).to_string(),
+                        Help::Lighter => return "-1".into(),
+                    }
+                }
+                2 => flow.interrupted(now),
+                _ => flow.lost(now),
+            }
+            String::new()
+        }
+        // For a programme of the past: its address from another place in it and where that begins, what to
+        // tell about a place, and whether it has played.
+        "replayAt" => tv.replay_at(word(0), number(1), number(2)).map_or(String::new(), |(url, from)| fields([&url, &from.to_string()])),
+        "aired" => ipanatv_core::past::aired(word(0), number(1), now()).map_or(String::new(), |a| fields([&a.note, &a.most.to_string(), &a.channel])),
+        "replayed" => { tv.lib.replayed(word(0), word(1) == "1"); String::new() }
         "lastChannel" => { let p = tv.last_channel(); play(tv, p) }
         "source" => tv.source(word(0), word(1)),
         "prefer" => { tv.prefer(word(0) == "1", word(1)); String::new() }

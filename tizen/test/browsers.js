@@ -11,6 +11,8 @@ async function modern() {
     name: 'Chromium ' + browser.version(),
     page: async () => {
       const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
+      // TELL=1 shows what goes wrong inside the page.
+      if (process.env.TELL) { page.on('pageerror', (e) => console.log('page: ' + e.stack)); page.on('console', (m) => console.log('page: ' + m.text())); }
       return { go: (url) => page.goto(url, { waitUntil: 'commit' }), run: (code) => page.evaluate(code), shot: (to) => page.screenshot({ path: to }), close: () => page.close() };
     },
     end: () => browser.close()

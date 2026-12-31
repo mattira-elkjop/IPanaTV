@@ -57,7 +57,7 @@ The first step is the TV's developer mode, which is well hidden:
 3. In the window that opens, turn on **Developer mode** and type the phone's address, which the app shows.
 4. Hold the remote's power button until the TV restarts. Leave developer mode on: turning it off can remove the app.
 
-Samsung's certificate for your TV lasts about a year. The phone reminds you before it ends, and renewing keeps the watch history. This version is new and has less than the others: no recording, no pausing of live TV and no skipping of intros.
+Samsung's certificate for your TV lasts about a year. The phone reminds you before it ends, and renewing keeps the watch history. It has nearly everything that the others have. The TV's own player leaves no way for recording, pausing live TV and skipping intros.
 
 ### Updates
 On Windows and Android the app tells you about a new version and installs it if you want. On a Samsung TV the app fetches it in the background and uses it the next time you open the app. If a new version doesn't start there, the one before it comes back. The TV needs the phone again only to renew the certificate, or when the app says so.

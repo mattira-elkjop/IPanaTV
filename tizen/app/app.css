@@ -117,3 +117,51 @@ input.focus { border-color: var(--accentLine); }
 .told strong { display: block; font-size: 76px; color: var(--accentLine); font-weight: 600; letter-spacing: 4px; }
 #hint { display: none; position: absolute; left: 50%; bottom: 88px; transform: translateX(-50%); max-width: 1700px; background: var(--raised); border: 2px solid var(--accentLine); border-radius: 16px; font-size: 34px; line-height: 1.4; padding: 24px 40px; z-index: 60; }
 #hint.shown { display: block; }
+
+/* The TV guide along the time. */
+#guide { position: relative; flex: 1; min-height: 0; overflow: hidden; display: none; }
+.guiding #guide { display: block; }
+.guiding #list { display: none; }
+.guiding #about { height: 296px; }
+.guiding #about p { -webkit-line-clamp: 4; }
+#guide > div { position: absolute; overflow: hidden; white-space: nowrap; }
+.day { font-size: calc(30px * var(--size)); font-weight: 600; padding-left: 20px; }
+.hour { font-size: calc(28px * var(--size)); color: var(--muted); }
+.channel { border-radius: 12px; background: var(--panel); }
+.channel.on { background: var(--raised); }
+.channel > div { display: flex; align-items: center; height: 100%; padding: 0 16px; font-size: calc(29px * var(--size)); }
+.channel .picture { width: 104px; height: 68px; margin-right: 18px; flex: none; font-size: 34px; }
+.channel .number { color: var(--muted); margin-right: 16px; }
+.channel b { font-weight: 600; flex: 1; white-space: normal; line-height: 1.15; max-height: 2.3em; overflow: hidden; }
+.channel svg { width: 30px; height: 30px; margin-left: 10px; flex: none; }
+.cell { border-radius: 12px; background: var(--panel); border: 4px solid transparent; padding: 6px 14px; }
+.cell.live, .cell.on { background: var(--raised); }
+.cell.on { border-color: var(--muted); }
+.cell.on.focus { border-color: var(--accentLine); }
+.cell b, .cell small { display: block; position: relative; overflow: hidden; text-overflow: ellipsis; }
+.cell b { font-size: calc(30px * var(--size)); font-weight: 400; line-height: 1.35; }
+.cell.live b { font-weight: 600; }
+.cell small { font-size: calc(25px * var(--size)); color: var(--muted); }
+.cell i { position: absolute; top: 0; bottom: 0; width: 4px; background: var(--alert); }
+.cell.none b { color: var(--muted); }
+
+/* What plays is in the corner: the TV draws it behind the page, so there is a hole for it. */
+html.pv-small, html.pv-small body { background: transparent; }
+html.pv-small #lists::before { content: ""; position: absolute; left: 1368px; top: 24px; width: 512px; height: 288px; box-shadow: 0 0 0 2000px var(--bg); z-index: -1; }
+html.pv-small #about { display: block !important; height: 296px; padding-right: 548px; }
+html.pv-small #title { margin-right: 540px; }
+
+/* The channels beside the picture, and what the chosen one shows. */
+.channels { position: absolute; left: 0; top: 0; width: 1800px; height: 1080px; background: var(--panel); }
+.channels .all { position: absolute; left: 24px; top: 24px; width: 836px; height: 1032px; overflow: hidden; }
+.channels .shows { position: absolute; left: 884px; top: 0; width: 916px; height: 1080px; padding: 28px 36px; background: var(--bg); }
+.shows h1 { font-size: 40px; font-weight: 600; }
+.shows .facts { font-size: 28px; color: var(--muted); margin: 6px 0 12px; }
+.shows p { font-size: 30px; line-height: 1.35; margin-top: 14px; max-height: 6.75em; overflow: hidden; }
+.shows h2 { position: absolute; left: 36px; right: 36px; top: 446px; font-size: 32px; font-weight: 600; color: var(--accentLine); }
+.shows h2 small { float: right; font-size: 26px; font-weight: 400; color: var(--muted); }
+.shows .times { position: absolute; left: 36px; right: 36px; top: 500px; bottom: 20px; overflow: hidden; }
+.time { display: flex; align-items: center; padding: 0 16px; font-size: 31px; }
+.time small { width: 170px; flex: none; font-size: 28px; color: var(--muted); }
+#number { display: none; white-space: pre; position: absolute; right: 72px; top: 56px; padding: 24px 44px; font-size: 48px; background: var(--raised); border: 2px solid var(--accentLine); border-radius: 16px; z-index: 1200; }
+#number.shown { display: block; }

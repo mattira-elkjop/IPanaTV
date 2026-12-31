@@ -480,7 +480,7 @@ function Engine(tell) {
     WebAssembly.instantiate(m.wasm, imports).then(function (made) {
       wasm = (made.instance || made).exports;
       wasm._initialize();
-      if (m.guide) return guideHere(m);
+      if (m.guide) return m.names ? namesHere(m) : guideHere(m);
       code = m.wasm;
       tell({ ready: true, restored: m.restored });
       var all = waiting;
@@ -512,7 +512,7 @@ function Engine(tell) {
 
   // Reading a long guide takes a slow TV many seconds, in which the lists would stand still. So another worker
   // makes its files, and ends: its memory is free again then. `then` gets nothing if that did not work.
-  function guideBeside(links, then) {
+  function guideBeside(links, then, names) {
     var other, limit, id = safely(function () { return ask(['account']); });
     function done(m) {
       if (!then) return;
@@ -520,6 +520,7 @@ function Engine(tell) {
       if (other) other.terminate();
       var next = then;
       then = null;
+      if (names) stopNames = null;
       next(m && m.guides ? m : null);
     }
     if (id === null) return;
@@ -530,8 +531,9 @@ function Engine(tell) {
       if (self.CODE) other.postMessage({ code: self.CODE });
       other.onmessage = function (e) { done(e.data); };
       other.onerror = function (e) { if (e.preventDefault) e.preventDefault(); done(null); };
+      if (names) stopNames = done;
       limit = setTimeout(done, 600000);
-      other.postMessage({ guide: id, links: links, wasm: code, key: key, files: files.all().filter(function (f) { return dear(f.path); }) });
+      other.postMessage({ guide: id, names: names, links: links, wasm: code, key: key, files: files.all().filter(function (f) { return dear(f.path); }) });
     } catch (e) { done(null); }
   }
   // In that other worker.
@@ -543,6 +545,22 @@ function Engine(tell) {
     });
   }
 
+  function namesHere(m) {
+    var found = ask(['makeNames', '/data', m.guide, m.names]);
+    tell({ guides: [], found: found });
+  }
+  // The same for the names of series, which is many small questions to the provider. It ends when something
+  // plays, because many providers allow one connection.
+  var stopNames = null;
+  function findNames(m) {
+    var none = { id: m.id, answer: '-1' }, id = safely(function () { return ask(['account']); }), what = safely(function () { return ask(['nameless']); });
+    if (!id || !what) return tell(none);
+    guideBeside([], function (made) {
+      if (broken || !made || !made.found) return tell(none);
+      answer({ id: m.id, ask: ['named', id, made.found, m.ask[1] || ''] });
+    }, what);
+  }
+
   function take(m) {
     if (m.start) return start(m);
     if (m.guide) {
@@ -551,6 +569,8 @@ function Engine(tell) {
       return begin(m);
     }
     if (waiting) return waiting.push(m);
+    if (m.ask && m.ask[0] === 'findNames') return broken ? answer(m) : findNames(m);
+    if (m.ask && m.ask[0] === 'flow' && stopNames) stopNames();
     // The long ones first fetch what they need, while others are answered.
     var long = m.ask && (m.ask[0] === 'fetch' ? 'list' : m.ask[0] === 'guide' && m.ask[1] === '1' ? 'guide' : '');
     if (!long || broken) return answer(m);

@@ -4,6 +4,7 @@ A web app for Samsung TVs from 2020 (Tizen 5.5) or newer. People install it from
 
 - `native/` is the bridge to the shared core (`../core`), which decides everything, as in the other apps. It becomes WebAssembly. TVs of 2020 have the web engine of Chromium 69, so `build.sh` rewrites it with [Binaryen](https://github.com/WebAssembly/binaryen) to what that one knows
 - `app/core.js` runs the core beside the screen (or on it, if a TV allows no workers), and gives it files, time and the network. `app/safe.js` keeps what is saved: a database, and a second copy of what must not be lost in two files that take turns, each with a checksum. The key is in the TV's own key store
+- `app/timeline.js` the TV guide along the time
 - `app/app.js` the screens, `app/player.js` the picture, sound and subtitles, through Samsung's AVPlay
 - `app/starter.js` what is installed begins with this. It starts the newest version that the app has fetched, or the installed one, and `app/worker.js` runs the core of a fetched one. These two, `app/index.html` and `app/config.xml` only change by an installation from the phone, so they hardly ever do. If they must, raise `NUMBER` in the starter and `NEEDS` in `pack.js`: TVs with an older starter then ask for the phone. Everything else comes with an update: a new script or style goes into `data-run` in `index.html`
 - `app/config.xml` the name and ID. **They never change**: another ID would be another app, without the history

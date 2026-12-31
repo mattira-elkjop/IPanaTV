@@ -11,6 +11,7 @@ document.body.innerHTML = [
   '<div id="about"></div>',
   '<div id="empty"></div>',
   '<div id="list"></div>',
+  '<div id="guide"></div>',
   '<div id="purpose"></div>',
   '</div>',
   '</div>',
@@ -19,4 +20,5 @@ document.body.innerHTML = [
   '<div id="page"></div>',
   '<div id="over"></div>',
   '<div id="hint"></div>',
+  '<div id="number"></div>',
 ].join('\n');

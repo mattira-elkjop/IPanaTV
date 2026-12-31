@@ -17,6 +17,7 @@ const app = path.resolve(__dirname, '../out/app');
 const seen = [];
 let moved = false, asking = false, wiki = 0; // how often a public database was asked
 let cores = 0; // how often a worker has fetched the core
+const apis = []; // what the provider's own lists were asked
 let down = false, channels = 40;
 const logo = '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="70"><rect width="120" height="70" rx="12" fill="#4aa3df"/></svg>';
 function time(t) { return new Date(t).toISOString().replace(/[-:T]/g, '').slice(0, 14) + ' +0000'; }
@@ -28,7 +29,16 @@ function playlist(port) {
   // Without covers of their own.
   for (let n = 1; n <= 3; n++) all.push('#EXTINF:-1 group-title="Lone",Lone ' + n + ' (201' + n + ')', 'http://127.0.0.1:' + port + '/movie/u/p/' + (300 + n) + '.mkv');
   for (let n = 1; n <= 12; n++) add('Series', 'The Harbour S0' + (1 + (n > 6)) + ' E0' + (n > 6 ? n - 6 : n), '', '/series/u/p/' + (200 + n) + '.mkv');
+  // The name of their series is only in the provider's own lists.
+  for (let n = 1; n <= 2; n++) add('Series', 'EP0' + n + ' - Part ' + n, '', '/series/u/p/' + (220 + n) + '.mkv');
   return all.join('\n');
+}
+// What the provider's own lists tell.
+function lists(action) {
+  if (action === 'get_series_categories') return [{ category_id: '1', category_name: 'Series' }];
+  if (action === 'get_series') return [{ name: 'The Harbour', series_id: 6, category_id: '1' }, { name: 'The Lighthouse', series_id: 7, category_id: '1' }];
+  if (action === 'get_series_info') return { info: { name: 'The Lighthouse' }, episodes: { 1: [221, 222].map((id, n) => ({ id: String(id), episode_num: n + 1, season: 1, title: 'Part ' + (n + 1) })) } };
+  return [];
 }
 function guide() {
   const hour = Math.floor(Date.now() / 3600000) * 3600000;
@@ -40,10 +50,15 @@ const types = { html: 'text/html', js: 'text/javascript', css: 'text/css', wasm:
 const server = http.createServer((q, a) => {
   const url = q.url.split('?')[0], port = server.address().port;
   const give = (type, body) => { a.writeHead(200, { 'Content-Type': type, 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' }); a.end(body); };
-  if (/^\/(list|guide|logo|live|movie|series)/.test(url)) {
+  if (url === '/player_api.php') {
+    const action = (/action=(\w+)/.exec(q.url) || [])[1] || '';
+    apis.push(action);
+    return give(types.json, JSON.stringify(lists(action)));
+  }
+  if (/^\/(playlist|guide|logo|live|movie|series)/.test(url)) {
     seen.push(url);
     if (down && !url.startsWith('/logo')) return q.socket.destroy();
-    if (url === '/list.m3u') return give('text/plain', playlist(port));
+    if (url === '/playlist/u/p/m3u_plus') return give('text/plain', playlist(port));
     if (url === '/guide.xml') return give('text/xml', guide());
     if (url === '/logo.svg') return give('image/svg+xml', logo);
     a.writeHead(404); return a.end();
@@ -134,7 +149,8 @@ async function key(code, hold) {
   await sleep((hold || 0) + 120);
 }
 async function keys(...all) { for (const k of all) await key(k); }
-const chosen = () => page.run('(function(){var e=document.querySelector(".row.on.focus");return e?e.innerText.replace(/\\s+/g," ").trim():""})()');
+// In the guide that is the channel and the programme.
+const chosen = () => page.run('(function(){var e=document.querySelector(".row.on.focus,.cell.on.focus"),c=e&&e.classList.contains("cell")&&document.querySelector("#guide .channel.on");return e?((c?c.innerText+" ":"")+e.innerText).replace(/\\s+/g," ").trim():""})()');
 async function on(what) {
   const end = Date.now() + 10000;
   while (!(await chosen()).includes(what)) { if (Date.now() > end) throw new Error('chosen is "' + await chosen() + '" and not "' + what + '"\n' + (await text()).slice(0, 600)); await sleep(100); }
@@ -147,6 +163,25 @@ const away = () => page.go(base + 'licences.txt');
 async function typeOver(words) { await page.run('(function(){var i=document.querySelectorAll("input");i[i.length-1].value=' + JSON.stringify(words) + '})();0'); }
 async function type(n, words) { await page.run('(function(){var i=document.querySelectorAll(".form input")[' + n + '];i.value=' + JSON.stringify(words) + '})();0'); }
 
+// Two of the same name take each other's place without a word, and then something else goes wrong.
+for (const name of fs.readdirSync(app).filter((n) => n.endsWith('.js'))) {
+  let names = [];
+  const twice = [];
+  for (const line of fs.readFileSync(path.join(app, name), 'utf8').split('\n')) {
+    const f = /^  function (\w+)/.exec(line), v = /^  (?:var|let|const) (.*)/.exec(line);
+    if (/^}/.test(line)) names = [];
+    const add = (n) => (names.includes(n) ? twice : names).push(n);
+    if (f) add(f[1]);
+    // Without what is inside of brackets and strings, where commas mean something else.
+    if (v) {
+      let s = v[1].replace(/\/\/.*/, '').replace(/'(\\.|[^'\\])*'/g, '0');
+      for (let was = ''; was !== s;) { was = s; s = s.replace(/\([^()]*\)|\[[^[\]]*\]|\{[^{}]*\}/g, '0'); }
+      s.split(/[({[]/)[0].split(',').forEach((d) => { const n = /^\s*(\w+)\s*(=|;|$)/.exec(d); if (n) add(n[1]); });
+    }
+  }
+  if (twice.length) throw new Error(name + ' has two of: ' + twice);
+}
+
 test('begins with a page for the playlist, and opens it', async () => {
   await open();
   await see('Your playlist', 30);
@@ -155,7 +190,7 @@ test('begins with a page for the playlist, and opens it', async () => {
   await keys(DOWN, DOWN, DOWN, DOWN, OK);
   await see('refused the link (404)');
   await shot('login-wrong');
-  await type(0, base + 'list.m3u');
+  await type(0, base + 'playlist/u/p/m3u_plus');
   await page.run('0');
   await keys(DOWN, DOWN, OK);
   await see('Channel 1', 20);
@@ -166,22 +201,90 @@ test('begins with a page for the playlist, and opens it', async () => {
   await shot('live');
 });
 
-test('a channel plays, and Back leads to it', async () => {
+const small = 'Player.isOpen && Player.small';
+test('the guide goes along the time, and a channel plays beside it', async () => {
+  await see('Today');
   await keys(DOWN, DOWN);
-  await on('Channel 3');
+  await until('document.querySelectorAll("#guide .channel")[2].className.indexOf("on") > 0');
+  await on('Programme 1');
   await key(OK);
-  await until('Player.isOpen');
+  await until(small);
   await until('played.length && /live\\/u\\/p\\/3.ts$/.test(played[played.length-1])');
-  await sleep(1500);
+  await sleep(700);
+  await shot('guide-small');
+  // Once more gives it the whole screen, without another connection.
+  await key(OK);
+  await until('Player.isOpen && !Player.small');
   await key(BACK);
-  if (await page.run('Player.isOpen')) await key(BACK);
+  if (await page.run('Player.isOpen && !Player.small')) await key(BACK);
+  await until(small);
+  if (await page.run('played.length') !== 1) throw new Error('it was opened again');
+  // To what comes later, which plays nothing but can be reminded of.
+  await key(RIGHT);
+  await on('Programme 2');
+  await see('What it is about');
+  await keys(RIGHT, RIGHT, RIGHT);
+  await on('Programme 5');
+  await shot('guide-later');
+  await key(OK);
+  await see('Remind me when it starts');
+  if (/\nRecord/.test(await text())) throw new Error('it offers to record');
+  await keys(OK);
+  await sleep(500);
+  // Back leads to what plays, then back again, then to now, and out of the guide.
+  await key(BACK);
+  await until('!Player.small');
+  await sleep(300);
+  await key(BACK);
+  if (await page.run('!Player.small')) await key(BACK);
+  await until(small);
+  await on('Programme 1');
+  await key(413);
   await until('!Player.isOpen');
-  await on('Channel 3');
+  await on('Programme 1');
+});
+
+test('a number leads to its channel, and over the picture to the next one', async () => {
+  await keys(49, 50);
+  await see('12   Channel 12');
+  await sleep(2000);
+  await until('document.querySelector("#guide .channel.on").innerText.indexOf("Channel 12") >= 0');
+  await keys(OK, OK);
+  await until('Player.isOpen && !Player.small');
+  await key(51);
+  await see('3   Channel 3');
+  await key(OK);
+  await until('/\\/3.ts$/.test(played[played.length-1])');
+  await until('!Player.small');
+  await key(OK, 800);
+  await see('Sleep timer: off');
+  await see('Favourite');
+  await shot('menu-playing');
+  await key(BACK);
+  // The list over the picture, which goes on playing.
+  const before = await page.run('played.length');
+  if (await page.run('document.querySelector("#player .pv-bar") !== null')) await key(BACK);
+  if (await page.run('Player.small')) throw new Error('it became small');
+  await key(LEFT);
+  await see('Channel 4');
+  await see('Programme 2');
+  await sleep(500);
+  await shot('channels-playing');
+  if (await page.run('played.length') !== before) throw new Error('something else plays');
+  await keys(DOWN, OK);
+  await until('/\\/4.ts$/.test(played[played.length-1])');
+  await until('!Player.small');
+  await sleep(300);
+  await key(413);
+  await until('!Player.isOpen');
 });
 
 test('holding OK opens the menu, and makes a favourite', async () => {
+  await on('Channel 4');
+  await key(UP);
+  await on('Channel 3');
   await key(OK, 800);
-  await see('About this title');
+  await see('About this programme');
   if (/\nRecord|Volume/.test(await text())) throw new Error('the menu offers what this TV can\'t do');
   await shot('menu');
   await keys(OK);
@@ -214,6 +317,19 @@ test('films have covers, and resume where they stopped', async () => {
   await until('!Player.isOpen');
   await sleep(500);
   if (film !== '') await on(film.split(' (')[0].split(' 20')[0]);
+});
+
+test('a series without a name gets it from the provider, who is asked once', async () => {
+  await key(LEFT);
+  await key(LEFT);
+  await key(DOWN);
+  await on('Series');
+  await key(OK);
+  await see('The Lighthouse', 30);
+  const t = await text();
+  if (/no series name/.test(t)) throw new Error('one is without a name: ' + t.slice(0, 500));
+  await shot('series');
+  if (apis.filter((a) => a === 'get_series_categories').length !== 1) throw new Error('asked: ' + apis);
 });
 
 async function resumes() {
@@ -368,7 +484,7 @@ test('a provider that is gone leaves the earlier list', async () => {
 // The backup comes from the same code as in the phone app, built for this computer.
 test('a new TV gets the playlist and the history from the phone', async () => {
   const file = path.join(require('os').tmpdir(), 'ipanatv-' + process.pid + '.backup');
-  require('child_process').execFileSync('cargo', ['run', '-q', '--locked', '-p', 'ipanatv-core', '--example', 'backup', '--', base + 'list.m3u', 'movie/107', file], { cwd: path.resolve(__dirname, '../..'), stdio: 'inherit' });
+  require('child_process').execFileSync('cargo', ['run', '-q', '--locked', '-p', 'ipanatv-core', '--example', 'backup', '--', base + 'playlist/u/p/m3u_plus', 'movie/107', file], { cwd: path.resolve(__dirname, '../..'), stdio: 'inherit' });
   const bytes = fs.readFileSync(file);
   fs.unlinkSync(file);
   const phone = http.createServer((q, a) => {

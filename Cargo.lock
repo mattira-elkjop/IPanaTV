@@ -1780,7 +1780,7 @@ dependencies = [
 
 [[package]]
 name = "ipanatv"
-version = "1.26.0"
+version = "1.27.0"
 dependencies = [
  "chrono",
  "eframe",
@@ -1828,6 +1828,7 @@ version = "0.0.0"
 dependencies = [
  "ipanatv-core",
  "qrcode",
+ "serde_json",
 ]
 
 [[package]]

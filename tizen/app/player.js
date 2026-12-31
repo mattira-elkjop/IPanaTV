@@ -23,10 +23,14 @@
   const KEY = {
     LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40, OK: 13, BACK: 10009, ESCAPE: 27,
     PLAY: 415, PAUSE: 19, PLAY_PAUSE: 10252, STOP: 413, REWIND: 412, FORWARD: 417, EARLIER: 10232, NEXT: 10233,
-    CHANNEL_UP: 427, CHANNEL_DOWN: 428, LAST_CHANNEL: 10190, INFO: 457, TOOLS: 10135, CAPTION: 10221
+    CHANNEL_UP: 427, CHANNEL_DOWN: 428, LAST_CHANNEL: 10190, INFO: 457, TOOLS: 10135, CAPTION: 10221, GUIDE: 458
   };
   const NAMED = ['MediaPlay', 'MediaPause', 'MediaPlayPause', 'MediaStop', 'MediaRewind', 'MediaFastForward', 'MediaTrackPrevious',
-    'MediaTrackNext', 'ChannelUp', 'ChannelDown', 'PreviousChannel', 'Info', 'Tools', 'Caption'];
+    'MediaTrackNext', 'ChannelUp', 'ChannelDown', 'PreviousChannel', 'Info', 'Tools', 'Caption', 'Guide'];
+
+  // Where the TV draws the picture: over everything, or in the corner beside the lists (as in app.css).
+  const WHOLE = [0, 0, 1920, 1080];
+  const CORNER = [1368, 24, 512, 288];
 
   const SHAPES = [
     { id: 'own', name: 'Original' },
@@ -69,6 +73,15 @@
   let toldPicture = false;
   let toldSound = false;
   let code = 0;           // the provider's answer, such as 403
+  let small = false;      // it is in the corner beside the lists
+  let base = 0;           // where in a programme of the past the address begins
+  let aired = null;       // what is told about that place, and how far one can go
+  let airedAt = -1;
+  let ahead = 0;          // how much of a channel is fetched ahead
+  let flowed = 0;
+  let lighter = null;     // copies of the channel that need less, once nothing else is a help
+  let sleep = 0;          // when it closes by itself
+  let sleepAtEnd = false;
 
   let opened = false;
   let began = 0;
@@ -219,7 +232,9 @@
     fails = { audio: 0, text: 0 };
     code = 0;
     if (document.hidden) { away = 'anew'; return; }
+    around.flow(2);
     if (!fresh) return start(mine);
+    if (p.past) return replay(mine);
     promise(function () { return around.source ? around.source(p.key, p.url) : link; }).then(function (url) {
       if (mine !== turn || !p) return;
       if (url) {
@@ -229,6 +244,22 @@
       start(mine);
     }, function () {
       if (mine === turn && p) broken('PLAYER_ERROR_CONNECTION_FAILED');
+    });
+    paint();
+  }
+
+  /** Another place in a programme of the past needs another address. */
+  function replay(mine) {
+    promise(function () { return around.replayAt(p.key, position, target >= 0 ? target : position); }).catch(function () { return null; }).then(function (it) {
+      if (mine !== turn || !p) return;
+      if (it) {
+        link = it.url;
+        hide(link);
+        base = it.from;
+      }
+      position = base;
+      target = -1;
+      start(mine);
     });
     paint();
   }
@@ -244,12 +275,12 @@
     opened = true;
     if (!call('open', link)) return broken('PLAYER_ERROR_INVALID_URI');
     call('setListener', listener(mine));
-    call('setDisplayRect', 0, 0, 1920, 1080);
+    call('setDisplayRect', ...(small ? CORNER : WHOLE));
     if (p.agent) call('setStreamingProperty', 'USER_AGENT', p.agent);
     // AVPlay takes no less than 4 seconds.
-    const ahead = Math.max(4, Math.round((p.live && around.buffer || 0) / 1000));
-    call('setBufferingParam', 'PLAYER_BUFFER_FOR_PLAY', 'PLAYER_BUFFER_SIZE_IN_SECOND', ahead);
-    call('setBufferingParam', 'PLAYER_BUFFER_FOR_RESUME', 'PLAYER_BUFFER_SIZE_IN_SECOND', ahead);
+    const seconds = Math.max(4, Math.round((p.live ? ahead : 0) / 1000));
+    call('setBufferingParam', 'PLAYER_BUFFER_FOR_PLAY', 'PLAYER_BUFFER_SIZE_IN_SECOND', seconds);
+    call('setBufferingParam', 'PLAYER_BUFFER_FOR_RESUME', 'PLAYER_BUFFER_SIZE_IN_SECOND', seconds);
     try {
       player().prepareAsync(function () {
         if (mine === turn && p) prepared();
@@ -277,7 +308,7 @@
     learnTracks();
     applyShape();
     const from = target >= 0 ? target : position;
-    if (p.live || from <= 0) return run();
+    if (p.live || p.past || from <= 0) return run();
     target = from;
     jumped = true;
     arrive = { to: from, tries: 0 };
@@ -320,7 +351,7 @@
   }
 
   function learnLength() {
-    if (p.live) return;
+    if (p.live || p.past) return;
     const ms = Number(ask('getDuration'));
     if (ms > 0 && isFinite(ms)) length = ms;
   }
@@ -403,19 +434,22 @@
       }
       arrive = null;
       target = -1;
-      position = ms;
+      position = base + ms;
       if (byUser) remember();
       byUser = false;
       return;
     }
-    position = ms;
+    position = base + ms;
   }
 
   /** The first picture, or the first sound if there is no picture. */
   function picture() {
     first = Math.max(1, now() - began);
     since = now();
-    if (!good) good = now();
+    if (!good) {
+      good = now();
+      if (p.past) around.replayed(p.key, true);
+    }
     note('First picture', 'after ' + seconds(first));
     learnLength();
     learnTracks();
@@ -435,7 +469,7 @@
     turn++;
     shut();
     message = '';
-    if (!p.next) return Player.close();
+    if (!p.next || sleepAtEnd) return Player.close();
     // A night's sleep must not mark a whole season as watched.
     after = now() + (p.autoNext && alone < ALONE ? 8000 : p.autoNext ? 600000 : 20000);
     button = -1;
@@ -450,8 +484,13 @@
     turn++;
     shut();
     tries++;
+    if (p.live) around.flow(3);
     const unable = /NOT_SUPPORTED/.test(why);
-    if (tries >= (unable ? 2 : why === 'NO_PLAYER' ? 1 : MOST)) {
+    // Nothing of a programme of the past has ever come.
+    if (p.past && !good && tries === 2) around.replayed(p.key, false);
+    if (p.past && !good && tries >= 3) {
+      message = 'No catch-up available for this programme. Press down to go to live';
+    } else if (tries >= (unable ? 2 : why === 'NO_PLAYER' ? 1 : MOST)) {
       message = words(why);
     } else {
       message = good ? 'The stream stopped. Reconnecting…' : unable ? 'This did not start. Trying again…' : 'No answer from the provider. Trying again…';
@@ -537,8 +576,8 @@
   function applyShape() {
     if (!opened) return;
     // As large as it has to be for the picture to reach all edges, with what is too much outside of the screen.
-    let rect = [0, 0, 1920, 1080];
-    if (shape === 'fill') {
+    let rect = small ? CORNER : WHOLE;
+    if (shape === 'fill' && !small) {
       const v = tracks.filter(function (t) { return t.type === 'VIDEO' && t.width > 0 && t.height > 0; })[0];
       const own = v ? v.width / v.height : 16 / 9;
       // Pictures of 720 by 576 or 480 are made for 4:3.
@@ -551,7 +590,7 @@
         rect = [0, Math.round((1080 - h) / 2), 1920, h];
       }
     }
-    call('setDisplayMethod', shape === 'stretch' ? 'PLAYER_DISPLAY_MODE_FULL_SCREEN' : 'PLAYER_DISPLAY_MODE_LETTER_BOX');
+    call('setDisplayMethod', shape === 'stretch' && !small ? 'PLAYER_DISPLAY_MODE_FULL_SCREEN' : 'PLAYER_DISPLAY_MODE_LETTER_BOX');
     if (!call('setDisplayRect', rect[0], rect[1], rect[2], rect[3]) && shape === 'fill') {
       shape = 'own';
       call('setDisplayRect', 0, 0, 1920, 1080);
@@ -897,6 +936,7 @@
   function tick() {
     if (!p) return;
     const time = now();
+    if (sleep && time >= sleep) return Player.close();
     if (after && time >= after) {
       after = 0;
       if (p.autoNext && alone < ALONE) {
@@ -929,6 +969,34 @@
     if (time - looked > (time - since < 15000 ? 3000 : 30000)) learnTracks();
     if (want.audio >= 0 && have.audio !== want.audio || want.text >= 0 && have.text !== want.text) settle();
     if (!paused && time - saved >= 4700) remember();
+    if (p.live && clockAt > 0 && ticks > 2 && time - flowed > 950) follow(time);
+  }
+
+  /** Helps a channel that keeps stopping. */
+  function follow(time) {
+    flowed = time;
+    const mine = turn;
+    promise(function () { return around.flow(1, clockAt, ahead); }).then(function (more) {
+      more = Number(more);
+      if (mine !== turn || !p || !more) return;
+      // It would cover the picture all the time if every stop were told.
+      if (more < 0 && lighter && now() - telling < 300000) return;
+      if (more > 0) {
+        ahead = more;
+        begin(true);
+        return tell('The channel kept stopping, so the buffer is now ' + more / 1000 + ' s', 20000);
+      }
+      const no = 'The channel keeps stopping, even with a larger buffer';
+      const say = function () { tell(lighter.length ? no + '. Hold OK for a lighter version' : no, 20000); };
+      if (lighter) return say();
+      lighter = [];
+      const key = p.key;
+      promise(function () { return around.lighter(key); }).then(function (all) {
+        if (!p || p.key !== key) return;
+        lighter = all || [];
+        say();
+      }, say);
+    }, function () {});
   }
 
   function guide() {
@@ -958,6 +1026,13 @@
     position = play.live ? 0 : Math.max(0, Number(play.start) || 0);
     length = play.live ? 0 : Math.max(0, Number(play.length) || 0);
     paused = false;
+    base = play.from || 0;
+    aired = null;
+    airedAt = -1;
+    ahead = Math.max(4000, around.buffer || 0);
+    flowed = 0;
+    lighter = null;
+    around.flow(0);
     good = 0;
     saved = 0;
     guard = 0;
@@ -1053,7 +1128,7 @@
       note('Into the background');
       if (after) away = 'card';
       else if (message && !again) away = 'message';
-      else if (!p.live && first && free() && call('suspend')) {
+      else if (!p.live && !p.past && first && free() && call('suspend')) {
         away = 'suspended';
         saver(true);
       } else {
@@ -1125,7 +1200,7 @@
     if (!held) steps = 0; else if (now() - stepped < 200) return;
     stepped = now();
     const by = steps++ < 5 ? 10000 : steps < 20 ? 30000 : 60000;
-    target = Math.min(Math.max(0, (target >= 0 ? target : position) + way * by), Math.max(0, length - 5000));
+    target = Math.min(Math.max(0, (target >= 0 ? target : position) + way * by), Math.max(0, Math.min(length - 5000, p.past && aired ? aired.most : length)));
     jumped = false;
     clearTimeout(goTimer);
     goTimer = setTimeout(go, 500);
@@ -1140,6 +1215,7 @@
     byUser = true;
     guard = 0;
     arrive = null;
+    if (p.past) return begin(true);
     seek(target, 12000);
   }
 
@@ -1190,9 +1266,10 @@
     }
     switch (c) {
       case KEY.OK: if (!held) press(); return true;
-      case KEY.BACK: case KEY.STOP: if (!held) Player.close(); return true;
-      // Beside a channel the main page may show its list.
-      case KEY.LEFT: if (p.live) return false; jump(-1, held); return true;
+      case KEY.BACK: if (!held) around.back(p); return true;
+      case KEY.STOP: if (!held) Player.close(); return true;
+      case KEY.LEFT: if (!p.live) jump(-1, held); else if (!held) around.channels(p); return true;
+      case KEY.GUIDE: if (p.live && !held) around.channels(p); return true;
       case KEY.RIGHT: if (!p.live) jump(1, held); else if (!held) other('last'); return true;
       case KEY.REWIND: if (p.live) show(); else jump(-1, held); return true;
       case KEY.FORWARD: if (p.live) show(); else jump(1, held); return true;
@@ -1206,7 +1283,7 @@
       case KEY.PLAY_PAUSE: if (!held) playPause(!paused); return true;
       case KEY.PLAY: if (!held) playPause(false); return true;
       case KEY.PAUSE: if (!held) playPause(true); return true;
-      case KEY.TOOLS: if (!held) openMenu(more); return true;
+      case KEY.TOOLS: if (!held) around.menu(p); return true;
       case KEY.CAPTION: if (!held) { if (ofType('TEXT').length) openMenu(texts); else tell('There are no subtitles here'); } return true;
       default: return false;
     }
@@ -1240,9 +1317,9 @@
     paint();
   }
 
-  function tell(what) {
+  function tell(what, ms) {
     told = what;
-    telling = now() + 8000;
+    telling = now() + (ms || 8000);
     paint();
   }
 
@@ -1251,13 +1328,14 @@
   function toButtons() {
     buttons = [];
     const add = function (when, name, press) { if (when) buttons.push({ name: name, press: press }); };
+    add(p.past && aired, 'Go to live', function () { around.channel(aired.channel); });
     add(p.next, 'Next episode', function () { other('beside', true); });
     add(p.earlier, 'Previous episode', function () { other('beside', false); });
     add(ofType('TEXT').length, 'Subtitles', function () { openMenu(texts); });
     add(ofType('AUDIO').length > 1, 'Sound', function () { openMenu(voices); });
     add(!p.live && good && length > 0, 'From the beginning', function () { to(0); });
     add(p.live, 'Last channel', function () { other('last'); });
-    add(true, 'More', function () { openMenu(more); });
+    add(true, 'More', function () { button = -1; around.menu(p); });
     button = 0;
     show();
   }
@@ -1327,14 +1405,22 @@
     };
   }
 
+  function sleeps() {
+    const set = function (ms, end) { return function () { sleep = ms ? now() + ms : 0; sleepAtEnd = end; }; };
+    const all = [{ name: 'Off', on: !sleep && !sleepAtEnd, press: set(0, false) }];
+    if (!p.live) all.push({ name: 'When this ends', on: sleepAtEnd, press: set(0, true) });
+    return { name: 'Sleep timer', entries: all.concat([15, 30, 60, 90].map(function (m) { return { name: 'After ' + m + ' minutes', press: set(m * 60000, false) }; })) };
+  }
+
   function more() {
-    const entries = [];
+    const entries = (lighter || []).map(function (l) { return { name: 'Play the lighter version: ' + l.name, press: function () { around.channel(l.key); } }; });
     const sound = track(playingSound());
     const text = track(want.text);
     const picture = SHAPES.filter(function (s) { return s.id === shape; })[0].name.split(',')[0].toLowerCase();
     if (ofType('TEXT').length) entries.push({ name: 'Subtitles: ' + (text ? text.name : 'off'), more: texts });
     if (ofType('AUDIO').length > 1) entries.push({ name: 'Sound: ' + (sound ? sound.name : 'none'), more: voices });
     entries.push({ name: 'Picture: ' + picture, more: shapes });
+    entries.push({ name: 'Sleep timer: ' + (sleepAtEnd ? 'when this ends' : sleep ? 'in ' + Math.ceil((sleep - now()) / 60000) + ' min' : 'off'), more: sleeps });
     if (p.live) entries.push({ name: 'Back to the last channel', press: function () { other('last'); } });
     entries.push({ name: 'Technical details', press: function () { openDetails(true); } });
     return { name: p.title, entries: entries };
@@ -1446,6 +1532,10 @@
     const time = now();
     const u = ui;
     see(u.cover, !first || !opened);
+    if (small) {
+      [u.menu, u.details, u.dim, u.card, u.bar].forEach(function (e) { see(e, false); });
+      return around.says(after ? 'Next episode' : saying(time));
+    }
     see(u.menu, !!menu);
     see(u.details, detailsOpen);
     // A picture that stands still for long can stay in some screens.
@@ -1465,6 +1555,7 @@
     if (!seen) return lift(false);
     const play = zapNext || p;
     const tells = play === p && p.live ? on : null;
+    if (p.past && play === p) learnAired(target >= 0 ? target : position);
     const place = target >= 0 ? target : position;
     see(u.icon, !play.live && (paused || !say));
     if (u.icon.pvPaused !== paused) {
@@ -1475,8 +1566,9 @@
     put(u.mark, 'LIVE');
     put(u.title, tells ? tells.title : play.title || '');
     put(u.time, play.live ? '' : length > 0 ? clock(place) + ' / ' + clock(length) : clock(place));
-    see(u.facts, !!(tells && tells.facts));
-    if (tells) put(u.facts, tells.facts || '');
+    const facts = tells ? tells.facts : play.past && aired ? aired.note : '';
+    see(u.facts, !!facts);
+    put(u.facts, facts || '');
     const part = tells ? Number(tells.part) : !play.live && length > 0 ? place / length : -1;
     see(u.track, part >= 0);
     const wide = (Math.min(1, Math.max(0, part)) * 100).toFixed(1) + '%';
@@ -1491,6 +1583,18 @@
     put(u.say, say || (play.live ? 'Up and down: channels.  OK: more' : paused ? 'OK: play.  Down: more' : 'Left and right: skip.  OK: pause.  Down: more'));
     put(u.state, say || play !== p ? '' : about());
     lift(true);
+  }
+
+  /** When this place in a programme of the past was on. */
+  function learnAired(place) {
+    const at = Math.floor(place / 20000);
+    if (at === airedAt) return;
+    airedAt = at;
+    const key = p.key;
+    promise(function () { return around.aired(key, Math.round(place)); }).then(function (it) {
+      if (!p || p.key !== key || !it) return;
+      aired = it;
+    }, function () {});
   }
 
   /** Subtitles stand above the bar while it is there. */
@@ -1651,12 +1755,34 @@
 
   function repeating(e) { repeats = !!e.repeat; }
 
+  /** Into the corner beside the lists, or over the whole screen again. */
+  function box(to) {
+    if (small === to && ui.root.pvBoxed === to) return;
+    small = ui.root.pvBoxed = to;
+    menu = null;
+    detailsOpen = false;
+    button = -1;
+    ui.root.className = to ? 'pv-corner' : '';
+    document.documentElement.classList.toggle('pv-open', !to);
+    document.documentElement.classList.toggle('pv-small', to);
+    if (to) clearLines(); else around.says('');
+    if (free()) applyShape();
+    show();
+  }
+
+  // What the app around it may leave out.
+  const ALONE_AROUND = {
+    flow: function () { return ''; }, lighter: function () { return []; }, replayAt: function () { return null; }, replayed: function () {}, aired: function () { return null; },
+    says: function () {}, back: function () { Player.close(); }, channels: function () {}, channel: function () {}, menu: function () { openMenu(more); }
+  };
+
   window.Player = {
     isOpen: false,
 
-    open: function (play, with_) {
+    /** `corner`: beside the lists, if it is not over the whole screen already. */
+    open: function (play, with_, corner) {
       if (!play) return;
-      around = with_ || around;
+      around = Object.assign({}, ALONE_AROUND, with_ || around);
       alone = 0;
       if (!Player.isOpen) {
         Player.isOpen = true;
@@ -1668,9 +1794,14 @@
           NAMED.forEach(function (n) { try { window.tizen.tvinputdevice.registerKey(n); } catch (e) { /* This remote control has no such key. */ } });
         } catch (e) { /* No TV. */ }
         timer = setInterval(tick, 250);
+        sleep = 0;
+        sleepAtEnd = false;
+        box(!!corner);
       }
       take(play);
     },
+
+    box: function (to) { if (p) box(to); },
 
     close: function () {
       if (!p) return;
@@ -1680,7 +1811,7 @@
       session++;
       shut();
       p = null;
-      Player.isOpen = false;
+      Player.isOpen = small = false;
       clearInterval(timer);
       clearTimeout(goTimer);
       clearTimeout(zapTimer);
@@ -1691,12 +1822,18 @@
       document.removeEventListener('visibilitychange', visible);
       window.removeEventListener('keydown', repeating, true);
       document.documentElement.classList.remove('pv-open');
+      document.documentElement.classList.remove('pv-small');
       if (ui.root.parentNode) ui.root.parentNode.removeChild(ui.root);
       ui = null;
       if (around.closed) around.closed(last);
     },
 
     key: key,
+
+    /** What the menu offers while this plays. */
+    entries: function () {
+      return more().entries.map(function (e) { return { name: e.name, more: !!e.more, press: function () { if (!p) return; if (e.more) return openMenu(e.more); e.press(); show(); } }; });
+    },
 
     /** The details page as text. */
     details: function () { return report().map(function (s) { return s[0] + '\n' + s[1].join('\n'); }).join('\n\n'); },
@@ -1705,4 +1842,6 @@
     cleanLine: cleanLine,
     language: language
   };
+  Object.defineProperty(Player, 'small', { get: function () { return small; } });
+  Object.defineProperty(Player, 'play', { get: function () { return p; } });
 })();

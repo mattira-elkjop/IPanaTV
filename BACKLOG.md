@@ -13,7 +13,9 @@ Built in 1.23.0: the app (`tizen/`) and its installer in the phone app. Neither 
 - **On the owner's TV**: the sign-in and the installing, then the picture, subtitles inside films and episodes (SRT, ASS, PGS, DVB), sound tracks, resuming, changing channels quickly, one connection only, and an update that keeps the history. While something plays, **Technical details** tells all of it, to be photographed
 - **Try the updating of the Samsung app on a real TV** (built in 1.26.0): whether it runs scripts that were not in the package. Settings, About says so if it doesn't. Then the phone goes on installing the updates
 - **The TV key in the encrypted sync**, so that a lost phone doesn't cost the TV its history. `Keys.give` and `Keys.take` are there for it. Until then: **Save the TV key**
-- The TV guide along the time, the small picture beside the list, and skipping intros with times learned on other devices, through the sync
+- Skipping intros with times learned on other devices, through the sync. The TV's own player doesn't tell how loud the sound is, so the TV can't learn them itself
+- **Try the small picture beside the guide on a real TV** (built in 1.27.0): how fast it changes between small and full screen
+- Not possible with the TV's own player: recording and pausing live TV without a second connection, speeds between the whole steps, moving sound or subtitles in time, a volume for each channel, and matching the refresh rate
 - The installer in the app for Windows, for those without an Android phone
 - Samsung's public certificate in `android/app/src/main/assets/samsung` ends in June 2029
 
