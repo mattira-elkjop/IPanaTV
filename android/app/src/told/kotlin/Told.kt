@@ -13,15 +13,11 @@ import android.graphics.PorterDuff
 import android.graphics.Rect
 import android.graphics.RectF
 import android.net.Uri
-import android.os.Handler
-import android.os.Looper
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import java.io.FileDescriptor
 import java.io.PrintWriter
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 /** Tells the tests what is written on the screen and where, so that they need not read it off a picture.
  *  Only in builds with IPANATV_TOLD, never in a release. `adb shell dumpsys activity provider …/.Told` asks
@@ -30,14 +26,8 @@ import java.util.concurrent.TimeUnit
  *  Every view draws once more, on a canvas that notes the texts and forgets those that are painted over. */
 class Told : ContentProvider() {
     override fun dump(fd: FileDescriptor?, out: PrintWriter, args: Array<out String>?) {
-        val done = CountDownLatch(1)
-        var told = "TOLD busy"
-        Handler(Looper.getMainLooper()).post {
-            told = try { tell() } catch (e: Exception) { "TOLD wrong: $e ${e.stackTrace.take(4)}" }
-            done.countDown()
-        }
-        done.await(8, TimeUnit.SECONDS)
-        out.println(told)
+        // Android asks on the thread of the views.
+        out.println(try { tell() } catch (e: Exception) { "TOLD wrong: $e ${e.stackTrace.take(4)}" })
         out.println("TOLD end")
     }
 

@@ -43,8 +43,8 @@ def told():
     for _ in range(3):
         lines = re.findall(r'TOLD (\w+)(.*)', sh(f'dumpsys activity provider {APP}/.Told'))
         assert not any(kind == 'wrong' for kind, _ in lines), lines
-        # Busy with something else, or it is only starting.
-        if lines and lines[-1][0] == 'end' and lines[0][0] != 'busy':
+        # Otherwise it is busy, or only starting.
+        if lines and lines[-1][0] == 'end':
             break
         time.sleep(0.5)
     texts, video = [], None
