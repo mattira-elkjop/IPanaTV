@@ -2,7 +2,7 @@
 
 ## 1.23.0
 
-- **IPanaTV for Samsung TVs from 2020 or newer**, put there by your Android phone or tablet. This is the first version, and it has not been tried on many TVs yet
+- **IPanaTV for Samsung TVs from 2020 or newer**, put there by your Android phone or tablet. This is the first version. So far it has only been tried in browsers that act like such a TV, so tell on the project page how it goes on yours
   - It has live TV with what is on, movies, series, search, favourites, categories, resuming, audio tracks, subtitles, playback speed and the same settings and colours
   - It shares watch history, favourites and settings with your other devices through Google Drive, if you turn it on
   - **Get it from your phone** brings your playlists and history to the TV without typing
