@@ -7,6 +7,7 @@
 *.dat
 *.xml
 !/android/app/src/main/**/*.xml
+!/tizen/app/config.xml
 *.gz
 /settings.json
 # Android: what is built, and the key that signs the app.
