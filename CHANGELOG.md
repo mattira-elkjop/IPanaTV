@@ -1,5 +1,15 @@
 # Changes
 
+## 1.22.0
+
+- **Clearer texts everywhere**: settings, menus, questions and messages are rewritten in shorter, everyday words, and the same thing has the same name in every app
+  - A setting is named after what it does, and says in a sentence what you get. Longer explanations are behind **More**
+  - An error says what happened and what you can do
+  - Some settings have new names. For example "Fetched ahead for channels" is now **Buffer for live TV**, "Pausing channels" is **Pause live TV**, and "Move its times" is **Fix wrong guide times**. What you have chosen stays as it was
+
+On Android also:
+- **Every setting explains itself**: on a TV below the list, for the setting that you are on, and on a phone or tablet under each of them. Hold OK on **Skip intro button** and **Pause live TV** for more
+
 ## 1.21.0
 
 - **Pause live channels, and go back in them**: Settings, **Playback**. Off until you turn it on
