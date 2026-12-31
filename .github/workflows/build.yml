@@ -78,7 +78,8 @@ jobs:
           mv "dist/IPanaTV-$version.zip" IPanaTV-Windows.zip
           mv tv/app-universal-release.apk IPanaTV-Android.apk
           mv "samsung/IPanaTV-Samsung-$version.wgt" IPanaTV-Samsung.wgt
-          gh release create "v$version" IPanaTV-Windows.zip IPanaTV-Android.apk IPanaTV-Samsung.wgt --target "$GITHUB_SHA" --title "IPanaTV $version" --notes-file notes.md
+          mv "samsung/IPanaTV-Samsung-$version.bin" IPanaTV-Samsung-update.bin
+          gh release create "v$version" IPanaTV-Windows.zip IPanaTV-Android.apk IPanaTV-Samsung.wgt IPanaTV-Samsung-update.bin --target "$GITHUB_SHA" --title "IPanaTV $version" --notes-file notes.md
   # The same steps as a Claude Code cloud session, so that those keep working.
   cloud:
     runs-on: ubuntu-latest
@@ -101,11 +102,21 @@ jobs:
       - run: |
           rustup target add wasm32-wasip1
           ./tizen/build.sh
+      # What the app fetches to update itself, signed with the permanent key (see the job "android"). In a step of
+      # its own, so that nothing else sees the key.
+      - env:
+          KEY: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEY || '' }}
+          KEY_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEY_PASSWORD || '' }}
+        run: |
+          if [ -z "$KEY" ]; then echo "No key: installed apps can't fetch this version"; exit 0; fi
+          node tizen/pack.js tizen/out/app "tizen/out/IPanaTV-Samsung-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1).bin"
       - run: |
           npm install --silent --no-save --prefix "$RUNNER_TEMP/browser" playwright
           export NODE_PATH="$RUNNER_TEMP/browser/node_modules" CHANNEL=chrome
           node tizen/test/player.test.js
-          node tizen/test/app.test.js --shots=pictures
+          node tizen/test/app.test.js --shots=pictures app & one=$!
+          node tizen/test/app.test.js --shots=pictures updates
+          wait $one
       - if: always()
         uses: actions/upload-artifact@v7
         with:
@@ -115,7 +126,9 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: IPanaTV-Samsung
-          path: tizen/out/*.wgt
+          path: |
+            tizen/out/*.wgt
+            tizen/out/*.bin
           retention-days: 14
   # The app for Android TV. It is signed with the permanent key when the repository has that as secrets
   # (ANDROID_KEY: the PKCS12 file in base64, ANDROID_KEY_PASSWORD), and with a passing one otherwise,

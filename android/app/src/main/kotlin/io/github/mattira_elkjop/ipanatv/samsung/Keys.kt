@@ -239,12 +239,17 @@ class Keys(private val vault: Vault) {
             }
         }
 
-        /** The TVs that have an older version than this phone. All apps have the same number. */
-        fun behind(tvs: List<Known>, version: String): List<Known> {
+        private fun older(a: String, b: String): Boolean {
             fun numbers(s: String) = s.split('.').map { it.toIntOrNull() ?: 0 }
-            val here = numbers(version)
-            return tvs.filter { tv -> tv.version.isNotEmpty() && numbers(tv.version).let { there -> here.indices.map { here[it] - there.getOrElse(it) { 0 } }.firstOrNull { it != 0 } ?: 0 } > 0 }
+            val (x, y) = numbers(a) to numbers(b)
+            return (y.indices.map { y[it] - x.getOrElse(it) { 0 } }.firstOrNull { it != 0 } ?: 0) > 0
         }
+
+        /** From this version on the TV app fetches newer ones by itself, and tells when it needs the phone. */
+        fun updatesItself(tv: Known) = tv.version.isNotEmpty() && !older(tv.version, "1.26.0")
+
+        /** The TVs that have an older version than this phone and need it for a newer one. All apps have the same number. */
+        fun behind(tvs: List<Known>, version: String) = tvs.filter { it.version.isNotEmpty() && !updatesItself(it) && older(it.version, version) }
     }
 }
 

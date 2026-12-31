@@ -37,6 +37,10 @@
     application: { getCurrentApplication: function () { return { exit: function () { window.left = true; } }; } },
     systeminfo: { getCapability: function () { return '5.5'; } }
   };
+  if (localStorage.getItem('no-versions')) {
+    const open = indexedDB.open.bind(indexedDB);
+    indexedDB.open = function (name, n) { if (name === 'ipanatv-app') throw error('UnknownError'); return open(name, n); };
+  }
   if (localStorage.getItem('no-workers')) window.Worker = function () { throw error('SecurityError'); };
   let state = 'NONE', at = 0, since = 0, listener = {}, tick = null;
   const long = 600000;

@@ -109,7 +109,7 @@ class SamsungPage(private val activity: Activity, private val room: Room) {
     private fun installed(now: State): Array<Setting> {
         val old = Keys.behind(now.installed, version).toSet()
         val all = now.installed.map { tv ->
-            Setting(tv.name, tv.version + if (tv in old) ", $version is here" else "",
+            Setting(tv.name, if (tv in old) "${tv.version}, $version is here" else if (Keys.updatesItself(tv)) "Updates itself" else tv.version,
                 if (tv.ends > 0) "Certificate ${if (tv.ends > System.currentTimeMillis()) "until" else "ended on"} ${date(tv.ends)}" else "",
                 "IPanaTV on this TV works without a new certificate, but updates need one. This phone reminds you a month before the end. Renewing is the same as updating, and keeps the watch history on the TV.") {
                 room.menu(tv.name, listOf(

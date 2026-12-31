@@ -11,7 +11,7 @@ async function modern() {
     name: 'Chromium ' + browser.version(),
     page: async () => {
       const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
-      return { run: (code) => page.evaluate(code), shot: (to) => page.screenshot({ path: to }), close: () => page.close() };
+      return { go: (url) => page.goto(url, { waitUntil: 'commit' }), run: (code) => page.evaluate(code), shot: (to) => page.screenshot({ path: to }), close: () => page.close() };
     },
     end: () => browser.close()
   };
@@ -38,12 +38,19 @@ async function old(exe) {
       socket.onmessage = (m) => { const d = JSON.parse(m.data); if (open[d.id]) { open[d.id](d); delete open[d.id]; } };
       const send = (method, params) => new Promise((done) => { open[++id] = done; socket.send(JSON.stringify({ id, method, params: params || {} })); });
       await send('Emulation.setDeviceMetricsOverride', { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false });
+      const run = async (code) => {
+        const r = await send('Runtime.evaluate', { expression: code, awaitPromise: true, returnByValue: true });
+        const e = r.error || r.result.exceptionDetails;
+        if (e) throw new Error(e.message || e.exception && e.exception.description || e.text);
+        return r.result.result.value;
+      };
       return {
-        run: async (code) => {
-          const r = await send('Runtime.evaluate', { expression: code, awaitPromise: true, returnByValue: true });
-          const e = r.error || r.result.exceptionDetails;
-          if (e) throw new Error(e.message || e.exception && e.exception.description || e.text);
-          return r.result.result.value;
+        run,
+        // Until the new page is there: what is asked before that would be asked of the one before it.
+        go: async (url) => {
+          await run('window.before = true; 0').catch(() => 0);
+          await send('Page.navigate', { url });
+          while (!await run('!window.before && document.readyState === "complete"').catch(() => false)) await new Promise((done) => setTimeout(done, 50));
         },
         shot: async (to) => fs.writeFileSync(to, Buffer.from((await send('Page.captureScreenshot', {})).result.data, 'base64')),
         close: async () => { socket.close(); await fetch('http://127.0.0.1:' + port + '/json/close/' + target.id); }

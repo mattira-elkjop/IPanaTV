@@ -1,10 +1,13 @@
 /* Tries the whole app for Samsung TVs with a pretend TV and a pretend provider, whose channels are made up:
- *   tizen/build.sh && node tizen/test/app.test.js [--old=<chrome of Chromium 69>] [--shots=<folder>] [part of a test's name] */
+ *   tizen/build.sh && node tizen/test/app.test.js [--old=<chrome of Chromium 69>] [--shots=<folder>] [part of a test's name]
+ * `app` or `updates` instead of a name runs that half, so that both can run at the same time. */
 'use strict';
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
+const crypto = require('crypto');
 const { modern, old } = require('./browsers');
+const { pack, read } = require('../pack');
 const option = (name) => (process.argv.find((a) => a.startsWith('--' + name + '=')) || '').slice(name.length + 3);
 const wanted = process.argv.slice(2).find((a) => !a.startsWith('--')) || '';
 const app = path.resolve(__dirname, '../out/app');
@@ -43,11 +46,54 @@ const server = http.createServer((q, a) => {
     a.writeHead(404); return a.end();
   }
   if (url === '/$WEBAPIS/webapis/webapis.js') return give(types.js, fs.readFileSync(path.join(__dirname, 'tv.js')));
+  if (url === '/latest.json') { if (newest) return give(types.json, JSON.stringify(newest)); a.writeHead(404); return a.end(); }
+  if (url === '/update.bin') {
+    got++;
+    if (cut) { a.writeHead(200, { 'Content-Length': update.length }); a.write(update.subarray(0, cut)); return setTimeout(() => q.socket.destroy(), 100); }
+    if (!slow) return give('application/octet-stream', update);
+    a.writeHead(200, { 'Content-Length': update.length });
+    let at = 0;
+    const timer = setInterval(() => { a.write(update.subarray(at, at += 20000)); }, 100);
+    slow = { gone: false };
+    return a.on('close', () => { clearInterval(timer); slow.gone = true; });
+  }
   if (url === '/core.js') cores++;
   const file = path.join(app, url === '/' ? 'index.html' : path.normalize(url));
   if (!file.startsWith(app) || !fs.existsSync(file)) { a.writeHead(404); return a.end(); }
-  give(types[file.split('.').pop()] || 'text/plain', fs.readFileSync(file));
+  give(types[file.split('.').pop()] || 'text/plain', served(path.basename(file), fs.readFileSync(file)));
 });
+
+// Newer versions, signed with a key made for these tests
+
+const pair = () => crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+const { publicKey, privateKey } = pair();
+let installed = '', newest = null, update = null, slow = false, cut = 0, got = 0, patience = 60;
+// The same app with another number, and with what `change` does to its files.
+function make(version, change, key, needs) {
+  const it = read(app);
+  const files = {};
+  for (const name of Object.keys(it.files)) files[name] = served(name, it.files[name]);
+  if (change) change(files);
+  return pack(version, it.run, files, key || privateKey, needs);
+}
+const swap = (name, from, to) => (files) => {
+  const s = files[name].toString();
+  if (!s.includes(from)) throw new Error('"' + from + '" is not in ' + name);
+  files[name] = Buffer.from(s.replace(from, to));
+};
+function offer(version, bytes, more) {
+  update = bytes;
+  newest = { version, link: base + 'IPanaTV.wgt', update: Object.assign({ link: base + 'update.bin', sha256: crypto.createHash('sha256').update(bytes).digest('hex'), size: bytes.length, needs: 1 }, more) };
+}
+// The app as the tests need it: it looks for updates here, and when it is told to.
+function served(name, bytes) {
+  if (!/^(index.html|starter.js|app.js)$/.test(name)) return bytes;
+  let s = bytes.toString();
+  if (name === 'index.html' && installed) s = s.replace(/data-version=".*?"/, 'data-version="' + installed + '"');
+  if (name === 'starter.js') s = s.replace(/KEY = '.*?'/, "KEY = '" + publicKey.export({ format: 'der', type: 'spki' }).toString('base64') + "'").replace('waited >= 60', 'waited >= ' + patience);
+  if (name === 'app.js') s = s.replace('https://raw.githubusercontent.com/mattira-elkjop/IPanaTV/main/tizen/latest.json', '/latest.json').replace('var due = 0', 'window.look = function () { due = 0; lookForUpdate(); }; var due = 0').replace('    lookForUpdate();\n    // Told once.', '').replace('}, 15000);\n', '}, 1000);\n');
+  return Buffer.from(s);
+}
 
 // What a user does
 
@@ -55,8 +101,9 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const OK = 13, BACK = 10009, UP = 38, DOWN = 40, LEFT = 37, RIGHT = 39;
 let page, base;
 const tests = [];
-const test = (name, body) => tests.push([name, body]);
-const text = () => page.run('document.body.innerText');
+let half = 'app';
+const test = (name, body) => tests.push([name, body, half]);
+const text = () => page.run('document.body?document.body.innerText:""');
 async function see(what, seconds) {
   const end = Date.now() + (seconds || 15) * 1000;
   for (;;) {
@@ -81,7 +128,9 @@ async function on(what) {
   while (!(await chosen()).includes(what)) { if (Date.now() > end) throw new Error('chosen is "' + await chosen() + '" and not "' + what + '"\n' + (await text()).slice(0, 600)); await sleep(100); }
 }
 async function shot(name) { if (option('shots')) { await sleep(500); await page.shot(path.join(option('shots'), name + '.png')); } }
-async function open() { await page.run('location.href=' + JSON.stringify(base) + ';0'); await sleep(300); }
+async function open() { await page.go(base); }
+// Away from the app, to a page of the same place.
+const away = () => page.go(base + 'licences.txt');
 // Into the only field of what lies over the page.
 async function typeOver(words) { await page.run('(function(){var i=document.querySelectorAll("input");i[i.length-1].value=' + JSON.stringify(words) + '})();0'); }
 async function type(n, words) { await page.run('(function(){var i=document.querySelectorAll(".form input")[' + n + '];i.value=' + JSON.stringify(words) + '})();0'); }
@@ -133,6 +182,7 @@ test('holding OK opens the menu, and makes a favourite', async () => {
   await on('Channel 3');
 });
 
+half = 'both';
 test('films have covers, and resume where they stopped', async () => {
   await keys(LEFT, LEFT, DOWN);
   await see('Film 1');
@@ -170,6 +220,7 @@ async function resumes() {
   if (!(parseFloat(part) > 45 && parseFloat(part) < 60)) throw new Error('the film was left half way, but it shows "' + part + '"');
 }
 
+half = 'app';
 test('after a sudden end everything is still there', async () => {
   await sleep(300);
   await open();
@@ -178,7 +229,7 @@ test('after a sudden end everything is still there', async () => {
 
 test('the TV loses the database, and the second copy brings all back', async () => {
   await page.run('Object.defineProperty(document,"hidden",{value:true,configurable:true});document.dispatchEvent(new Event("visibilitychange"));0');
-  await page.run('location.href=' + JSON.stringify(base + 'version.json') + ';0');
+  await away();
   await sleep(500);
   await page.run('new Promise(function(d,b){var r=indexedDB.deleteDatabase("ipanatv");r.onsuccess=function(){d(1)};r.onerror=r.onblocked=function(){b("no")}})');
   await open();
@@ -187,7 +238,7 @@ test('the TV loses the database, and the second copy brings all back', async () 
 });
 
 test('a copy that was cut off does not count', async () => {
-  await page.run('location.href=' + JSON.stringify(base + 'version.json') + ';0');
+  await away();
   await sleep(500);
   await page.run('new Promise(function(d,b){var r=indexedDB.deleteDatabase("ipanatv");r.onsuccess=function(){d(1)};r.onerror=r.onblocked=function(){b("no")}})');
   // The newer of the two is damaged half way, as when the power goes while it is written.
@@ -254,7 +305,7 @@ test('a new TV gets the playlist and the history from the phone', async () => {
     a.end(bytes);
   });
   for (let port = 8080; !phone.listening; port++) await new Promise((done, no) => { phone.once('error', port < 8098 ? done : no); phone.listen(port, '127.0.0.1', done); });
-  await page.run('location.href=' + JSON.stringify(base + 'version.json') + ';0');
+  await away();
   await sleep(500);
   await page.run('localStorage.clear();new Promise(function(d,b){var r=indexedDB.deleteDatabase("ipanatv");r.onsuccess=function(){d(1)};r.onerror=r.onblocked=function(){b("no")}})');
   await open();
@@ -276,6 +327,195 @@ test('a new TV gets the playlist and the history from the phone', async () => {
   await resumes();
 });
 
+// Updating itself
+
+half = 'updates';
+
+const running = () => page.run('Starter.version');
+const look = () => page.run('look();0');
+async function runs(version) {
+  await until('window.Starter&&Starter.version===' + JSON.stringify(version), 20);
+  await resumes();
+}
+// What the TV keeps: the names in the database of versions.
+const kept = () => page.run('new Promise(function(d){var r=indexedDB.open("ipanatv-app",1);r.onsuccess=function(){var q=r.result.transaction("all").objectStore("all").getAllKeys();q.onsuccess=function(){r.result.close();d(q.result.filter(function(k){return /^app/.test(k)}).join(","))}}})');
+async function refused(why, version, bytes, more) {
+  const before = got;
+  offer(version, bytes, more);
+  await look();
+  for (let n = 0; got === before && n < 50; n++) await sleep(100);
+  if (got === before) throw new Error(why + ': it was not fetched');
+  await sleep(1000);
+  if (await kept()) throw new Error(why + ': it was kept, ' + await kept());
+}
+
+test('what is cut off, damaged, older or not signed by the project is not kept', async () => {
+  await open();
+  await resumes();
+  const good = make('9.0.0');
+  cut = 1e6;
+  await refused('cut off', '9.0.0', good);
+  cut = 0;
+  await refused('another file', '9.0.0', good, { sha256: '00' + '0'.repeat(62) });
+  await refused('another size', '9.0.0', good, { size: good.length + 1 });
+  await refused('another key', '9.0.0', make('9.0.0', null, pair().privateKey));
+  const changed = Buffer.from(good);
+  changed[changed.length - 9] ^= 1;
+  await refused('a changed byte', '9.0.0', changed);
+  await refused('an older one under a new name', '9.0.0', make('0.9.0'));
+  await refused('one that needs another starter', '9.0.0', make('9.0.0', null, null, 2));
+  await open();
+  await resumes();
+});
+
+test('one that needs a new installation sends to the phone', async () => {
+  offer('9.0.0', make('9.0.0', null, null, 2), { needs: 2 });
+  await look();
+  await see('Install it with IPanaTV on your phone');
+});
+
+test('a stream stops the download, and it goes on afterwards', async () => {
+  offer('9.0.0', make('9.0.0', swap('page.js', "'use strict';", "'use strict';window.newer=true;")));
+  slow = true;
+  await open();
+  await resumes();
+  await look();
+  for (let n = 0; slow === true && n < 50; n++) await sleep(100);
+  if (slow === true) throw new Error('it was not fetched');
+  await key(OK);
+  await until('webapis.avplay.getState()==="PLAYING"');
+  if (!slow.gone) throw new Error('it is still being fetched');
+  slow = false;
+  const before = got;
+  await look();
+  await sleep(1000);
+  if (got !== before) throw new Error('it is fetched while a film plays');
+  await keys(BACK, BACK);
+  await until('webapis.avplay.getState()==="NONE"');
+  if (await kept()) throw new Error('kept: ' + await kept());
+});
+
+test('a newer version comes by itself, waits for the next start, and has the history', async () => {
+  await open();
+  await resumes();
+  await look();
+  await see('IPanaTV 9.0.0 is ready');
+  await shot('update-ready');
+  if (await page.run('window.newer')) throw new Error('it was changed while it ran');
+  cores = 0;
+  await open();
+  await runs('9.0.0');
+  if (!await page.run('window.newer')) throw new Error('its files are not the new ones');
+  if (cores) throw new Error('the installed core was used');
+  if (await page.run('localStorage.getItem("engine")')) throw new Error('its core has no thread of its own');
+  const before = got;
+  await look();
+  await sleep(500);
+  if (got !== before) throw new Error('it was fetched again');
+});
+
+test('the next one is offered in the settings, and the one before is kept', async () => {
+  offer('9.1.0', make('9.1.0'));
+  await look();
+  await see('IPanaTV 9.1.0 is ready');
+  if (await kept() !== 'app 9.0.0,app 9.1.0') throw new Error('kept: ' + await kept());
+  for (let n = 0; n < 6 && !(await page.run('document.querySelector("#lists").classList.contains("rails")')); n++) await key(LEFT);
+  for (let n = 0; n < 9 && !(await chosen()).includes('Settings'); n++) await key(DOWN);
+  if (!(await chosen()).includes('Settings')) throw new Error('at ' + await chosen() + ' / ' + await page.run('document.querySelector("#lists").className+" "+document.querySelector("#rail").innerText'));
+  await key(OK);
+  await see('Playlists');
+  for (let n = 0; n < 12 && !(await chosen()).includes('About'); n++) await key(DOWN);
+  await see('Update to IPanaTV 9.1.0');
+  await shot('update-settings');
+  await key(RIGHT);
+  for (let n = 0; n < 9 && !(await chosen()).includes('Update to'); n++) await key(DOWN);
+  await key(OK);
+  await sleep(1500);
+  await runs('9.1.0');
+});
+
+test('one that can\'t run gives way at once, and is not fetched again', async () => {
+  offer('9.2.0', make('9.2.0', swap('app.js', "'use strict';", "'use strict';nothing.like.this();")));
+  await look();
+  await see('IPanaTV 9.2.0 is ready');
+  await open();
+  await see('IPanaTV 9.2.0 did not start on this TV', 20);
+  await shot('update-refused');
+  await runs('9.1.0');
+  const before = got;
+  await look();
+  await sleep(1000);
+  if (got !== before) throw new Error('it was fetched again');
+});
+
+test('one whose core breaks gives way too', async () => {
+  offer('9.3.0', make('9.3.0', (files) => { files['core.wasm'] = files['core.wasm'].subarray(0, 100000); }));
+  await look();
+  await see('IPanaTV 9.3.0 is ready');
+  await open();
+  await sleep(1500);
+  await runs('9.1.0');
+});
+
+test('one that hangs gives way after a while, or with the third start', async () => {
+  const hangs = swap('app.js', "message('Opening…');\n  Core.start();", "message('Opening…');");
+  offer('9.4.0', make('9.4.0', hangs));
+  await look();
+  await see('IPanaTV 9.4.0 is ready');
+  for (let n = 0; n < 2; n++) {
+    await open();
+    await until('window.Starter&&Starter.version==="9.4.0"');
+    await sleep(500);
+  }
+  await open();
+  await runs('9.1.0');
+  offer('9.5.0', make('9.5.0', hangs));
+  await look();
+  await see('IPanaTV 9.5.0 is ready');
+  patience = 3;
+  await open();
+  await until('window.Starter&&Starter.version==="9.5.0"');
+  await sleep(4000);
+  await runs('9.1.0');
+  patience = 60;
+});
+
+test('one that has worked is not given up for a few short visits', async () => {
+  for (let n = 0; n < 4; n++) { await open(); await until('window.Starter&&Starter.version==="9.1.0"'); await until('document.querySelectorAll(".row").length', 20); await sleep(100); }
+  await runs('9.1.0');
+});
+
+test('one that was damaged on the TV gives way to the installed one, and comes again', async () => {
+  await away();
+  await page.run('new Promise(function(d){var r=indexedDB.open("ipanatv-app",1);r.onsuccess=function(){var t=r.result.transaction("all","readwrite"),s=t.objectStore("all");s.get("app 9.1.0").onsuccess=function(e){var b=e.target.result;b[b.length>>1]^=1;s.put(b,"app 9.1.0")};t.oncomplete=function(){r.result.close();d(1)}}})');
+  offer('9.1.0', make('9.1.0'));
+  const plain = read(app).version;
+  await open();
+  await runs(plain);
+  await look();
+  await see('IPanaTV 9.1.0 is ready');
+  await open();
+  await runs('9.1.0');
+});
+
+test('without the database of versions the installed one starts', async () => {
+  await away();
+  await page.run('localStorage.setItem("no-versions","1");0');
+  await open();
+  await runs(read(app).version);
+  await look();
+  await see('Install it with IPanaTV on your phone');
+  await page.run('localStorage.removeItem("no-versions");0');
+});
+
+test('a newer installation from the phone goes before what was fetched', async () => {
+  installed = '9.6.0';
+  await open();
+  await runs('9.6.0');
+  if (await kept()) throw new Error('still kept: ' + await kept());
+  installed = '';
+});
+
 (async () => {
   if (!fs.existsSync(app)) throw new Error('First run tizen/build.sh');
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
@@ -285,7 +525,7 @@ test('a new TV gets the playlist and the history from the phone', async () => {
   console.log(browser.name);
   page = await browser.page();
   let wrong = 0;
-  for (const [name, body] of tests.filter((t) => t[0].includes(wanted))) {
+  for (const [name, body] of tests.filter((t, n) => !n || t[0].includes(wanted) || t[2] === wanted || t[2] === 'both' && /^(app|updates)$/.test(wanted))) {
     try { await body(); console.log('ok    ' + name); } catch (e) { wrong++; console.log('WRONG ' + name + '\n      ' + String(e.message).split('\n').slice(0, 30).join('\n      ')); await shot('wrong-' + wrong); if (tests[0][0] === name) break; }
   }
   await browser.end();

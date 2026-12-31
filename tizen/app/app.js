@@ -98,7 +98,7 @@
         worker = null;
         // A TV whose workers can't run it at all, or have no database.
         if (!begun && !here) { instead = true; return start(); }
-        core.broken(m.broken, ++tries < 3 && !m.files);
+        core.broken(m.broken, ++tries < 3 && !m.files, !m.files);
       }
     }
 
@@ -109,7 +109,7 @@
         var engine = Engine(function (m) { setTimeout(function () { heard(m); }, 0); });
         worker = { postMessage: function (m) { setTimeout(function () { engine.take(m); }, 0); } };
       } else {
-        try { worker = new Worker('core.js'); } catch (e) { return heard({ broken: String(e) }); }
+        try { worker = Starter.worker(); } catch (e) { return heard({ broken: String(e) }); }
         worker.onmessage = function (e) { heard(e.data); };
         worker.onerror = function (e) { heard({ broken: String(e.message || 'The worker ended') }); };
       }
@@ -120,12 +120,11 @@
       Safe.key(function (key) {
         if (!key) return core.broken('The TV does not give the key of the saved data now.', false);
         if (wasm) return run(key);
-        var x = new XMLHttpRequest();
-        x.open('GET', 'core.wasm');
-        x.responseType = 'arraybuffer';
-        x.onload = function () { wasm = x.response; run(key); };
-        x.onerror = function () { core.broken('A file of the app is missing.', false); };
-        x.send();
+        Starter.file('core.wasm', function (bytes) {
+          if (!bytes) return core.broken('A file of the app is missing.', false);
+          wasm = bytes.buffer.byteLength === bytes.length ? bytes.buffer : bytes.slice().buffer;
+          run(key);
+        });
       });
     }
 
@@ -262,7 +261,7 @@
   // State
 
   var built = false, places = [], sides = [], rows = {}, series = '', covers = false, heads = {}, said = ['', '', '', '', '2000', '', ''];
-  var settings = null, pages = [], page = 0, fetching = '', refreshing = false, stale = false, fresh = true, size = 1, colours = '', version = '', until = 0, newer = '';
+  var settings = null, pages = [], page = 0, fetching = '', refreshing = false, stale = false, fresh = true, size = 1, colours = '', version = Starter.version, until = 0, newer = '', ready = '';
   var PLACES = [['search', 'Search'], ['live', 'Live'], ['movies', 'Movies'], ['series', 'Series'], ['recordings', 'Recordings'], ['settings', 'Settings']];
 
   function here() { return list.at; }
@@ -374,11 +373,11 @@
   var rail = List(by('rail'), {
     draw: function (n, on) {
       var e = el('div', 'place' + (rail.off(n) ? ' off' : ''), '', icon(PLACES[n][0]), el('span', '', PLACES[n][1]));
-      if (n === SETTINGS && (newer || ending())) e.appendChild(el('span', 'dot'));
+      if (n === SETTINGS && (newer || ready || ending())) e.appendChild(el('span', 'dot'));
       return e;
     },
     skip: function (n) { return rail.off(n); },
-    moved: function (n) { if (n !== SETTINGS) soon(function () { go(n, false); }); },
+    moved: function (n) { if (n === SETTINGS) drop(); else soon(function () { go(n, false); }); },
     press: function (n) { go(n, true); },
     hold: function () { openMenu(null, -1); },
     edge: function (way) { if (way > 0) { if (rail.at === SETTINGS && !settings) go(SETTINGS, true); else now(function () { focus(places[0] === SEARCH && !settings && !list.count ? search : side); }); } },
@@ -552,7 +551,7 @@
     if (!count) empty(by('about')); else if (!by('about').firstChild) by('about').appendChild(el('h1', '', '\u00a0'));
     by('purpose').textContent = '';
     // Whoever is on the way to another place or category goes on from there.
-    rail.fill(PLACES.length, waiting && focused === rail ? rail.at : places[0], 1, 106 + 8, 8);
+    rail.fill(PLACES.length, focused === rail && (waiting || rail.at === SETTINGS) ? rail.at : places[0], 1, 106 + 8, 8);
     side.fill(sides.length, waiting && focused === side ? side.at : beside, 1, Math.round(80 * size), 4);
     fillList(count, at);
     status();
@@ -722,11 +721,9 @@
     return p;
   }
   function licences() {
-    var p = textPage(), x = new XMLHttpRequest();
+    var p = textPage();
     p.el.style.fontSize = '27px';
-    x.open('GET', 'licences.txt');
-    x.onload = function () { if (menu === p) p.el.textContent = x.responseText.replace(/\f/g, '\n\n'); };
-    x.send();
+    Starter.file('licences.txt', function (bytes) { if (menu === p && bytes) p.el.textContent = new TextDecoder().decode(bytes).replace(/\f/g, '\n\n'); });
   }
   function openAbout(at, key, times, p) {
     p = p || textPage();
@@ -815,6 +812,7 @@
     if (barred) return;
     barred = true;
     built = false;
+    Starter.good();
     page_(el('div'));
     Core.ask('askPin').then(function () { question(0, '', function () { barred = false; then(); }); });
   }
@@ -830,6 +828,7 @@
 
   function login(problem, was, can) {
     built = false;
+    Starter.good();
     was = was || ['', '', '', ''];
     var parts, f, e = el('div', 'form', '', el('h1', '', 'Your playlist'),
       el('p', '', 'IPanaTV is only a player and includes no channels. Your playlist is saved encrypted on this device and sent only to your provider.'));
@@ -978,6 +977,7 @@
       var s = fields(all[1]), found = [], first = !settings;
       said[1] = s[1];
       said[2] = s[2];
+      said[7] = s[7];
       var extra = {
         'Playlists': [
           { name: 'Refresh playlist and TV guide now', press: function () { refresh(false, true); } },
@@ -988,9 +988,12 @@
         'Backup and sync': [{ name: 'Get playlists and history from your phone', help: 'Adds what IPanaTV on your phone has. Nothing on the TV is lost.', press: fromPhone }],
         'About': [
           { name: 'Open source licences', press: licences },
+          ready ? { name: 'Update to IPanaTV ' + ready, help: 'Closes the app and opens the new version. Without this you get it the next time.', press: useUpdate } : null,
           newer ? { name: 'IPanaTV ' + newer + ' is here', help: 'Install it with IPanaTV on your phone: Settings, Samsung TV.', press: function () {} } : null,
           until ? { name: '', value: 'This installation works until ' + new Date(until * 1000).toLocaleDateString() + (ending() ? '. Renew it with IPanaTV on your phone: Settings, Samsung TV.' : '') } : null,
-          { name: '', value: ['IPanaTV ' + version, model(), 'engine ' + (navigator.userAgent.match(/Chrom\w*\/(\d+)/) || ['', '?'])[1] + ' ' + Core.where(), Safe.trouble()].filter(Boolean).join('  ·  ') },
+          Starter.refused ? { name: '', value: 'IPanaTV ' + Starter.refused.version + ' did not start on this TV (' + Starter.refused.why + '), so ' + version + ' goes on. Nothing is lost.' } : null,
+          unable ? { name: '', value: 'This TV can\'t update IPanaTV by itself (' + unable + '). Your phone does it.' } : null,
+          { name: '', value: ['IPanaTV ' + version + (version !== Starter.installed ? ', installed as ' + Starter.installed : ''), model(), 'engine ' + (navigator.userAgent.match(/Chrom\w*\/(\d+)/) || ['', '?'])[1] + ' ' + Core.where(), Safe.trouble()].filter(Boolean).join('  ·  ') },
         ],
       };
       entries(all[0]).forEach(function (e, n) {
@@ -1000,7 +1003,7 @@
         else if (f[0] || f[1]) found[found.length - 1].lines.push(f[0] ? { name: f[0], value: f[1], help: f[2] + (f[3] ? ' Hold OK for more.' : ''), more: f[3], press: function () { change(n); } } : { name: '', value: f[1] });
       });
       pages = found.map(function (p) { p.lines = p.lines.concat((extra[p.name] || []).filter(Boolean)); return p; }).filter(function (p) { return p.lines.length; });
-      sides = pages.map(function (p) { return { name: p.name, note: '', news: p.name === 'About' && (!!newer || ending()) }; });
+      sides = pages.map(function (p) { return { name: p.name, note: '', news: p.name === 'About' && (!!newer || !!ready || ending()) }; });
       by('lists').classList.remove('finds');
       empty(by('about'));
       by('empty').textContent = '';
@@ -1104,20 +1107,70 @@
     });
   }
 
-  // The notice of a newer version. The phone app installs it, because a TV app can't.
+  // Newer versions. The app fetches them by itself, never while something plays, and they start the next time
+  // it is opened (`starter.js`). Only when that can't be, the phone has to install them.
+  var due = 0, getting = null;
   function lookForUpdate() {
-    if (!built || playing()) return;
+    if (!built || playing() || getting || !said[7] || Date.now() < due) return;
+    due = Date.now() + 12 * 3600000;
     var x = new XMLHttpRequest();
     x.open('GET', 'https://raw.githubusercontent.com/mattira-elkjop/IPanaTV/main/tizen/latest.json');
+    x.timeout = 30000;
+    x.onerror = x.ontimeout = function () { due = Date.now() + 3600000; };
     x.onload = function () {
-      try {
-        var v = JSON.parse(x.responseText).version, a = v.split('.').map(Number), b = version.split('.').map(Number);
-        var later = a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
-        if (later > 0 && newer !== v) { newer = v; rail.draw(); hint('IPanaTV ' + v + ' is here. Install it with IPanaTV on your phone: Settings, Samsung TV.', 10000); }
-      } catch (e) { /* none yet */ }
+      var j = null;
+      try { j = JSON.parse(x.responseText); } catch (e) { return; }
+      var a = String(j.version).split('.').map(Number), b = version.split('.').map(Number), it = j.update;
+      if (!((a[0] - b[0] || a[1] - b[1] || a[2] - b[2]) > 0) || ready === j.version) return;
+      if (!it || it.needs > Starter.number) return byPhone(j.version);
+      Starter.has(j.version).then(function (there) {
+        if (there === 'here') return isReady(j.version);
+        // It did not come up on this TV. The next one may.
+        if (there) return;
+        return Starter.able().then(function (why) { if (why) byPhone(j.version); else fetchUpdate(j.version, it); });
+      });
     };
     x.send();
   }
+  function newsHere() { rail.draw(); if (settings && !menu) openSettings(here(), true); }
+  function byPhone(v) {
+    if (newer === v) return;
+    newer = v;
+    newsHere();
+    if (!playing()) hint('IPanaTV ' + v + ' is here. Install it with IPanaTV on your phone: Settings, Samsung TV.', 10000);
+  }
+  function isReady(v) {
+    ready = v;
+    newer = '';
+    newsHere();
+    if (!playing()) hint('IPanaTV ' + v + ' is ready. You get it the next time you open the app.', 10000);
+  }
+  function fetchUpdate(v, it) {
+    if (playing() || getting) { due = 0; return; }
+    var x = getting = new XMLHttpRequest();
+    x.open('GET', it.link);
+    x.responseType = 'arraybuffer';
+    x.timeout = 600000;
+    x.onprogress = function (e) { if (e.loaded > it.size) x.abort(); };
+    // Again in an hour, or as soon as nothing plays any more.
+    x.onerror = x.ontimeout = x.onabort = function () { getting = null; due = playing() ? 0 : Date.now() + 3600000; };
+    x.onload = function () {
+      if (x.status !== 200 || !x.response || x.response.byteLength !== it.size) return x.onerror();
+      var bytes = new Uint8Array(x.response);
+      crypto.subtle.digest('SHA-256', bytes).then(function (sum) {
+        if (hexed(new Uint8Array(sum)) !== it.sha256) throw new Error('damaged');
+        return Starter.keep(bytes, v);
+      }).then(function () { getting = null; isReady(v); }).catch(function () { getting = null; });
+    };
+    x.send();
+  }
+  function useUpdate() {
+    message('Opening IPanaTV ' + ready + '…');
+    rest();
+    Safe.now();
+    setTimeout(function () { location.reload(); }, 500);
+  }
+  var unable = '';
   function ending() { return until > 0 && until - Date.now() / 1000 < 31 * 86400; }
 
   // Playing
@@ -1152,6 +1205,8 @@
     var p = played(s);
     if (!p) return update(here);
     if (!p.url) return more('Choose', here());
+    // The stream comes first.
+    if (getting) { getting.abort(); due = 0; }
     around.buffer = +said[4] || 2000;
     list.choose(p.row);
     by('lists').style.display = 'none';
@@ -1168,6 +1223,7 @@
       if (s === '2') return message('What is saved can\'t be opened right now. Turn the TV off and on again, then open IPanaTV.');
       Core.ask('status').then(function (all) {
         said = fields(all);
+        Starter.well();
         colour();
         if (s === '0') return login('');
         function load() {
@@ -1193,6 +1249,7 @@
         var first = fresh;
         fresh = false;
         (first ? Core.ask('firstChannel') : Promise.resolve('')).then(function (s) {
+          Starter.good();
           if (s && built && !playing()) play(s);
           background(true);
         });
@@ -1204,6 +1261,7 @@
   setInterval(function () {
     if (!built) return;
     status();
+    lookForUpdate();
     if (!playing() && !settings && places[0] === LIVE && !menu) again();
     background(false);
     share(0);
@@ -1213,8 +1271,15 @@
       showMenu(clock(+r[3]) + '  ' + r[2], [{ name: 'Not now', press: function () {} }], []);
     });
   }, 60000);
-  setTimeout(lookForUpdate, 15000);
-  setInterval(lookForUpdate, 12 * 3600000);
+  setTimeout(function () {
+    Starter.able().then(function (why) { unable = why; });
+    lookForUpdate();
+    // Told once.
+    var not = Starter.refused && Starter.refused.version;
+    if (!not || localStorage.getItem('refused') === not) return;
+    localStorage.setItem('refused', not);
+    if (!playing()) hint('IPanaTV ' + not + ' did not start on this TV, so ' + version + ' goes on. Nothing is lost.', 15000);
+  }, 15000);
 
   var hinting = null;
   function unhint() { by('hint').className = ''; clearTimeout(hinting); }
@@ -1228,10 +1293,13 @@
   };
   Core.news = function () { /* descriptions ask again by themselves */ };
   Core.unsaved = function () { hint('The TV has no room to save your watch history. Remove an app, then try again.', 15000); };
-  Core.broken = function (why, again) {
+  // `own`: something in the app went wrong, and not in the TV.
+  Core.broken = function (why, again, own) {
     built = false;
     if (playing()) Player.close();
     if (again) return Core.start();
+    if (own && Starter.failed(why)) return;
+    if (!own) Starter.well();
     message('IPanaTV had to stop. Your watch history is saved. Close the app and open it again.\n\n' + why);
   };
 
@@ -1290,7 +1358,6 @@
   }
   // Written by whoever installs the app: when the certificate ends.
   read('signed.json', function (j) { until = j && +j.until || 0; if (ending()) setTimeout(function () { hint('IPanaTV stops working on this TV on ' + new Date(until * 1000).toLocaleDateString() + '. Renew it with IPanaTV on your phone: Settings, Samsung TV.', 15000); }, 12000); });
-  read('version.json', function (j) { version = j && j.version || ''; });
   try { ['MediaPlay', 'MediaPause', 'MediaPlayPause', 'MediaStop', 'MediaRewind', 'MediaFastForward', 'ChannelUp', 'ChannelDown', 'Info', 'Guide', 'ColorF0Red', 'ColorF1Green', 'ColorF2Yellow', 'ColorF3Blue', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9'].forEach(function (k) { try { tizen.tvinputdevice.registerKey(k); } catch (e) { /* this remote lacks it */ } }); } catch (e) { /* a browser */ }
 
   colours = '';

@@ -192,6 +192,10 @@ class KeysTest {
         assertTrue(two, "Cabin (has ended), Kitchen (ends in 10 days)" in two && "Attic" !in two)
         assertEquals(listOf("Kitchen", "Cabin"), Keys.behind(tvs, "1.10.0").map { it.name })
         assertEquals(listOf<String>(), Keys.behind(tvs, "").map { it.name })
+        // Newer ones fetch their updates by themselves, and this phone doesn't learn of it.
+        val own = listOf(Known("X", "Kitchen", "192.0.2.1", "1.25.0", end), Known("Y", "Cabin", "192.0.2.2", "1.26.0", end))
+        assertEquals(listOf("Kitchen"), Keys.behind(own, "1.27.0").map { it.name })
+        assertEquals(listOf("Cabin"), own.filter(Keys::updatesItself).map { it.name })
     }
 
     @Test

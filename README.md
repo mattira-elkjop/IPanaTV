@@ -60,7 +60,7 @@ The first step is the TV's developer mode, which is well hidden:
 Samsung's certificate for your TV lasts about a year. The phone reminds you before it ends, and renewing keeps the watch history. This version is new and has less than the others: no recording, no pausing of live TV and no skipping of intros.
 
 ### Updates
-On Windows and Android the app tells you about a new version and installs it if you want. On a Samsung TV it tells you too, and the phone installs it.
+On Windows and Android the app tells you about a new version and installs it if you want. On a Samsung TV the app fetches it in the background and uses it the next time you open the app. If a new version doesn't start there, the one before it comes back. The TV needs the phone again only to renew the certificate, or when the app says so.
 
 You can check that a file is the one published here: its SHA-256 checksum is shown next to it on the [release page](https://github.com/mattira-elkjop/IPanaTV/releases/latest). In PowerShell, `Get-FileHash` gives the one of your copy.
 

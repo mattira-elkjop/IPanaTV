@@ -264,7 +264,7 @@ fn answer(app: &mut App, what: &str, with: &[&str]) -> String {
         "removal" => menu(tv.removal()),
         "status" => {
             let [count, note, state] = tv.status();
-            fields([&count, &note, &state, yes(tv.next_account().is_some()), &((tv.lib.settings.live_buffer * 1000.0) as i32).to_string(), yes(tv.lib.must_unlock()), yes(tv.is_shut())])
+            fields([&count, &note, &state, yes(tv.next_account().is_some()), &((tv.lib.settings.live_buffer * 1000.0) as i32).to_string(), yes(tv.lib.must_unlock()), yes(tv.is_shut()), yes(tv.lib.settings.update_check)])
         }
         // A backup from the phone: first its password is asked for, then the bytes are taken, which come as hex.
         "askRestore" => { tv.ask_restore(); String::new() }

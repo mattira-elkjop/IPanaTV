@@ -25,8 +25,7 @@ rm -rf "$out/app"
 cp -r tizen/app "$out/app"
 cp "$out/core.wasm" "$out/app/"
 cargo run -q --locked -p ipanatv-core --example licences -- wasm32-wasip1 ipanatv-tizen "$out/app/licences.txt"
-sed -i "s/VERSION/$version/" "$out/app/config.xml"
-echo "{\"version\": \"$version\"}" > "$out/app/version.json"
+sed -i "s/VERSION/$version/" "$out/app/config.xml" "$out/app/index.html"
 file=$PWD/$out/IPanaTV-Samsung-$version.wgt
 [[ $out = /* ]] && file=$out/IPanaTV-Samsung-$version.wgt
 rm -f "$file"

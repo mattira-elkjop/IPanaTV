@@ -525,7 +525,9 @@ function Engine(tell) {
     if (id === null) return;
     if (typeof importScripts !== 'function' || typeof Worker === 'undefined') return then(null);
     try {
-      other = new Worker('core.js');
+      // A fetched version has its own code, which `worker.js` runs.
+      other = new Worker(self.CODE ? 'worker.js' : 'core.js');
+      if (self.CODE) other.postMessage({ code: self.CODE });
       other.onmessage = function (e) { done(e.data); };
       other.onerror = function (e) { if (e.preventDefault) e.preventDefault(); done(null); };
       limit = setTimeout(done, 600000);
