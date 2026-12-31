@@ -7,6 +7,7 @@ use crate::vlc::{Source, State};
 use crate::{Act, App, Row, View, browse, data, when};
 use eframe::egui::{self, Label, RichText, Ui, ViewportCommand};
 use ipanatv_core::recorder::{self, How, Order, Recording};
+use ipanatv_core::rewind::Rewind;
 use ipanatv_core::tv::status_of;
 use ipanatv_core::{place, share};
 use std::path::PathBuf;
@@ -52,13 +53,13 @@ impl App {
     /// Call it once per frame.
     pub(crate) fn follow_recording(&mut self, ctx: &egui::Context) {
         if let Some((_, since)) = &self.recordings.order {
-            let free = self.player.as_ref().is_none_or(|p| p.status().state == State::Idle) && (self.download.is_none() || self.account.connections > 1);
+            let free = self.recordings.order.as_ref().is_some_and(|o| Rewind::the().holds(&o.0.channel)) || self.player.as_ref().is_none_or(|p| p.status().state == State::Idle) && (self.download.is_none() || self.account.connections > 1);
             if free || since.elapsed() > Duration::from_secs(4) {
                 let (order, _) = self.recordings.order.take().unwrap();
                 let (name, channel) = (order.name.clone(), order.channel.clone());
                 let wake = { let ctx = ctx.clone(); move || ctx.request_repaint() };
                 self.status = self.lib.recorder.start(order, wake).map_or_else(|e| format!("{e}."), |_| format!("Recording {name}."));
-                if self.playing.as_ref().is_some_and(|p| p.key == channel) {
+                if self.playing.as_ref().is_some_and(|p| p.key == channel) && !Rewind::the().holds(&channel) {
                     self.open();
                 }
             } else {
@@ -114,7 +115,9 @@ impl App {
             if let Some(check) = &self.speed {
                 check.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
             }
-            if self.playing.as_ref().is_some_and(|p| p.key == order.channel) {
+            if Rewind::the().holds(&order.channel) {
+                // What is kept of it lets go of the connection by itself.
+            } else if self.playing.as_ref().is_some_and(|p| p.key == order.channel) {
                 self.send_stop();
             } else if self.playing.as_ref().is_some_and(|p| self.lib.is_disturbed(&p.key, &order.channel)) {
                 self.close_player();

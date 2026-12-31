@@ -192,8 +192,10 @@ impl App {
         let over = self.over;
         let p = self.playing.as_ref()?;
         let (live, at, paused, past) = (p.live, p.position, p.paused_live || s.state == State::Paused, p.is_past());
+        let jumps = !live || p.kept.is_some();
         let text = match &p.message {
             Some(m) => m.clone(),
+            None if let Some(late) = p.kept_now().and_then(|n| p.behind(&n)) => format!("{}  {}", crate::pause::behind_text(late), p.name()),
             None if past => format!("CATCH-UP  {}", p.name()),
             None => p.name().to_string(),
         };
@@ -210,7 +212,8 @@ impl App {
                     if live {
                         step = button(ui, Icon::Previous, "Earlier channel (Page Up)").then_some(false);
                         step = step.or(button(ui, Icon::Next, "Next channel (Page Down)").then_some(true));
-                    } else {
+                    }
+                    if jumps {
                         jump = if button(ui, Icon::Back, "10 seconds back") { -10_000 } else { 0 };
                         jump += if button(ui, Icon::Forward, "30 seconds forward") { 30_000 } else { 0 };
                     }

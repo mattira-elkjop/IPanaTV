@@ -203,6 +203,11 @@ pub fn folders(path: &Path) -> Result<Vec<String>> {
     }))
 }
 
+/// The names of the files in a folder.
+pub fn files(path: &Path) -> Result<Vec<String>> {
+    run(with(path, async |c, t, p| Ok(c.list_directory(t, p).await?.into_iter().filter(|e| !e.is_directory).map(|e| e.name).collect())))
+}
+
 /// How long a file is.
 pub fn size(path: &Path) -> Result<u64> {
     run(with(path, async |c, t, p| Ok(c.stat(t, p).await?.size)))
@@ -210,7 +215,12 @@ pub fn size(path: &Path) -> Result<u64> {
 
 /// The bytes that are free where this folder is.
 pub fn free(path: &Path) -> Result<u64> {
-    run(with(path, async |c, t, _| Ok(c.fs_info(t).await?.free_bytes)))
+    space(path).map(|s| s.0)
+}
+
+/// The same, and how large the drive is.
+pub fn space(path: &Path) -> Result<(u64, u64)> {
+    run(with(path, async |c, t, _| c.fs_info(t).await.map(|i| (i.free_bytes, i.total_bytes))))
 }
 
 pub fn remove(path: &Path) -> Result<()> {

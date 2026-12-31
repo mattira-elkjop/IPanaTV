@@ -12,6 +12,7 @@ use crate::names::{Names, Wanted};
 use crate::order::{self, Loved, Only, Order, Sort};
 use crate::ratings::{self, Ratings};
 use crate::recorder::{self, How, Order as Recorded};
+use crate::rewind::{self, Rewind};
 use crate::{place, share};
 use crate::schedule::{self, State, Word};
 use crate::skip::{Chapter, Part, Skip};
@@ -20,7 +21,7 @@ use crate::sync::{self, Change, Sync};
 use crate::themes::{Colours, THEMES};
 use crate::{now, shows, subscription, when};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -194,6 +195,9 @@ enum What {
     Pin,
     LockApp,
     Sync,
+    Rewind,
+    RewindMost,
+    RewindTo,
     RecordTo,
     RecordBefore,
     RecordMore,
@@ -202,13 +206,15 @@ enum What {
 }
 
 /// The settings in their order, by page.
-const SETTINGS: [What; 48] = [
+const SETTINGS: [What; 54] = [
     What::Heading("Appearance"), What::Colours, What::Size, What::Covers, What::Details,
     What::Heading("Playback"), What::StartLast, What::Next, What::Intro, What::Buffer, What::Rate,
     What::Heading("Channels and guide"), What::Tidy, What::Numbers, What::Recent, What::HideNew, What::Events, What::Shift,
     What::Heading("Covers and texts"), What::Images, What::Descriptions, What::Find, What::Ages, What::Region,
     What::Note("These need no account and no key. TVmaze, Wikipedia and Wikidata"), What::Note("are sent the names of titles that you look at, and nothing else."),
     What::Tmdb, What::Scores, What::Omdb,
+    What::Heading("Pausing channels"), What::Rewind, What::RewindMost, What::RewindTo,
+    What::Note("Pause only writes there while a channel is paused. Rewind writes"), What::Note("all the time, which wears out a small memory sooner."),
     What::Heading("Recordings"), What::RecordTo, What::RecordBefore, What::RecordMore, What::RecordAwake, What::RecordTrial,
     What::Note("Hold OK on a channel and choose Record. A drive on the USB port has more"), What::Note("room than this device. Removing the app deletes recordings, there too."),
     What::Heading("Playlists"), What::Refresh, What::Agent,
@@ -315,6 +321,7 @@ pub enum Deed {
     Call(String),
     /// Keeps recordings in this folder, or in the usual place.
     RecordTo(String),
+    PauseTo(String),
     /// Looks into this folder in the network, or tries to use it.
     Visit(PathBuf, bool),
     ForgetShares,
@@ -1342,6 +1349,11 @@ impl Tv {
         }
         match self.lib.schedule.ask(playing, self.lib.account.connections < 2) {
             Word::Nothing => Soon::Nothing,
+            // What is kept of it lets go of the connection by itself.
+            Word::MakeWay(id, true) if Rewind::the().holds(playing) => {
+                self.lib.schedule.made_way(id);
+                Soon::Nothing
+            }
             Word::MakeWay(id, same) => Soon::MakeWay(id, same),
             Word::Soon(plan, ends) => {
                 let at = when(plan.from(), "%H:%M");
@@ -1381,6 +1393,8 @@ impl Tv {
     /// and goes on from the recording, and 2 it ends.
     pub fn makes_way(&self, playing: &str) -> i32 {
         match &self.order {
+            // What is kept of the channel lets go of the connection by itself.
+            Some(o) if o.channel == playing && Rewind::the().holds(playing) => 0,
             Some(o) if o.channel == playing => 1,
             Some(o) if self.lib.is_disturbed(playing, &o.channel) => 2,
             _ => 0,
@@ -2545,6 +2559,11 @@ impl Tv {
                 self.settle_plans();
                 return Then::Settings;
             }
+            Deed::PauseTo(folder) => {
+                self.lib.settings.rewind_folder = folder;
+                self.lib.settings.save();
+                return Then::Settings;
+            }
             Deed::ForgetShares => {
                 self.lib.settings.forget_shares();
                 self.settle_plans();
@@ -2603,6 +2622,9 @@ impl Tv {
                 What::Pin => "PIN for locked categories",
                 What::LockApp => "Ask for the PIN when the app opens",
                 What::Sync => "Sync with Google Drive",
+                What::Rewind => "Pause live channels",
+                What::RewindMost => "For up to",
+                What::RewindTo => "Keep what is paused on",
                 What::RecordTo => "Keep recordings on",
                 What::RecordMore => "Go on after the end of a programme",
                 What::RecordBefore => "Begin before a planned programme",
@@ -2621,6 +2643,11 @@ impl Tv {
             };
             if !lacks.is_empty() {
                 return Setting { name, value: Some(lacks.into()) };
+            }
+            if w == What::RewindTo {
+                let to = self.lib.pause_folder();
+                let place = if place::far(&to) { share::name(&to) } else { self.places.iter().find(|p| p.1 == to).map_or("A drive that is not there now".into(), |p| p.0.clone()) };
+                return Setting { name, value: Some(format!("{place}. {}", rewind::about(&to, s.rewind_minutes))) };
             }
             if w == What::RecordTo {
                 let to = self.record_folder();
@@ -2682,6 +2709,9 @@ impl Tv {
             What::Pin => on(self.lib.has_pin()),
             What::LockApp => on(s.lock_app && self.lib.has_pin()),
             What::Sync => (vec![], None),
+            What::Rewind => (rewind::MODES.iter().map(|m| m.1.to_string()).collect(), rewind::MODES.iter().position(|m| m.0 == s.rewind)),
+            What::RewindMost => (rewind::MINUTES.iter().map(|m| format!("{m} minutes")).collect(), rewind::MINUTES.iter().position(|m| *m == s.rewind_minutes)),
+            What::RewindTo => (vec![], None),
             What::RecordTo => (self.places.iter().map(|p| format!("{}: {}", p.0, recorder::room(&p.1))).collect(), self.places.iter().position(|p| p.1 == self.record_folder())),
             What::RecordBefore => (RECORD_BEFORE.iter().map(|m| if *m == 0 { "No".into() } else { library::counted(*m as usize, "minute") }).collect(), RECORD_BEFORE.iter().position(|m| *m == s.record_before)),
             What::RecordAwake => (vec!["No, it wakes up by itself".into(), "From a day before".into()], Some(s.record_awake as usize)),
@@ -2717,6 +2747,8 @@ impl Tv {
             Some(What::Scores) => s.scores = on,
             Some(What::Region) if n <= ratings::COUNTRIES.len() => s.region = n.checked_sub(1).map_or(String::new(), |n| ratings::COUNTRIES[n].0.into()),
             Some(What::Shift) if n < shifts().len() => (s.guide_shift, self.news) = (shifts()[n], self.news + 1),
+            Some(What::RewindMost) if n < rewind::MINUTES.len() => s.rewind_minutes = rewind::MINUTES[n],
+            Some(What::Rewind) if n < rewind::MODES.len() => return self.lib.set_rewind(rewind::MODES[n].0),
             Some(What::RecordBefore) if n < RECORD_BEFORE.len() => s.record_before = RECORD_BEFORE[n],
             Some(What::RecordAwake) => s.record_awake = on,
             Some(What::RecordMore) if n < RECORD_MORE.len() => s.record_more = RECORD_MORE[n],
@@ -2802,6 +2834,16 @@ impl Tv {
                 self.lib.schedule.try_waking(&url);
                 self.note = "Turn the TV off now, as you usually do. After ten minutes it should wake up by itself. The answer is under Recordings".into();
                 return Then::Settings;
+            }
+            What::RewindTo => {
+                let s = &self.lib.settings;
+                let now = self.lib.pause_folder();
+                let offer = |name: String, to: &Path, what: String| Offer { name: format!("{}{name}. {}", if now == to { ON } else { "" }, rewind::about(to, s.rewind_minutes)), what: Deed::PauseTo(what) };
+                let mut all: Vec<Offer> = self.places.iter().enumerate().map(|(n, p)| offer(p.0.clone(), &p.1, if n == 0 { String::new() } else { p.1.to_string_lossy().into() })).collect();
+                let to = PathBuf::from(&s.share_folder);
+                all.push(if s.share_folder.is_empty() { Offer { name: "For a folder in your network, choose it for recordings first".into(), what: Deed::Stay } } else { offer(share::name(&to), &to, s.share_folder.clone()) });
+                self.offers = all;
+                return Then::Menu;
             }
             // Always a menu, so that the room of each is seen.
             What::RecordTo => {

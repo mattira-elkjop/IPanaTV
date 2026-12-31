@@ -6,6 +6,7 @@ use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
 
 mod called;
 mod newer;
+mod pausing;
 mod phone;
 mod portal;
 mod recording;
@@ -235,7 +236,7 @@ thread_local!(static SHUT: std::cell::Cell<bool> = const { std::cell::Cell::new(
 
 /// Parts that need a data folder of their own, each in a process of its own so that they need not wait
 /// for each other. They wait a lot, because they record in real time.
-const APART: [&str; 3] = ["records", "records_far_away", "plans"];
+const APART: [&str; 4] = ["records", "records_far_away", "plans", "pauses"];
 
 #[test]
 fn recordings_and_plans() {
@@ -265,6 +266,7 @@ fn apart() {
             recording::recording_in_pieces(&dir);
             recording::recording_on_a_tv(&dir);
         }
+        "pauses" => pausing::pausing_a_channel(&dir),
         "records_far_away" => recording::recording_over_the_network(&dir),
         "plans" => {
             schedule::planned_for_real(&dir);

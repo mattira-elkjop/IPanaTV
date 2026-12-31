@@ -21,6 +21,7 @@ pub mod portal;
 pub mod rates;
 pub mod ratings;
 pub mod recorder;
+pub mod rewind;
 pub mod schedule;
 pub mod secret;
 pub mod share;

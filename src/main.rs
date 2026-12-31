@@ -10,6 +10,7 @@ mod mine;
 mod mini;
 mod network;
 mod overlay;
+mod pause;
 mod plan;
 mod player_page;
 mod playlists;
@@ -237,6 +238,8 @@ struct App {
     plans: plan::Plans,
     /// How much room there is where recordings go, and when that was looked up.
     room: Option<(PathBuf, Instant, String)>,
+    /// The same for paused channels, for so many minutes.
+    pause_room: Option<(PathBuf, u32, Instant, String)>,
     /// Keeps other devices in step.
     sync: ipanatv_core::sync::Sync,
     /// A programme that begins, and since when that is told.
@@ -336,7 +339,9 @@ impl App {
     fn new(cc: &eframe::CreationContext) -> Self {
         fonts(&cc.egui_ctx);
         let (outbox, inbox) = mpsc::channel();
-        let lib = Library::open();
+        let mut lib = Library::open();
+        lib.pause_place = crate::store::folder();
+        lib.clean_pause();
         let settings = &lib.settings;
         let page = settings.accounts.is_empty().then_some(settings::Page::Playlists);
         let wake = || { let ctx = cc.egui_ctx.clone(); move || ctx.request_repaint() };
@@ -397,6 +402,7 @@ impl App {
             screen: Default::default(),
             plans: Default::default(),
             room: None,
+            pause_room: None,
             sync: ipanatv_core::sync::Sync::load(),
             reminder: None,
             digits: None,
@@ -1267,6 +1273,8 @@ impl eframe::App for App {
         self.lib.schedule.pause();
         self.lib.recorder.stop();
         self.lib.recorder.await_end(Duration::from_secs(5));
+        self.send_stop();
+        ipanatv_core::rewind::Rewind::the().end_now(Duration::from_secs(2));
         if self.sync.on() {
             // What was watched last is shared.
             self.send_stop();

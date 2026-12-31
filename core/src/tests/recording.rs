@@ -473,7 +473,7 @@ pub fn recording_on_a_tv(dir: &Path) {
 }
 
 /// A channel that never ends, ten times as fast as real ones: 100 ms of it each 10 ms, about 2 MB per second.
-fn endless(s: &mut TcpStream) {
+pub fn endless(s: &mut TcpStream) {
     let _ = s.write_all(OK);
     for t in 0..6000u64 {
         if s.write_all(&channel(t * 100, t * 100 + 100, 110)).is_err() {
@@ -484,7 +484,7 @@ fn endless(s: &mut TcpStream) {
 }
 
 /// Whether each packet of the made-up channel is there once and in its order.
-fn unbroken(b: &[u8]) -> bool {
+pub fn unbroken(b: &[u8]) -> bool {
     let numbers: Vec<u32> = b.chunks_exact(PACKET).filter(|p| p[4..].ends_with(&[0xbb]) && p[3] & 0x20 == 0).map(|p| u32::from_be_bytes(p[4..8].try_into().unwrap())).collect();
     let wrong: Vec<_> = numbers.windows(2).enumerate().filter(|(_, w)| w[1] != w[0] + 1 && w[1] != (w[0] / 1000 + 1) * 1000).map(|(n, w)| (n * PACKET, w)).collect();
     if !wrong.is_empty() || b.len() % PACKET != 0 {

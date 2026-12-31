@@ -3,8 +3,9 @@ use crate::store::Watched;
 use crate::vlc::{Command, Player, Source, State, Status};
 use crate::icons::Icon;
 use crate::look::{self, bold, plain};
-use crate::{Act, App, Row, View, browse, data, media, net, now, overlay};
+use crate::{Act, App, Row, View, browse, data, media, net, now, overlay, pause};
 use ipanatv_core::recorder::Recorder;
+use ipanatv_core::rewind::{Place, Rewind};
 use eframe::egui::{self, Align, Key, Label, Layout, Margin, RichText, Slider, Ui, ViewportCommand, pos2, vec2};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -39,6 +40,16 @@ impl Playing {
 
     pub(crate) fn is_past(&self) -> bool {
         self.replay.is_some()
+    }
+
+    /// The provider's address.
+    pub(crate) fn link(&self) -> String {
+        match &self.origin { Origin::Link(l) => l.clone(), Origin::File(_) => String::new() }
+    }
+
+    /// The moment that the engine's clock began at. Such a stream can't be moved in: each jump opens another.
+    fn base(&self) -> Option<i64> {
+        self.replay.or(self.kept)
     }
 
     pub(crate) fn is_from_provider(&self) -> bool {
@@ -125,6 +136,13 @@ pub struct Playing {
     pub(crate) live: bool,
     /// A programme of the past: how far into it the stream has begun.
     replay: Option<i64>,
+    /// A channel that is kept on this device: the moment of it that the stream has begun with.
+    pub(crate) kept: Option<i64>,
+    /// Where in it the next one is to begin.
+    pub(crate) wanted: Option<Place>,
+    /// It is paused, and kept from the pause on. That begins when the player has let go of the connection.
+    pub(crate) holding: bool,
+    pub(crate) hold_since: Option<Instant>,
     /// Something of it has played, or it is known to be refused.
     played: bool,
     refused: bool,
@@ -144,7 +162,7 @@ pub struct Playing {
     saved: Instant,
     retries: u32,
     retry_at: Option<Instant>,
-    good_since: Option<Instant>,
+    pub(crate) good_since: Option<Instant>,
     pub(crate) message: Option<String>,
     flow: media::Flow,
     /// The seconds that are fetched ahead for this channel alone, because it kept stopping, and since when.
@@ -179,6 +197,9 @@ impl App {
         }
         self.remember(true);
         self.listened();
+        if !self.playing.as_ref().is_some_and(|p| p.key == key) {
+            Rewind::the().end();
+        }
         if live {
             self.extras.channel(&key);
         }
@@ -203,6 +224,7 @@ impl App {
         let time = Instant::now();
         self.playing = Some(Playing {
             replay: ipanatv_core::past::read_key(&key).map(|_| 0),
+            kept: None, wanted: None, holding: false, hold_since: None,
             played: false,
             refused: false,
             relayed: false, opened: 0, size: 0, id: 0, key, title, live, origin, length, fullscreen,
@@ -241,7 +263,7 @@ impl App {
         self.send(Command::Stop);
     }
 
-    fn send(&self, command: Command) {
+    pub(crate) fn send(&self, command: Command) {
         if let Some(p) = &self.player {
             p.send(command);
         }
@@ -269,11 +291,21 @@ impl App {
             Some((Source::Link(l), _)) => p.origin = Origin::Link(l),
             None => {}
         }
-        (p.id, p.retry_at, p.good_since, p.paused_live) = (self.next_id, None, None, false);
+        (p.id, p.retry_at, p.good_since, p.paused_live, p.holding) = (self.next_id, None, None, false, false);
         (p.subtitle_set, p.audio_set) = (false, false);
         let source = match p.origin.clone() {
             // A channel that is being recorded comes from the recording.
-            Origin::Link(l) if p.live => Source::Link(self.lib.source_of(&p.key, &l)),
+            Origin::Link(l) if p.live => {
+                // One that is kept goes on where it was, also after something went wrong.
+                let behind = p.kept_now().filter(|n| p.behind(n).is_some()).and_then(|_| Rewind::the().jump(&p.key, p.position, p.position));
+                let link = p.wanted.take().or(behind).map_or_else(|| self.lib.source_of(&p.key, &l), |place| place.url);
+                p.kept = Rewind::the().begins(&link);
+                if let Some(from) = p.kept {
+                    p.position = from;
+                    p.jump(from);
+                }
+                Source::Link(link)
+            }
             Origin::Link(l) => Source::Link(l),
             Origin::File(f) => Source::File(f),
         };
@@ -383,6 +415,7 @@ impl App {
         self.controls_gone();
         self.cut_video(vec![]);
         self.send(Command::Stop);
+        Rewind::the().end();
         if self.playing.take().is_some_and(|p| p.fullscreen) {
             self.end_mini();
             self.ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
@@ -398,6 +431,9 @@ impl App {
         // Not past what has been downloaded.
         let there = self.growing().filter(|g| g.total > 0).map_or(1.0, |g| g.bytes as f64 / g.total as f64);
         let Some(p) = &mut self.playing else { return };
+        if p.kept.is_some() {
+            return self.seek_kept(ms);
+        }
         if p.live || p.good_since.is_none() {
             return;
         }
@@ -462,6 +498,9 @@ impl App {
     }
 
     pub(crate) fn toggle_pause(&mut self, s: &Status) {
+        if self.playing.as_ref().is_some_and(|p| p.live) && self.pause_live(s) {
+            return;
+        }
         let Some(p) = &mut self.playing else { return };
         if p.live {
             // Pausing a live channel closes it, so that playing again shows what is on now.
@@ -565,7 +604,7 @@ impl App {
                     let now = p.ahead.map_or(settings, |a| a.0);
                     p.flow.playing_vlc(time, s.time, s.empty, now);
                     // What is being recorded comes from there, and is not to be disturbed.
-                    let own = p.live && !p.relayed && matches!(p.origin, Origin::Link(_));
+                    let own = p.live && !p.relayed && p.kept.is_none() && matches!(p.origin, Origin::Link(_));
                     if own && let media::Help::Larger(seconds) = p.flow.help(time, now) {
                         p.ahead = Some((seconds, time));
                         return self.open();
@@ -601,8 +640,8 @@ impl App {
                 // Until a jump has taken effect the engine still reports the old position. It also tells
                 // the new one before anything plays there, so it has to go on from it.
                 if let Some((ms, at)) = p.target {
-                    let off = s.time + p.replay.unwrap_or(0) - ms;
-                    let near = off.abs() < 5_000 || p.replay.is_some() && s.time > 0;
+                    let off = s.time + p.base().unwrap_or(0) - ms;
+                    let near = off.abs() < 5_000 || p.base().is_some() && s.time > 0;
                     let moves = near && *p.landed.get_or_insert(s.time) != s.time;
                     if recorded && !moves && s.state == State::Playing && at.elapsed() > Duration::from_secs(8) && p.retries < 3 {
                         // It stands still there. Opened anew it goes on.
@@ -614,8 +653,8 @@ impl App {
                         p.target = None;
                     }
                 }
-                if p.target.is_none() && s.time > 0 && !p.live {
-                    p.position = s.time + p.replay.unwrap_or(0);
+                if p.target.is_none() && s.time > 0 && (!p.live || p.kept.is_some()) {
+                    p.position = s.time + p.base().unwrap_or(0);
                 }
             }
             // It has only come to what was there when it was opened.
@@ -640,7 +679,7 @@ impl App {
                 p.flow.lost(Instant::now());
                 if p.retries < if p.replay.is_some() && !p.played { 3 } else { 6 } {
                     // A recording that has ended leaves the connection to the channel itself.
-                    let wait = if p.relayed { 300 } else { p.retries as u64 * 2000 };
+                    let wait = if p.relayed || p.kept.is_some() { 300 } else { p.retries as u64 * 2000 };
                     p.retry_at = Some(Instant::now() + Duration::from_millis(wait));
                     p.message = Some("The stream stopped. Reconnecting…".into());
                 } else if p.replay.is_some() && !p.played {
@@ -662,6 +701,7 @@ impl App {
     pub(crate) fn player_status(&mut self) -> Status {
         let s = self.player.as_ref().map(Player::status).unwrap_or_default();
         self.follow(&s);
+        self.follow_pause(&s);
         self.after_the_end(&s);
         self.look_for_intro(&s);
         self.send_shape();
@@ -1045,6 +1085,9 @@ impl App {
             if press(Key::L) {
                 self.play_last_channel();
             }
+            if press(Key::End) && self.playing.as_ref().is_some_and(|p| p.kept.is_some() || p.holding) {
+                self.go_live();
+            }
         }
         if self.playing.as_ref().is_some_and(|p| p.replay.is_some()) && press(Key::L) {
             self.go_live();
@@ -1118,14 +1161,19 @@ impl App {
         let item = self.playing_item();
         let Some(p) = &mut self.playing else { return };
         let look = if p.fullscreen { self.over } else { self.look };
-        let time = now();
         ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-        let (live, at, length) = (p.live, p.target.map_or(p.position, |t| t.0), p.length);
+        let kept = p.kept_now();
+        let behind = kept.as_ref().and_then(|n| p.behind(n));
+        // What was on then.
+        let time = now() - behind.unwrap_or(0) / 1000;
+        let (live, at, length) = (p.live, p.target.map_or(p.position, |t| t.0), kept.as_ref().map_or(p.length, |n| n.length));
+        let can_jump = !live || p.kept.is_some();
         let mut jump = None;
         let busy = match &p.message {
             Some(m) => m.clone(),
             None if typed.is_some() => typed.unwrap(),
             None if sleep.is_some() => sleep.unwrap(),
+            None if let Some(n) = kept.as_ref().filter(|_| p.holding || s.state == State::Paused) => pause::paused_text(n),
             None if p.paused_live => "Paused. Play continues live.".into(),
             None if s.state == State::Paused => "Paused".into(),
             None if p.good_since.is_none() || p.target.is_some() || p.flow.waiting => "Buffering…".into(),
@@ -1151,7 +1199,7 @@ impl App {
         let mut x = rect.left();
         let mut end = rect.right();
         if fullscreen {
-            end -= look::line_end(&painter, pos2(end, middle), &crate::when(time, "%H:%M"), bold(15.0), look.text) + 18.0;
+            end -= look::line_end(&painter, pos2(end, middle), &crate::when(now(), "%H:%M"), bold(15.0), look.text) + 18.0;
         }
         if let Some(a) = aired.as_ref().filter(|_| busy.is_empty()) {
             end -= look::line_end(&painter, pos2(end, middle), &a.note, bold(13.0), look.accent_line) + 12.0;
@@ -1160,14 +1208,15 @@ impl App {
             end -= look::line_end(&painter, pos2(end, middle), &browse::left((e.stop - time) * 1000), plain(12.5), look.muted) + 12.0;
         }
         if busy.is_empty() {
-            painter.circle_filled(pos2(x + 4.0, middle), 4.0, if live { look.alert } else { look.accent_line });
+            painter.circle_filled(pos2(x + 4.0, middle), 4.0, if live && behind.is_none() { look.alert } else { look.accent_line });
             x += 16.0;
         } else {
             x += look::line(&painter, pos2(x, middle), end - x, &busy, bold(14.0), look.alert) + 12.0;
         }
         // Nobody should take it for the live picture.
         if live || aired.is_some() {
-            let (word, color) = if live { ("LIVE", look.alert) } else { ("CATCH-UP", look.accent_line) };
+            let late = behind.map(pause::behind_text);
+            let (word, color) = if let Some(late) = &late { (late.as_str(), look.accent_line) } else if live { ("LIVE", look.alert) } else { ("CATCH-UP", look.accent_line) };
             x += look::line(&painter, pos2(x, middle), end - x, word, bold(12.5), color) + 12.0;
         }
         x += look::line(&painter, pos2(x, middle), (end - x) * if on_now.is_some() { 0.6 } else { 1.0 }, &p.title, bold(14.5), look.text) + 12.0;
@@ -1182,14 +1231,17 @@ impl App {
                 ui.painter().galley(rect.min, g, look.text);
             }
         }
-        if !live {
+        if can_jump {
+            // Of a channel only what is kept can be seen.
+            let first = kept.as_ref().map_or(0, |n| n.oldest);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 let clock = |ui: &mut Ui, ms: i64| ui.label(RichText::new(data::clock(ms)).size(13.0).color(look.muted));
-                clock(ui, at);
+                let left = |ui: &mut Ui, text: String| ui.label(RichText::new(text).size(13.0).color(look.muted));
+                if live { left(ui, format!("−{}", data::clock((length - at).max(0)))) } else { clock(ui, at) };
                 let mut value = at as f64 / 1000.0;
                 ui.spacing_mut().slider_width = (ui.available_width() - 66.0).max(60.0);
-                let slider = ui.add_enabled(length > 0, Slider::new(&mut value, 0.0..=(length as f64 / 1000.0).max(1.0)).show_value(false).trailing_fill(true));
+                let slider = ui.add_enabled(length > 0, Slider::new(&mut value, first as f64 / 1000.0..=(length as f64 / 1000.0).max(first as f64 / 1000.0 + 1.0)).show_value(false).trailing_fill(true));
                 if slider.dragged() || slider.changed() {
                     p.jump((value * 1000.0) as i64);
                 }
@@ -1198,7 +1250,7 @@ impl App {
                 }
                 // Arrow keys belong to the player, not to the slider.
                 slider.surrender_focus();
-                clock(ui, length);
+                if live { left(ui, "live".into()) } else { clock(ui, length) };
             });
         }
         let mut acts = vec![];
@@ -1235,19 +1287,24 @@ impl App {
             if button(ui, if running { Icon::Pause } else { Icon::Play }, if running { "Pause (Space)" } else { "Play (Space)" }, false) {
                 self.toggle_pause(s);
             }
-            if live {
+            // Beside the lists there is no room for them and the way back to live.
+            if live && (fullscreen || behind.is_none()) {
                 if button(ui, Icon::Previous, "Previous channel (Page Up)", false) {
                     self.step(false);
                 }
                 if button(ui, Icon::Next, "Next channel (Page Down)", false) {
                     self.step(true);
                 }
-            } else {
+            }
+            if can_jump {
                 if button(ui, Icon::Back, "10 seconds back (←)", false) {
                     jump = Some(at - 10_000);
                 }
                 if button(ui, Icon::Forward, "30 seconds forward (→)", false) {
                     jump = Some(at + 30_000);
+                }
+                if behind.is_some() {
+                    to_live = look::small_button(ui, &look, "Go to live").on_hover_text("What the channel shows now (End)").clicked();
                 }
                 if aired.is_some() {
                     to_live = look::small_button(ui, &look, "Go to live").on_hover_text("The channel as it is now (L). Your place in this programme is kept").clicked();
@@ -1495,6 +1552,9 @@ impl App {
 
     /// From a programme of the past to what its channel shows now.
     fn go_live(&mut self) {
+        if self.playing.as_ref().is_some_and(|p| p.live) {
+            return self.end_pause();
+        }
         let channel = self.playing.as_ref().and_then(|p| p.aired()).and_then(|a| self.find(&a.channel));
         match channel {
             Some(n) => self.play_item(n, Start::Resume),

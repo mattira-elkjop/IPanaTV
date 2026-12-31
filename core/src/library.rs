@@ -10,10 +10,12 @@ use crate::order::{self, Only, Sort};
 use crate::shows::{self, Progress};
 use crate::guide::{Found, Guide, Tuned};
 use crate::past::{self, Kept};
+use crate::rewind::{self, Mode, Rewind, Want};
 use crate::recorder::{self, How, Order, Recorder, Recording};
 use crate::schedule::{Plan, Schedule, State};
 use crate::store::{AllPicks, Downloads, Favourite, Folder, Follow, Gone, History, Known, Picks, Reminder, Settings, Watched};
 use crate::{now, secret, when};
+use std::path::PathBuf;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -133,6 +135,8 @@ pub struct Library {
     /// The programmes among the rows.
     pub aired: Vec<Found>,
     pub recorder: Recorder,
+    /// Where paused television goes on this device. The app sets it.
+    pub pause_place: PathBuf,
     /// The recordings among the rows, as they were when the list was made.
     pub recordings: Vec<Recording>,
     pub schedule: Schedule,
@@ -576,8 +580,50 @@ impl Library {
         self.account.connections < 2 && playing != channel && !recorder::is_key(playing) && playing.split('/').next() == Some(&self.account.id)
     }
 
-    /// Where a channel comes from now: the recording, if it is being recorded.
+    // --- pausing channels ---
+
+    /// The place that was chosen for it.
+    pub fn pause_folder(&self) -> PathBuf {
+        if self.settings.rewind_folder.is_empty() { self.pause_place.clone() } else { (&self.settings.rewind_folder).into() }
+    }
+    fn pause_want(&self, key: &str, url: &str) -> Want {
+        let s = &self.settings;
+        Want { channel: key.into(), url: url.into(), folder: rewind::folder(&self.pause_folder(), &s.device), minutes: s.rewind_minutes }
+    }
+    /// Turns it on or off.
+    pub fn set_rewind(&mut self, mode: Mode) {
+        if self.settings.device.is_empty() {
+            self.settings.device = rewind::device();
+        }
+        self.settings.rewind = mode;
+        self.settings.save();
+    }
+    /// Call it once when the app has opened.
+    pub fn clean_pause(&self) {
+        if !self.settings.device.is_empty() {
+            rewind::clean(rewind::folder(&self.pause_folder(), &self.settings.device));
+        }
+    }
+    /// Keeps a channel from now on, because it was paused. No player may use the connection any more.
+    pub fn hold(&self, key: &str, url: &str) -> Result<(), String> {
+        Rewind::the().begin(self.pause_want(key, url), &self.recorder, true)
+    }
+    /// Whether that would work, as far as is known, or why not.
+    pub fn can_hold(&self, key: &str) -> Result<(), String> {
+        if self.settings.rewind == Mode::Off {
+            return Err("Pausing channels is off. It can be turned on in Settings".into());
+        }
+        Rewind::the().check(&self.pause_want(key, ""), &self.recorder)
+    }
+
+    /// Where a channel comes from now: from what is kept of it, or the recording, if it is being recorded.
     pub fn source_of(&self, key: &str, url: &str) -> String {
+        let rewind = Rewind::the();
+        if (self.settings.rewind == Mode::Both && rewind.begin(self.pause_want(key, url), &self.recorder, false).is_ok() || self.settings.rewind != Mode::Off && rewind.holds(key))
+            && let Some(p) = rewind.live(key)
+        {
+            return p.url;
+        }
         self.recorder.live_address(key).unwrap_or_else(|| url.into())
     }
 

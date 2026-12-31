@@ -93,6 +93,8 @@ impl App {
         let used = self.playing.as_ref().filter(|p| p.is_from_provider()).map(|p| p.key.clone()).or(self.download.as_ref().map(|d| d.key.clone())).unwrap_or_default();
         match schedule.ask(&used, self.account.connections < 2) {
             Word::Nothing => ctx.request_repaint_after(Duration::from_secs(schedule.patience() as u64)),
+            // What is kept of it lets go of the connection by itself.
+            Word::MakeWay(id, true) if self.playing.as_ref().is_some_and(|p| ipanatv_core::rewind::Rewind::the().holds(&p.key)) => schedule.made_way(id),
             Word::MakeWay(id, same) => {
                 if same {
                     self.send_stop();

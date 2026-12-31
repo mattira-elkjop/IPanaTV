@@ -235,6 +235,7 @@ impl App {
             });
         }
         note(ui, "Less starts sooner and changes channels faster: 1 s suits a fast and steady connection, and 0.5 s may stop now and then. More rides out short slow moments, but not a provider that is always too slow. It applies from the next title you play.");
+        self.pause_settings(ui);
         title(ui, &look, "Full screen");
         ui.checkbox(&mut self.settings.match_rate, "Match the screen's refresh rate to the video");
         note(ui, "Films and European channels then move more evenly, if your screen has a rate that fits. The screen is black for a moment when it changes, and gets its own rate back after full screen.");

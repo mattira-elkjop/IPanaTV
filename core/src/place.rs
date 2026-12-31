@@ -65,7 +65,7 @@ pub fn remove(path: &Path) -> Result<()> {
     if share::is(path) { share::remove(path) } else { std::fs::remove_file(path) }
 }
 
-fn make_folder(path: &Path) -> Result<()> {
+pub(crate) fn make_folder(path: &Path) -> Result<()> {
     reach(path)?;
     if share::is(path) { share::make_folder(path) } else { std::fs::create_dir_all(path) }
 }
@@ -113,17 +113,17 @@ pub fn room(path: &Path) -> Option<Option<u64>> {
     known(path, true)
 }
 
-enum Pen {
+pub(crate) enum Pen {
     Disk(File),
     Share(share::Writer),
 }
 
 impl Pen {
-    fn create(path: &Path) -> Result<Self> {
+    pub(crate) fn create(path: &Path) -> Result<Self> {
         reach(path)?;
         Ok(if share::is(path) { Pen::Share(share::Writer::create(path)?) } else { Pen::Disk(OpenOptions::new().write(true).create_new(true).open(path)?) })
     }
-    fn go_on(path: &Path, at: u64) -> Result<Self> {
+    pub(crate) fn go_on(path: &Path, at: u64) -> Result<Self> {
         reach(path)?;
         if share::is(path) {
             return Ok(Pen::Share(share::Writer::go_on(path, at)?));
@@ -132,29 +132,37 @@ impl Pen {
         f.seek(SeekFrom::Start(at))?;
         Ok(Pen::Disk(f))
     }
-    fn write(&mut self, bytes: &[u8]) -> Result<()> {
+    pub(crate) fn write(&mut self, bytes: &[u8]) -> Result<()> {
         match self { Pen::Disk(f) => f.write_all(bytes), Pen::Share(s) => s.write(bytes) }
     }
-    fn settle(&mut self) -> Result<()> {
+    pub(crate) fn settle(&mut self) -> Result<()> {
         match self { Pen::Disk(f) => f.sync_data(), Pen::Share(s) => s.settle() }
     }
-    fn close(self) -> Result<()> {
+    /// Others can read what was written.
+    pub(crate) fn sent(&mut self) -> Result<()> {
+        match self { Pen::Disk(_) => Ok(()), Pen::Share(s) => s.settle() }
+    }
+    /// The same as `close` for what need not outlive a power cut.
+    pub(crate) fn finish(self) -> Result<()> {
+        match self { Pen::Disk(_) => Ok(()), Pen::Share(s) => s.close() }
+    }
+    pub(crate) fn close(self) -> Result<()> {
         match self { Pen::Disk(f) => f.sync_all(), Pen::Share(s) => s.close() }
     }
 }
 
 /// An open file of a recording.
-enum Eye {
+pub(crate) enum Eye {
     Disk(File),
     Share(share::Reader),
 }
 
 impl Eye {
-    fn open(path: &Path) -> Result<Self> {
+    pub(crate) fn open(path: &Path) -> Result<Self> {
         reach(path)?;
         Ok(if share::is(path) { Eye::Share(share::Reader::open(path)?) } else { Eye::Disk(File::open(path)?) })
     }
-    fn read_at(&mut self, at: u64, most: usize) -> Result<Vec<u8>> {
+    pub(crate) fn read_at(&mut self, at: u64, most: usize) -> Result<Vec<u8>> {
         match self {
             Eye::Disk(f) => {
                 f.seek(SeekFrom::Start(at))?;

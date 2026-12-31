@@ -3,6 +3,7 @@
 //! work. Many providers allow one connection only, so whoever watches the channel meanwhile gets it
 //! from the recording: through an address on this device that no other device can reach.
 use crate::accounts::{escape, unescape};
+use crate::rewind::Rewind;
 use crate::{data, media::minutes, net, now, place::{self, Far, View}, portal, secret, share, store, stream::{self, Stream, PACKET}};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -14,7 +15,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, atomic::{AtomicBool, Ordering}}
 use std::time::{Duration, Instant};
 
 /// So much is sent at once to a player that comes to the running recording.
-const AT_ONCE: u64 = 200_000;
+pub(crate) const AT_ONCE: u64 = 200_000;
 /// So much room is always left free.
 pub const LEAVE: u64 = 500_000_000;
 /// Just below what the usual format of USB drives (FAT32) allows for a file.
@@ -24,7 +25,7 @@ const PATIENCE: Duration = Duration::from_secs(1800);
 /// The same before anything has come at all.
 const FIRST: Duration = Duration::from_secs(75);
 /// A provider that sends nothing for so long has lost the connection.
-const SILENCE: Duration = Duration::from_secs(20);
+pub(crate) const SILENCE: Duration = Duration::from_secs(20);
 
 #[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
 pub enum How {
@@ -163,7 +164,7 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Why it goes no further.
-enum Stop {
+pub(crate) enum Stop {
     /// As the user wanted.
     Done,
     /// It is worth another try.
@@ -260,6 +261,16 @@ impl Recorder {
             status.problem = format!("{}{}. Kept on this device meanwhile", why[..1].to_uppercase(), &why[1..]);
         }
         Some((self.get(&job.key)?, status))
+    }
+
+    /// Whether a recording of this channel uses the provider's connection.
+    pub(crate) fn has_connection(&self, channel: &str) -> bool {
+        self.job().is_some_and(|j| j.channel == channel && !lock(&j.status).closed)
+    }
+
+    /// The running one has got nothing yet.
+    pub(crate) fn is_empty_yet(&self) -> bool {
+        self.job().is_some_and(|j| lock(&j.status).size == 0)
     }
 
     fn far(&self, key: &str) -> Option<Arc<Far>> {
@@ -388,6 +399,7 @@ impl Recorder {
         let made = job.key.clone();
         std::thread::spawn(move || {
             let awake = Awake::new();
+            Rewind::the().make_way(&order.channel);
             let how = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| all.record(&job, &order, &mut out, &wake))).unwrap_or(Stop::Never("an error in the app".into()));
             lock(&job.status).closed = true;
             all.finish(&job, out, how);
@@ -460,11 +472,12 @@ impl Recorder {
 
     /// Follows the stream until the end, over as many connections as that takes.
     fn record(&self, job: &Job, order: &Order, out: &mut Out, wake: &dyn Fn()) -> Stop {
-        let mut line = Line { job, all: self, out, stream: Stream::default(), saved: Instant::now(), looked: None, mark: (Instant::now(), 0), rate: 0.0, wake, segment: None };
+        let mut line = Line { job, all: self, out, stream: Stream::default(), saved: Instant::now(), looked: None, mark: (Instant::now(), 0), rate: 0.0, wake };
+        let mut source = Source::default();
         let (mut good, mut failures, mut told) = (Instant::now(), 0u32, false);
         loop {
             let before = line.out.written;
-            let why = match line.connection(&order.url) {
+            let why = match source.follow(&order.url, &mut line) {
                 Stop::Lost(why) => why,
                 other => return other,
             };
@@ -562,6 +575,10 @@ impl Recorder {
 
     /// What a player is to open for this address. A portal's is found out when the player asks here.
     pub fn for_player(&self, url: &str) -> String {
+        let rewind = Rewind::the();
+        if let Some(way) = rewind.after(url, self) {
+            return way;
+        }
         if portal::is(url) { self.door(&format!("portal/{}", escape(url))).unwrap_or_default() } else { url.into() }
     }
 
@@ -619,7 +636,7 @@ impl Recorder {
         }
     }
 
-    fn door(&self, what: &str) -> Option<String> {
+    pub(crate) fn door(&self, what: &str) -> Option<String> {
         let mut door = lock(&self.0.door);
         if door.is_none() {
             // Only this device can come in, and only who knows the word.
@@ -659,7 +676,16 @@ impl Recorder {
             guest.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")?;
             return if method == "HEAD" { Ok(()) } else { self.serve_live(guest, &job) };
         }
-        if let Some(url) = what.strip_prefix("portal/") {
+        if let Some(what) = what.strip_prefix("later/") {
+            return Rewind::the().serve(guest, what, method == "HEAD");
+        }
+        // Another one may still have to let go of the provider's connection.
+        let after = what.strip_prefix("after/");
+        let end = Instant::now() + Duration::from_secs(5);
+        while after.is_some() && Rewind::the().is_connected() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if let Some(url) = after.or(what.strip_prefix("portal/")) {
             // A new address each time, because it is good for a short while or for one use only.
             let answer = match portal::real(&unescape(url)) {
                 Ok(at) => format!("302 Found\r\nLocation: {at}"),
@@ -793,7 +819,7 @@ impl Out {
 }
 
 /// What a write to the disk failed for.
-fn disk(e: &std::io::Error) -> String {
+pub(crate) fn disk(e: &std::io::Error) -> String {
     match e.kind() {
         ErrorKind::StorageFull | ErrorKind::FileTooLarge => "the drive is full",
         ErrorKind::PermissionDenied => "the folder does not allow it",
@@ -814,12 +840,24 @@ struct Line<'a> {
     mark: (Instant, u64),
     rate: f64,
     wake: &'a dyn Fn(),
+}
+
+/// What the provider's connection leads to.
+pub(crate) trait Taker {
+    /// Nothing more is wanted.
+    fn over(&self) -> bool;
+    fn take(&mut self, bytes: &[u8]) -> Result<(), Stop>;
+}
+
+/// The one connection to the provider.
+#[derive(Default)]
+pub(crate) struct Source {
     /// The next piece of a stream that comes in pieces (HLS).
     segment: Option<u64>,
 }
 
-impl Line<'_> {
-    fn connection(&mut self, url: &str) -> Stop {
+impl Source {
+    pub(crate) fn follow(&mut self, url: &str, to: &mut dyn Taker) -> Stop {
         let (from, mut body) = match net::stream(url, SILENCE) {
             Ok(s) => s,
             Err(why) => return Stop::Lost(why),
@@ -833,27 +871,27 @@ impl Line<'_> {
                 Ok(n) => start.extend_from_slice(&buf[..n]),
                 Err(_) => return Stop::Lost("the provider sends nothing".into()),
             }
-            if self.job.over() {
+            if to.over() {
                 return Stop::Done;
             }
         }
         if start.trim_ascii_start().starts_with(b"#EXTM3U") {
             return match body.take(2_000_000).read_to_end(&mut start) {
-                Ok(_) => self.pieces(from, String::from_utf8_lossy(&start).into_owned()),
+                Ok(_) => self.pieces(from, String::from_utf8_lossy(&start).into_owned(), to),
                 Err(_) => Stop::Lost("the connection was lost".into()),
             };
         }
-        if let Err(stop) = self.take(&start) {
+        if let Err(stop) = to.take(&start) {
             return stop;
         }
         loop {
-            if self.job.over() {
+            if to.over() {
                 return Stop::Done;
             }
             match body.read(&mut buf) {
                 Ok(0) => return Stop::Lost("the provider ended the stream".into()),
                 Ok(n) => {
-                    if let Err(stop) = self.take(&buf[..n]) {
+                    if let Err(stop) = to.take(&buf[..n]) {
                         return stop;
                     }
                 }
@@ -863,7 +901,7 @@ impl Line<'_> {
     }
 
     /// A stream in pieces: a list of them that the provider keeps up to date.
-    fn pieces(&mut self, mut base: String, mut list: String) -> Stop {
+    fn pieces(&mut self, mut base: String, mut list: String, to: &mut dyn Taker) -> Stop {
         if let Some(best) = best_variant(&list) {
             base = join(&base, &best);
             (base, list) = match text(&base) {
@@ -883,7 +921,7 @@ impl Line<'_> {
             let next = self.segment.filter(|s| (l.first..=l.first + l.links.len() as u64).contains(s)).unwrap_or(live);
             self.segment = Some(next);
             for link in &l.links[(next - l.first) as usize..] {
-                if self.job.over() {
+                if to.over() {
                     return Stop::Done;
                 }
                 let (_, mut body) = match net::stream(&join(&base, link), SILENCE) {
@@ -895,13 +933,13 @@ impl Line<'_> {
                     match body.read(&mut buf) {
                         Ok(0) => break,
                         Ok(n) => {
-                            if let Err(stop) = self.take(&buf[..n]) {
+                            if let Err(stop) = to.take(&buf[..n]) {
                                 return stop;
                             }
                         }
                         Err(_) => return Stop::Lost("the connection was lost".into()),
                     }
-                    if self.job.over() {
+                    if to.over() {
                         return Stop::Done;
                     }
                 }
@@ -913,7 +951,7 @@ impl Line<'_> {
             }
             let wait = Instant::now() + Duration::from_millis((l.seconds * 500).clamp(1000, 5000));
             while Instant::now() < wait {
-                if self.job.over() {
+                if to.over() {
                     return Stop::Done;
                 }
                 std::thread::sleep(Duration::from_millis(100));
@@ -923,6 +961,12 @@ impl Line<'_> {
                 Err(why) => return Stop::Lost(why),
             };
         }
+    }
+}
+
+impl Taker for Line<'_> {
+    fn over(&self) -> bool {
+        self.job.over()
     }
 
     /// Writes what came.
@@ -1114,7 +1158,12 @@ pub fn free(folder: &Path) -> Option<u64> {
 
 /// The same, however long the network takes.
 pub(crate) fn free_now(folder: &Path) -> Option<u64> {
-    if share::is(folder) { share::free(folder).ok() } else { free_here(folder) }
+    space(folder).map(|s| s.0)
+}
+
+/// The same, and how large the drive is.
+pub(crate) fn space(folder: &Path) -> Option<(u64, u64)> {
+    if share::is(folder) { share::space(folder).ok() } else { space_here(folder) }
 }
 
 /// The folder itself or the nearest one that is there already.
@@ -1129,10 +1178,10 @@ fn wide(p: &Path) -> Vec<u16> {
 }
 
 #[cfg(windows)]
-fn free_here(folder: &Path) -> Option<u64> {
-    let mut free = 0;
-    let ok = unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(wide(nearest(folder)?).as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
-    (ok != 0).then_some(free)
+fn space_here(folder: &Path) -> Option<(u64, u64)> {
+    let (mut free, mut total) = (0, 0);
+    let ok = unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(wide(nearest(folder)?).as_ptr(), &mut free, &mut total, std::ptr::null_mut()) };
+    (ok != 0).then_some((free, total))
 }
 
 /// Whether files there have to stay below 4 GB.
@@ -1148,11 +1197,11 @@ fn splits(folder: &Path) -> bool {
 }
 
 #[cfg(not(windows))]
-fn free_here(folder: &Path) -> Option<u64> {
+fn space_here(folder: &Path) -> Option<(u64, u64)> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(nearest(folder)?.as_os_str().as_bytes()).ok()?;
     let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
-    (unsafe { libc::statvfs(path.as_ptr(), &mut s) } == 0).then(|| s.f_bavail as u64 * s.f_frsize as u64)
+    (unsafe { libc::statvfs(path.as_ptr(), &mut s) } == 0).then(|| (s.f_bavail as u64 * s.f_frsize as u64, s.f_blocks as u64 * s.f_frsize as u64))
 }
 
 /// What a drive in an Android device is formatted as is not told, so it is taken for one that has to.
