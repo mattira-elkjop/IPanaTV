@@ -606,6 +606,8 @@ def lying(yes=True):
 
 
 def test_touch_playlist():
+    # A phone starts with its lock screen.
+    sh('input keyevent 224; wm dismiss-keyguard; svc power stayon true')
     begin()
     see('Your playlist')
     lying(False)

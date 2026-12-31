@@ -112,7 +112,6 @@ class MainActivity : Activity(), Around {
     private fun coloured(all: IntArray): Look {
         touch = when (all[12]) { 1 -> false; 2 -> true; else -> !television }
         size = scaled(all)
-        handheld()
         return Look(all, dp)
     }
 
@@ -264,6 +263,7 @@ class MainActivity : Activity(), Around {
         // A picture that plays goes on when a phone is turned.
         for (n in root.childCount - 1 downTo 0) if (root.getChildAt(n) !== player) root.removeViewAt(n)
         root.setBackgroundColor(look.bg)
+        handheld()
         if (touch) {
             val dark = android.graphics.Color.luminance(look.bg) < 0.5f
             @Suppress("DEPRECATION")
