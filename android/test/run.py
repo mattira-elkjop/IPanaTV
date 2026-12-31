@@ -687,7 +687,8 @@ def test_touch_film():
     tap('Counting')
     # A touch only chooses it.
     lying(False)
-    tap(r'\bPlay\b')
+    # The words on the yellow button are not recognised, those of the last one beside it are.
+    tap(r'\bMore\b', before=int(0.45 * size()[0]))
     lying()
     first = plays()
     # A third of the width is one of three minutes.
