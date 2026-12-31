@@ -1,0 +1,70 @@
+/* The player page. 1920 by 1080, for Chromium 69: no gap, inset or aspect-ratio, and nothing is animated. */
+
+/* The TV draws its picture behind the page, so nothing else may be in front of it. */
+html.pv-open, html.pv-open body { background: transparent; }
+html.pv-open body > *:not(#player) { visibility: hidden; }
+
+#player {
+  position: fixed; left: 0; top: 0; width: 1920px; height: 1080px; overflow: hidden; z-index: 1000;
+  color: #f3f3f4; font-family: "SamsungOne", "Roboto", "Noto Sans", Arial, sans-serif; font-size: 32px; line-height: 1.25;
+}
+#player div { box-sizing: border-box; }
+.pv-video, .pv-cover, .pv-dim, .pv-menu, .pv-details { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; }
+.pv-cover { background: #000; }
+.pv-dim { background: rgba(0, 0, 0, 0.72); }
+
+/* Subtitles, with an edge that is dark enough on a bright picture */
+.pv-lines { position: absolute; left: 96px; width: 1728px; bottom: 54px; text-align: center; }
+.pv-lines-top { bottom: auto; top: 54px; }
+.pv-cue {
+  color: #fff; font-size: 59px; line-height: 1.22; white-space: pre-wrap; margin-top: 8px;
+  text-shadow: 3px 0 2px #000, -3px 0 2px #000, 0 3px 2px #000, 0 -3px 2px #000, 2px 2px 2px #000, -2px 2px 2px #000, 2px -2px 2px #000, -2px -2px 2px #000, 0 0 10px #000;
+}
+.pv-slanted { font-style: italic; }
+.pv-cue-image { max-width: 1728px; max-height: 500px; }
+
+/* The bar */
+.pv-bar { position: absolute; left: 0; bottom: 0; width: 1920px; padding: 32px 80px 34px; background: rgba(18, 18, 20, 0.9); }
+.pv-head { display: flex; align-items: center; height: 56px; }
+.pv-icon { flex: none; position: relative; width: 60px; height: 40px; }
+.pv-playing::before { content: ""; position: absolute; left: 5px; top: 3px; border-left: 27px solid var(--pv-onpicture, #ffc24a); border-top: 17px solid transparent; border-bottom: 17px solid transparent; }
+.pv-paused::before, .pv-paused::after { content: ""; position: absolute; left: 6px; top: 4px; width: 8px; height: 32px; border-radius: 4px; background: var(--pv-onpicture, #ffc24a); }
+.pv-paused::after { left: 22px; }
+.pv-mark { flex: none; height: 46px; line-height: 46px; margin-right: 24px; padding: 0 16px; border-radius: 10px; background: var(--pv-alert, #e5484d); color: #f3f3f4; font-size: 28px; font-weight: bold; }
+.pv-title { flex: 1 1 0; min-width: 0; font-size: 42px; font-weight: bold; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pv-time { flex: none; margin-left: 40px; font-size: 36px; }
+.pv-facts { margin-top: 8px; font-size: 30px; color: #c8c9cb; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pv-track { height: 8px; margin-top: 18px; border-radius: 4px; background: #4a4a4e; }
+.pv-part { height: 8px; border-radius: 4px; background: var(--pv-onpicture, #ffc24a); }
+.pv-text { margin-top: 20px; font-size: 30px; line-height: 40px; max-height: 120px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+.pv-buttons { display: flex; margin-top: 26px; }
+.pv-button { flex: none; height: 80px; line-height: 80px; margin-right: 20px; padding: 0 32px; border-radius: 16px; background: #2c2d31; font-size: 32px; font-weight: bold; white-space: nowrap; }
+.pv-button.pv-on { background: var(--pv-accent, #ffc24a); color: var(--pv-ink, #14161a); }
+.pv-foot { display: flex; align-items: baseline; margin-top: 22px; }
+.pv-say { flex: 0 1 auto; font-size: 32px; color: var(--pv-onpicture, #ffc24a); }
+.pv-state { flex: 1 1 0; min-width: 0; margin-left: 48px; font-size: 26px; color: #9a9ba0; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* After the end of an episode */
+.pv-card { position: absolute; left: 360px; top: 384px; width: 1200px; height: 312px; padding: 44px 56px; border-radius: 24px; background: var(--pv-panel, #1c1e22); }
+.pv-card-head { font-size: 34px; font-weight: bold; color: var(--pv-accentline, #ffc24a); }
+.pv-card-title { margin-top: 28px; font-size: 42px; font-weight: bold; color: var(--pv-text, #fff); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pv-card-foot { margin-top: 36px; font-size: 30px; color: var(--pv-muted, #a6a8ad); }
+
+/* The menu */
+.pv-menu { background: rgba(0, 0, 0, 0.6); }
+.pv-panel { width: 720px; height: 1080px; padding: 28px; background: var(--pv-panel, #1c1e22); color: var(--pv-text, #fff); }
+.pv-panel.pv-wide { width: 1280px; }
+.pv-menu-name { height: 78px; line-height: 78px; padding: 0 20px; font-size: 38px; font-weight: bold; color: var(--pv-accentline, #ffc24a); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pv-entry { position: relative; height: 78px; line-height: 70px; padding: 0 24px; border: 4px solid transparent; border-radius: 14px; font-size: 34px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pv-entry.pv-on { background: var(--pv-raised, #2b2d32); border-color: var(--pv-accentline, #ffc24a); font-weight: bold; }
+.pv-entry.pv-more { padding-right: 64px; }
+.pv-more::after { content: ""; position: absolute; right: 30px; top: 27px; width: 14px; height: 14px; border-top: 4px solid var(--pv-muted, #a6a8ad); border-right: 4px solid var(--pv-muted, #a6a8ad); transform: rotate(45deg); }
+
+/* What the TV reports, for reading and for a photo */
+.pv-details { padding: 36px 56px; overflow: hidden; background: rgba(12, 13, 15, 0.95); color: #f3f3f4; font-size: 25px; line-height: 33px; }
+.pv-details-name { font-size: 40px; line-height: 52px; font-weight: bold; color: var(--pv-onpicture, #ffc24a); }
+.pv-details .pv-column { float: left; width: 1060px; margin-right: 48px; }
+.pv-details .pv-events { width: 700px; margin-right: 0; }
+.pv-section { margin-top: 16px; font-weight: bold; color: var(--pv-onpicture, #ffc24a); }
+.pv-line { white-space: pre-wrap; overflow-wrap: break-word; }
+.pv-details-foot { float: right; line-height: 52px; color: #9a9ba0; }
