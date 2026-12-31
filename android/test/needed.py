@@ -9,7 +9,7 @@ import sys
 
 # What recordings have nothing to do with.
 HARMLESS = re.compile(r'''
-    [^/]*\.md | LICENSE | icon.* | build\.rs | src/.* | tools/.* | tizen/.* | \.github/workflows/build\.yml | android/latest\.json |
+    [^/]*\.md | LICENSE | \.nojekyll | index\.html | page/.* | tv/.* | icon.* | build\.rs | src/.* | tools/.* | tizen/.* | \.github/workflows/build\.yml | android/latest\.json |
     android/test/needed\.py |
     core/src/(tests\.rs|tests/.*|ask_web\.rs|share_none\.rs|themes|wiki|finder|ratings|rates|names|order|shows|episodes|events|intro|skip|info|phone)(\.rs|\.html)? |
     android/app/src/main/(res|assets)/.* |
@@ -21,7 +21,7 @@ VERSION = re.compile(r'versionCode = \d+|(?<=name = "ipanatv"\n)version = "[^"]*
 
 
 def git(*of):
-    return subprocess.run(['git', *of], capture_output=True, text=True)
+    return subprocess.run(['git', *of], capture_output=True, encoding='utf-8', errors='replace')
 
 
 def bones(name, text):
