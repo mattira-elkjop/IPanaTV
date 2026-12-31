@@ -4,6 +4,10 @@ Ideas for IPanaTV that are not built yet. Roughly in the suggested order within 
 Everything must keep to the rules in `CLAUDE.md`: private, light, and with nothing else to install.
 
 ## Everyday use
+- **Next: search right where you are, on phones and tablets**
+  - Live, Movies and Series each get a field that searches only there: titles, or channels with what they show
+  - The list of categories gets one that finds a category by its name
+  - Search in the main menu goes on looking everywhere
 - **Reminders while the app is closed**: now they come only while it is open
 - **Recording to cloud drives, and every episode of a series**: see [the plan](#plan-for-recording). Recording at once and planned, to a folder, USB drive or network share, is built
 
