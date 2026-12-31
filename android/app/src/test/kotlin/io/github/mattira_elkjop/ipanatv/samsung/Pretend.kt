@@ -69,6 +69,7 @@ internal class Authority(name: String) {
 /** Samsung's service for certificates. */
 internal class PretendSamsung(val authors: Authority, val distributors: Authority) : Closeable {
     private val socket = ServerSocket(0, 9, InetAddress.getByName("127.0.0.1"))
+    private val gate: Thread
     val base = "http://127.0.0.1:${socket.localPort}/apis/v3"
     /** What was asked, with all fields. */
     val asked = mutableListOf<Pair<String, Map<String, String>>>()
@@ -79,7 +80,7 @@ internal class PretendSamsung(val authors: Authority, val distributors: Authorit
     var breaks = ""
 
     init {
-        thread(isDaemon = true) { while (!socket.isClosed) runCatching { socket.accept().use(::answer) } }
+        gate = thread(isDaemon = true) { while (!socket.isClosed) runCatching { socket.accept().use(::answer) } }
     }
 
     private fun answer(s: Socket) {
@@ -102,12 +103,16 @@ internal class PretendSamsung(val authors: Authority, val distributors: Authorit
         }
     }
 
-    override fun close() = socket.close()
+    override fun close() { socket.close(); gate.left() }
 }
+
+/** A server that was closed can still answer one more, until its thread has noticed. */
+private fun Thread.left() { if (this != Thread.currentThread()) join(3000) }
 
 /** A TV with developer mode, which checks what it gets with Java's own XML signatures. */
 internal class PretendTv(private val authors: Authority, private val distributors: Authority) : Closeable {
     private val sdb = ServerSocket(0, 9, InetAddress.getByName("127.0.0.1"))
+    private val gates = mutableListOf<Thread>()
     private val info = ServerSocket(0, 9, InetAddress.getByName("127.0.0.1"))
     val ports = Ports(info.localPort, sdb.localPort)
     var mode = "1"
@@ -134,8 +139,8 @@ internal class PretendTv(private val authors: Authority, private val distributor
     val commands = mutableListOf<String>()
 
     init {
-        thread(isDaemon = true) { while (!sdb.isClosed) runCatching { sdb.accept().use(::serve) } }
-        thread(isDaemon = true) {
+        gates += thread(isDaemon = true) { while (!sdb.isClosed) runCatching { sdb.accept().use(::serve) } }
+        gates += thread(isDaemon = true) {
             while (!info.isClosed) runCatching {
                 info.accept().use { s ->
                     val input = s.getInputStream().bufferedReader()
@@ -148,9 +153,9 @@ internal class PretendTv(private val authors: Authority, private val distributor
         }
     }
 
-    fun unready() = sdb.close()
+    fun unready() { sdb.close(); gates[0].left() }
 
-    override fun close() { sdb.close(); info.close() }
+    override fun close() { sdb.close(); info.close(); gates.forEach { it.left() } }
 
     private fun serve(s: Socket) {
         val from = DataInputStream(s.getInputStream().buffered())

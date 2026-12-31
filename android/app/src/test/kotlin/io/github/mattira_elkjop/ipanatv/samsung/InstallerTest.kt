@@ -361,7 +361,7 @@ class InstallerTest {
         val server = ServerSocket(0)
         // Another thread reads it.
         val gives = java.util.concurrent.atomic.AtomicReference(file)
-        thread(isDaemon = true) {
+        val gate = thread(isDaemon = true) {
             while (!server.isClosed) runCatching {
                 server.accept().use { s ->
                     val r = s.getInputStream().bufferedReader()
@@ -381,6 +381,8 @@ class InstallerTest {
         }
         fails(Trouble.Kind.FILE, "Install from a file") { Release.newest("$at/none") }
         server.close()
+        // Until its thread has noticed, it can still answer one more.
+        gate.join()
         fails(Trouble.Kind.INTERNET) { Release.newest("$at/latest.json") }
     }
 }
