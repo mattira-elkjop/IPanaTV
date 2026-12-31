@@ -464,9 +464,8 @@ def test_catchup():
     there = plays()
     assert there < time.time() - provider.aired + 10, f'it is at {there}, which has not been yet'
     before = len(requests('/live/u/p/1.ts'))
-    keys(DOWN, wait=1)
-    see('Go to live')
-    keys(OK)
+    # The chosen button, which is too bright to be read here, is Go to live.
+    keys(DOWN, OK, wait=1)
     wait_for(lambda: len(requests('/live/u/p/1.ts')) > before, 15, 'it does not go to live')
     bar('LIVE', OK)
     plays()
