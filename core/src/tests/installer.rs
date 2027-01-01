@@ -115,6 +115,8 @@ fn a_real_android_gets_the_app() {
     crate::tests::keep_key();
     if let Some((port, digits)) = var("PAIR").split_once(' ') {
         assert!(pair("127.0.0.1", port.parse().unwrap(), "000000").unwrap_err().contains("wrong"));
+        // Nobody types a second code that soon, and Android needs a moment before it takes one.
+        std::thread::sleep(std::time::Duration::from_secs(2));
         pair("127.0.0.1", port.parse().unwrap(), digits).unwrap();
         println!("paired");
     }
