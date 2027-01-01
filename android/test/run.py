@@ -641,7 +641,7 @@ def plan():
     see('About this')
     keys(RIGHT, wait=1)
     see('Choose a time')
-    keys(*[DOWN] * 12, OK, wait=0.3)
+    keys(END, OK, wait=0.6)
     see('Tomorrow')
     now = device_time()
     start = (now + 170) // 300 * 300 + 300
