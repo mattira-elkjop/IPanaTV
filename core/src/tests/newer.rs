@@ -666,6 +666,68 @@ pub fn what_a_touch_starts() {
     tv.find_here("winter");
     tv.go(Place::Live);
     assert_eq!((count(&tv), tv.lib.search.as_str()), (1, ""));
+    the_search_of_a_tv(list);
+}
+
+/// It is reached from the categories and from the titles, and begins with what was there.
+fn the_search_of_a_tv(list: &str) {
+    use crate::tv::{Place, Tick};
+    let more = "#EXTINF:-1 group-title=\"Road shows\",Night Road (2019)\nhttp://h.test/movie/u/p/4.mkv\n#EXTINF:-1 group-title=\"Road sport\",Racing\nhttp://h.test/live/u/p/10.ts\n";
+    let mut tv = Tv::default();
+    tv.lib = library(&format!("{list}{more}"));
+    let titles = |tv: &Tv| (0..tv.lib.rows.len()).map(|r| tv.lib.title_of(tv.lib.rows[r]).to_string()).collect::<Vec<_>>();
+    let ticked = |tv: &Tv| tv.sought().unwrap().ticks.into_iter().filter(|t| t.2).map(|t| t.0).collect::<Vec<_>>();
+    let groups = |tv: &Tv| tv.sought().unwrap().groups.into_iter().map(|g| (g.name, g.note)).collect::<Vec<_>>();
+    tv.go(Place::Movies);
+    assert_eq!(tv.seeks(), "Search all movies");
+    // From all titles there is no category to stay in.
+    tv.seek(false, 0, "");
+    assert_eq!((ticked(&tv), tv.sought().unwrap().ticks.len(), titles(&tv).len()), (vec![Tick::Titles], 3, 0));
+    assert_eq!((tv.seeks(), tv.seek_end(), tv.sought().is_none()), (String::new(), 0, true));
+    let comedy = tv.side_with("comedy")[0];
+    tv.choose_side(comedy);
+    assert_eq!(tv.seeks(), "Search Comedy");
+    let key = tv.key_at(1);
+    let before = titles(&tv);
+    tv.seek(false, 1, &key);
+    // Nothing is searched for, so nothing is shown, and where it was left is not forgotten.
+    assert_eq!((ticked(&tv), titles(&tv).len(), tv.place()), (vec![Tick::Titles, Tick::Only], 0, Place::Movies));
+    tv.seek_words("road");
+    assert_eq!((titles(&tv), tv.sought().unwrap().heading), (vec!["Road Trip (2021)".into()], "Titles in Comedy".into()));
+    // One of the two is always looked for.
+    tv.seek_tick(0);
+    assert_eq!(ticked(&tv), [Tick::Titles, Tick::Only]);
+    tv.seek_tick(1);
+    assert_eq!(groups(&tv), [("Road shows".to_string(), "1".to_string())]);
+    // Everywhere, and no longer only there. The categories of the other parts come after those of this one.
+    tv.seek_tick(3);
+    assert_eq!((ticked(&tv), titles(&tv).len(), tv.place()), (vec![Tick::Titles, Tick::Groups, Tick::Wide], 4, Place::Movies));
+    assert_eq!(groups(&tv), [("Road shows".to_string(), "1".to_string()), ("Road sport".into(), "Live TV".into())]);
+    tv.seek_tick(2);
+    assert_eq!(ticked(&tv), [Tick::Titles, Tick::Groups, Tick::Only]);
+    tv.seek_tick(3);
+    tv.seek_tick(0);
+    assert_eq!((titles(&tv).len(), ticked(&tv)), (0, vec![Tick::Groups, Tick::Wide]));
+    // A newer playlist while it is open, and one that lacks the category.
+    tv.lib.update_rows();
+    // A category that was found opens in its own part, and leads back to what was found.
+    tv.seek_open(1);
+    assert_eq!((tv.place(), titles(&tv), tv.sought().is_none(), tv.seeks()), (Place::Live, vec!["Racing".into()], true, "Search Road sport".into()));
+    assert!(tv.seek_again() && !tv.seek_again());
+    assert_eq!((tv.place(), groups(&tv).len(), tv.sought().unwrap().words), (Place::Movies, 2, "road".into()));
+    // In the end everything is where it was.
+    assert_eq!((tv.seek_end(), titles(&tv), tv.place(), tv.side_at(0)), (1, before, Place::Movies, comedy));
+    assert!(!tv.seek_again() && tv.lib.search.is_empty());
+    // From the categories, and another place ends it.
+    tv.seek(true, 0, "");
+    assert_eq!(ticked(&tv), [Tick::Groups]);
+    tv.seek_words("shows");
+    tv.seek_open(0);
+    tv.choose_side(0);
+    assert!(!tv.seek_again());
+    tv.seek(true, 0, "");
+    tv.go(Place::Live);
+    assert_eq!((tv.sought().is_none(), tv.seeks()), (true, "Search all channels".into()));
 }
 
 /// Called where the data folder is one for tests.

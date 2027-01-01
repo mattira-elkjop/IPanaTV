@@ -1,7 +1,7 @@
 //! Asks the home network which Android TVs wait for a connection ("wireless debugging"). They say so by themselves
 //! when somebody asks (multicast DNS), and another port each time. Nothing goes further than the home network.
 use crate::installer::{Course, name_of};
-use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::time::{Duration, Instant};
 
 const ASK: (Ipv4Addr, u16) = (Ipv4Addr::new(224, 0, 0, 251), 5353);
@@ -27,11 +27,31 @@ pub struct Seen {
     pub pairing: u16,
 }
 
-/// The address of this device in the home network. Nothing is sent for it.
-pub fn own() -> Option<String> {
-    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
-    socket.connect(("192.0.2.1", 9)).ok()?;
-    Some(socket.local_addr().ok()?.ip().to_string()).filter(|ip| crate::installer::is_address(ip) && !ip.starts_with("127."))
+/// The addresses of this device in home networks, the likeliest first. Nothing is sent for it. A computer often
+/// has several: a VPN takes the way out, and virtual machines have networks of their own.
+pub fn own() -> Vec<String> {
+    let out = UdpSocket::bind("0.0.0.0:0").and_then(|s| s.connect(("192.0.2.1", 9)).and_then(|()| s.local_addr())).map(|a| a.ip().to_string()).ok();
+    let name = ["COMPUTERNAME", "HOSTNAME"].iter().find_map(|n| std::env::var(n).ok()).unwrap_or_default();
+    let named = (name.as_str(), 0).to_socket_addrs().into_iter().flatten().map(|a| a.ip().to_string());
+    likely(out.into_iter().chain(named.filter(|_| !name.is_empty())).collect())
+}
+
+fn likely(all: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for ip in all {
+        if crate::installer::is_address(&ip) && !ip.starts_with("127.") && !ip.starts_with("169.254.") && !out.contains(&ip) {
+            out.push(ip);
+        }
+    }
+    // The first in a network is its router, and that is this computer only for its own virtual machines.
+    out.sort_by_key(|ip| (ip.ends_with(".1"), !ip.starts_with("192.168.")));
+    out.truncate(4);
+    out
+}
+
+/// Looks in each of these networks, one after the other, until something is found.
+pub fn in_each<T>(own: &[String], look: impl Fn(&str) -> Vec<T>) -> Vec<T> {
+    own.iter().map(|o| look(o)).find(|found| !found.is_empty()).unwrap_or_default()
 }
 
 fn question(names: &[(&str, u16)]) -> Vec<u8> {
@@ -206,6 +226,9 @@ mod tests {
         assert!(found.is_empty());
         let found = ask("127.0.0.2", at, Duration::from_millis(600), &Course::new()).unwrap();
         assert_eq!(found, [Door { ip: "127.0.0.1".into(), port: 37123, pairs: true }, Door { ip: "127.0.0.1".into(), port: 40001, pairs: false }]);
+        let all = ["10.8.0.6", "127.0.0.1", "192.168.56.1", "192.168.1.20", "172.28.0.1", "10.8.0.6", "fe80::1", "8.8.8.8"];
+        assert_eq!(likely(all.map(String::from).into()), ["192.168.1.20", "10.8.0.6", "192.168.56.1", "172.28.0.1"]);
+        assert_eq!(in_each(&["a".into(), "b".into(), "c".into()], |o| if o == "a" { vec![] } else { vec![o.to_string()] }), ["b"]);
         // A name that points to itself has no end.
         assert_eq!(name(&[0xc0, 0], 0), None);
     }

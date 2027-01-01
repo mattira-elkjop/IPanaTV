@@ -396,6 +396,9 @@ pub struct Tv {
     before: Option<View>,
     /// The search looks only for programmes.
     programmes: bool,
+    /// The search that was opened from a list on a TV, and the one to go back to from a category that it found.
+    seek: Option<Seek>,
+    sought: Option<Seek>,
     /// The row that was played last. A channel can be in the list more than once.
     at: usize,
     opened: HashMap<String, bool>,
@@ -513,6 +516,45 @@ pub fn status_of(r: &recorder::Recording, s: &recorder::Status) -> String {
 }
 
 const LOUD: [i32; 11] = [40, 50, 60, 70, 80, 90, 100, 110, 125, 150, 175];
+/// A search from Live, Movies or Series: what it looks for and where, and what was open before it.
+#[derive(Clone)]
+struct Seek {
+    words: String,
+    titles: bool,
+    groups: bool,
+    /// Only in the category that was open.
+    only: bool,
+    /// In the two other parts too.
+    wide: bool,
+    section: Section,
+    view: View,
+    filter: Only,
+    row: usize,
+    key: String,
+    found: Vec<(Section, Spot)>,
+}
+
+/// What can be ticked in it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Tick {
+    Titles,
+    Groups,
+    Only,
+    Wide,
+}
+
+/// The search as it is shown.
+pub struct Sought {
+    pub name: String,
+    pub words: String,
+    /// What it is, its name, and whether it is ticked.
+    pub ticks: Vec<(Tick, String, bool)>,
+    /// The categories that were found.
+    pub groups: Vec<Side>,
+    /// What stands above the titles.
+    pub heading: String,
+}
+
 /// So many entries a menu may have before a search is better.
 const MANY: usize = 60;
 
@@ -674,7 +716,9 @@ impl Tv {
 
     fn update(&mut self) {
         self.lib.update_rows();
-        if self.searching && self.lib.view == View::All && self.lib.search.trim().is_empty() {
+        if self.seek.is_some() && !matches!(self.lib.view, View::Show(_)) {
+            self.look_for_groups();
+        } else if self.searching && self.lib.view == View::All && self.lib.search.trim().is_empty() {
             // Everything there is would be no answer to nothing.
             self.lib.rows.clear();
             self.lib.found.clear();
@@ -699,19 +743,23 @@ impl Tv {
         if self.searching {
             return Place::Search;
         }
-        if self.lib.view == View::Recordings {
-            return Place::Recordings;
-        }
-        match self.lib.section() {
+        let part = |s| match s {
             Section::Movies => Place::Movies,
             Section::Series => Place::Series,
             _ => Place::Live,
+        };
+        if let Some(s) = &self.seek {
+            return part(s.section);
         }
+        if self.lib.view == View::Recordings {
+            return Place::Recordings;
+        }
+        part(self.lib.section())
     }
 
     /// Remembers where this place is left. `key` is the title that is chosen, by its row.
     pub fn rest(&mut self, row: usize, key: &str) {
-        if self.searching || self.before.is_some() {
+        if self.searching || self.before.is_some() || self.seek.is_some() {
             return;
         }
         let (view, key) = match (&self.lib.view, &self.back) {
@@ -745,6 +793,7 @@ impl Tv {
         self.programmes = false;
         self.searching = place == Place::Search;
         self.before = None;
+        (self.seek, self.sought) = (None, None);
         self.lib.only = Only::Everything;
         self.lib.view = View::All;
         if place.section() != self.lib.settings.section {
@@ -797,6 +846,176 @@ impl Tv {
         self.update();
     }
 
+    /// What the field above the list searches, or nothing where there is none.
+    pub fn seeks(&self) -> String {
+        if self.searching || self.seek.is_some() || matches!(self.lib.view, View::Show(_) | View::Recordings) || self.lib.playlist.len() == 0 {
+            return String::new();
+        }
+        format!("Search {}", self.name_of_view(&self.lib.view, self.lib.section()))
+    }
+
+    fn name_of_view(&self, view: &View, section: Section) -> String {
+        match view {
+            View::Group(name) | View::Own(name) => name.clone(),
+            View::Favourites => "Favourites".into(),
+            View::Next => "Watch next".into(),
+            View::Continue if section == Section::Live => "Recent channels".into(),
+            View::Continue => "Continue".into(),
+            _ => match section {
+                Section::Movies => "all movies",
+                Section::Series => "all series",
+                _ => "all channels",
+            }.into(),
+        }
+    }
+
+    /// Opens the search from a list. `groups` if that was the categories, or else the titles, and the chosen one.
+    pub fn seek(&mut self, groups: bool, row: usize, key: &str) {
+        if self.seeks().is_empty() {
+            return;
+        }
+        let view = self.lib.view.clone();
+        // Without the heading that a playlist without parts would have.
+        let section = match self.place() {
+            Place::Movies => Section::Movies,
+            Place::Series => Section::Series,
+            _ => Section::Live,
+        };
+        let only = !groups && view != View::All;
+        self.sought = None;
+        self.before = None;
+        self.seek = Some(Seek { words: String::new(), titles: !groups, groups, only, wide: false, section, view, filter: self.lib.only, row, key: key.into(), found: vec![] });
+        self.lib.only = Only::Everything;
+        self.look();
+    }
+
+    /// Shows what the search finds now.
+    fn look(&mut self) {
+        let Some(s) = &self.seek else { return };
+        self.back = None;
+        self.lib.settings.section = if s.wide { Section::All } else { s.section };
+        self.lib.view = if s.only { s.view.clone() } else { View::All };
+        self.lib.search = s.words.clone();
+        self.update();
+    }
+
+    /// The titles are in the list already, unless they are not wanted.
+    fn look_for_groups(&mut self) {
+        let Some(s) = &self.seek else { return };
+        let blank = s.words.trim().is_empty();
+        if blank || !s.titles {
+            self.lib.rows.clear();
+            self.lib.found.clear();
+        }
+        let mut found = vec![];
+        if !blank && s.groups {
+            let (words, lib) = (data::words(&s.words), &self.lib);
+            let fits = |name: &str| data::has_words(&name.to_lowercase(), &words);
+            for part in [s.section, Section::Live, Section::Movies, Section::Series] {
+                if part != s.section && !s.wide || found.iter().any(|(p, _)| *p == part) {
+                    continue;
+                }
+                found.extend(lib.folders_in(part).iter().filter(|f| fits(&f.name)).map(|f| (part, Spot::Own(f.name.clone()))));
+                found.extend(lib.groups.iter().filter(|g| !lib.hidden[**g] && lib.playlist.groups[**g].count(part) > 0 && fits(&lib.playlist.groups[**g].name)).map(|g| (part, Spot::Group(*g))));
+            }
+        }
+        if let Some(s) = &mut self.seek {
+            s.found = found;
+        }
+    }
+
+    /// The search that is open, as it is shown. None while there is no such search, or a series is open in it.
+    pub fn sought(&self) -> Option<Sought> {
+        let s = self.seek.as_ref().filter(|_| !matches!(self.lib.view, View::Show(_)))?;
+        let lib = &self.lib;
+        let (name, titles, wide) = match s.section {
+            Section::Movies => ("Movies", "Titles", "Live TV and series too"),
+            Section::Series => ("Series", "Titles", "Live TV and movies too"),
+            _ => ("Live TV", "Channels", "Movies and series too"),
+        };
+        let mut ticks = vec![(Tick::Titles, titles.to_string(), s.titles), (Tick::Groups, "Categories".into(), s.groups)];
+        let within = self.name_of_view(&s.view, s.section);
+        if s.view != View::All {
+            ticks.push((Tick::Only, format!("Only in {within}"), s.only));
+        }
+        // There is nothing more in a playlist with channels only.
+        if [Section::Live, Section::Movies, Section::Series].iter().any(|p| *p != s.section && lib.playlist.groups.iter().any(|g| g.count(*p) > 0)) {
+            ticks.push((Tick::Wide, wide.into(), s.wide));
+        }
+        let groups = s.found.iter().map(|(part, spot)| {
+            let other = (*part != s.section).then_some(match part {
+                Section::Movies => "Movies",
+                Section::Series => "Series",
+                _ => "Live TV",
+            });
+            let (name, note) = match spot {
+                Spot::Own(name) => (name.clone(), "Yours".into()),
+                Spot::Group(g) if lib.shut[*g] => (lib.playlist.groups[*g].name.clone(), "PIN".into()),
+                Spot::Group(g) => (lib.playlist.groups[*g].name.clone(), count(lib.playlist.groups[*g].count(*part))),
+                _ => Default::default(),
+            };
+            Side { name, note: other.map_or(note, String::from), news: false }
+        }).collect();
+        let heading = if lib.rows.is_empty() { String::new() } else if s.only { format!("{titles} in {within}") } else if s.wide { "Titles".into() } else { titles.into() };
+        Some(Sought { name: format!("Search in {name}"), words: s.words.clone(), ticks, groups, heading })
+    }
+
+    /// Looks for these words in the search that is open.
+    pub fn seek_words(&mut self, words: &str) {
+        if let Some(s) = &mut self.seek {
+            s.words = words.into();
+            self.look();
+        }
+    }
+
+    /// Ticks or unticks this one of them. One kind of thing is always looked for, and only one place counts.
+    pub fn seek_tick(&mut self, n: usize) {
+        let Some(tick) = self.sought().and_then(|s| s.ticks.get(n).map(|t| t.0)) else { return };
+        let Some(s) = &mut self.seek else { return };
+        match tick {
+            Tick::Titles => s.titles = !s.titles || !s.groups,
+            Tick::Groups => s.groups = !s.groups || !s.titles,
+            Tick::Only => (s.only, s.wide) = (!s.only, s.wide && s.only),
+            Tick::Wide => (s.wide, s.only) = (!s.wide, s.only && s.wide),
+        }
+        self.look();
+    }
+
+    /// Opens a category that was found. `seek_again` leads back from it.
+    pub fn seek_open(&mut self, n: usize) -> usize {
+        let Some((part, spot)) = self.seek.as_ref().and_then(|s| s.found.get(n).cloned()) else { return 0 };
+        self.sought = self.seek.take();
+        self.lib.search.clear();
+        self.lib.settings.section = part;
+        self.lib.settings.save();
+        self.lib.show(match spot {
+            Spot::Own(name) => View::Own(name),
+            Spot::Group(g) => View::Group(self.lib.playlist.groups[g].name.clone()),
+            _ => View::All,
+        });
+        self.update();
+        0
+    }
+
+    /// Back to what the search had found, from a category that was opened there. False if that isn't where it is.
+    pub fn seek_again(&mut self) -> bool {
+        let Some(s) = self.sought.take() else { return false };
+        self.seek = Some(s);
+        self.look();
+        true
+    }
+
+    /// Closes the search. Everything is as it was before it. Returns the row to choose.
+    pub fn seek_end(&mut self) -> usize {
+        let Some(s) = self.seek.take() else { return 0 };
+        self.back = None;
+        self.lib.search.clear();
+        (self.lib.settings.section, self.lib.only) = (s.section, s.filter);
+        self.lib.view = s.view;
+        self.update();
+        self.row_of(&s.key).unwrap_or(s.row.min(self.lib.rows.len().saturating_sub(1)))
+    }
+
     /// Which entries beside the list have these words in their name.
     pub fn side_with(&self, words: &str) -> Vec<usize> {
         let words = data::words(words);
@@ -806,7 +1025,7 @@ impl Tv {
     /// Whether the channels are shown with their programmes along the time. A list is better as long
     /// as there is no TV guide at all.
     pub fn guides(&self) -> bool {
-        self.place() == Place::Live && self.lib.section() == Section::Live && !self.guide.is_empty() && self.before.is_none()
+        self.place() == Place::Live && self.lib.section() == Section::Live && !self.guide.is_empty() && self.before.is_none() && self.seek.is_none()
     }
 
     /// Whether the list shows covers.
@@ -817,6 +1036,8 @@ impl Tv {
             View::Continue => matches!(self.lib.begun, Section::Movies | Section::Series),
             _ => false,
         };
+        // In all parts at once they stay as they are where the search began.
+        let films = films || self.seek.as_ref().is_some_and(|s| s.wide && s.section != Section::Live && self.lib.view == View::All);
         films && !self.lib.settings.film_list
     }
 
@@ -940,7 +1161,8 @@ impl Tv {
             }
             _ => {
                 let spot = self.spots().get(n).cloned().unwrap_or(Spot::All);
-                if self.before.take().is_some() {
+                self.sought = None;
+                if self.before.take().is_some() | self.seek.take().is_some() {
                     self.lib.search.clear();
                 }
                 self.lib.show(match spot {

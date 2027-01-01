@@ -31,7 +31,7 @@ struct Saved {
     androids: Vec<installer::Television>,
     samsungs: Vec<Known>,
     key: Found,
-    own: String,
+    own: Vec<String>,
 }
 
 /// A question about the key for Samsung TVs.
@@ -65,6 +65,7 @@ pub struct Install {
     remind: String,
 }
 
+const NO_NETWORK: &str = "This computer isn't connected to your home network. Connect it, then try again.";
 const KINDS: &str = "TV key of IPanaTV\0*.key\0All files\0*.*\0\0";
 const FILES: &str = "IPanaTV for Samsung TVs\0*.wgt\0All files\0*.*\0\0";
 const DEBUGGING: &str = "On the TV:\n\
@@ -243,7 +244,7 @@ impl App {
                 (self.install.about, self.install.said) = (Kind::Samsung, "This computer now has your TV key, from your sync.".into());
                 self.hold_key();
             }
-            self.install.saved = Some(Saved { androids: installer::tvs(), samsungs: keys.tvs(), key: keys.found(), own: near::own().unwrap_or_default() });
+            self.install.saved = Some(Saved { androids: installer::tvs(), samsungs: keys.tvs(), key: keys.found(), own: near::own() });
         }
         note(ui, "Puts IPanaTV on a TV in your home network, from this computer. Both have to be on the same network.");
         self.android_part(ui);
@@ -298,10 +299,8 @@ impl App {
                     self.install.pairing = None;
                     self.beside(Kind::Android, |course| {
                         course.tell("Looking for Android TVs in your network…");
-                        match near::own() {
-                            Some(own) => Came::Androids(near::find(&own, course)),
-                            None => Came::Said("This computer isn't connected to your home network. Connect it, then try again.".into()),
-                        }
+                        let own = near::own();
+                        if own.is_empty() { Came::Said(NO_NETWORK.into()) } else { Came::Androids(near::in_each(&own, |o| near::find(o, course))) }
                     });
                 }
                 for tv in self.install.seen.iter().flatten() {
@@ -404,12 +403,9 @@ impl App {
         note(ui, "For Samsung TVs from 2020 or newer. Do the three steps for each TV.");
         title(ui, &look, "1. Turn on developer mode");
         egui::CollapsingHeader::new("Show the steps").id_salt("developer mode").show(ui, |ui| {
-            if own.is_empty() {
-                note(ui, "This computer isn't connected to your home network. Connect it, then come back here.");
-                return;
-            }
+            let Some(own) = own.first() else { return note(ui, NO_NETWORK) };
             note(ui, "On the TV:\n1. Open Apps. If it is part of the home screen, as on newer TVs, scroll all the way down and open App Settings.\n2. Type 12345 with the remote. If it has no numbers, open the numbers on the screen with its 123 button. A window for developer mode opens.\n3. Turn on Developer mode, and type this computer's address there:");
-            ui.label(RichText::new(&own).font(bold(26.0)).color(look.text));
+            ui.label(RichText::new(own).font(bold(26.0)).color(look.text));
             note(ui, "4. Choose OK.\n5. Hold the power button on the remote until the TV restarts. Turning it off and on is not enough.\n\nLeave developer mode on afterwards: turning it off can remove the app from the TV. If this computer gets another address later, do this again with the new one. To install from your phone another time, type the phone's address there instead.");
         });
         title(ui, &look, "2. Find my TV");
@@ -418,10 +414,10 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 if look::small_button(ui, &look, if self.install.found.is_some() { "Look again" } else { "Find my TV" }).clicked() {
                     self.install.found = None;
-                    let own = own.clone();
                     self.beside(Kind::Samsung, move |course| {
                         course.tell("Looking for Samsung TVs in your network…");
-                        if own.is_empty() { Came::Said("This computer isn't connected to your home network. Connect it, then try again.".into()) } else { Came::Samsungs(samsung::find(&own, course)) }
+                        let own = near::own();
+                        if own.is_empty() { Came::Said(NO_NETWORK.into()) } else { Came::Samsungs(near::in_each(&own, |o| samsung::find(o, course))) }
                     });
                 }
                 for tv in self.install.found.iter().flatten() {
