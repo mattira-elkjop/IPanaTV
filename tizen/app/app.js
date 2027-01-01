@@ -203,7 +203,16 @@
       if (o.moved) o.moved(n);
     }
 
+    // To the last line, or to the first one, in the same column.
+    function end(last) {
+      var n = at % columns;
+      if (last) n = Math.min(Math.floor((count - 1) / columns) * columns + n, count - 1);
+      if (count && skip(n)) n = from(n, last ? -1 : 1);
+      if (count && n >= 0) to(n);
+    }
+
     list = {
+      end: end,
       draw: draw,
       fill: function (many, row, across, height, space) {
         count = many;
@@ -225,11 +234,11 @@
         var n;
         if (code === UP) {
           n = columns > 1 ? at - columns : from(at, -1);
-          // A key that is still held stops at the first line.
-          if (n >= 0) to(n); else if (o.above && !repeats) o.above();
+          // A key that is still held stops at the end. Pressed anew, it goes on at the other one.
+          if (n >= 0) to(n); else if (!repeats && !(o.above && o.above())) end(true);
         } else if (code === DOWN) {
           n = columns > 1 ? (Math.floor(at / columns) < Math.floor((count - 1) / columns) ? Math.min(at + columns, count - 1) : -1) : from(at, 1);
-          if (n >= 0) to(n); else if (o.below && !repeats) o.below();
+          if (n >= 0) to(n); else if (!repeats && !(o.below && o.below())) end(false);
         } else if (code === LEFT) {
           if (columns > 1 && at % columns > 0) to(at - 1); else if (o.edge) o.edge(-1);
         } else if (code === RIGHT) {
@@ -429,7 +438,8 @@
     press: function (n) { if (settings) focus(list); else chooseSide(n, true); },
     hold: function (n) { openMenu(null, settings ? -1 : n); },
     edge: function (way) { if (way < 0) focus(rail); else now(into); },
-    above: function () { if (asks) focus(askGroups); },
+    // `above` and `below` are true if something is there.
+    above: function () { if (asks) focus(askGroups); return !!asks; },
   });
 
   var list = List(by('list'), {
@@ -446,7 +456,8 @@
     },
     edge: function (way) { if (way < 0) { if (!seeking) focus(side); } else if (!settings) tellAll(); },
     above: function () {
-      if (seeking) focus(groups.count ? groups : ticks); else if (asks) focus(askTitles); else if (places[0] === SEARCH && !settings && !series) focus(search);
+      if (seeking) focus(groups.count ? groups : ticks); else if (asks) focus(askTitles); else if (places[0] === SEARCH && !settings && !series) focus(search); else return false;
+      return true;
     },
     moved: moved,
   });
@@ -486,7 +497,8 @@
     hold: function (n, start) { if (rows[n]) openMenu(rows[n], -1, start); },
     moved: function () { strayed = Player.small; picked = true; moved(guide.at, true); },
     edge: function () { focus(side); },
-    above: function () { if (asks && !repeats) focus(askTitles); },
+    held: function () { return repeats; },
+    above: function () { if (asks) focus(askTitles); return !!asks; },
   });
 
   // The search that begins with what is open. `seeking` is what it shows, or null, and `asks` the name of the field
@@ -505,6 +517,9 @@
   keysOfGroups[DOWN] = function () { focus(side); };
   keysOfGroups[LEFT] = function () { focus(rail); };
   keysOfGroups[RIGHT] = function () { now(function () { if (asks) focus(askTitles); }); };
+  // Above them is the other end of the list.
+  keysOfGroups[UP] = function () { side.end(true); focus(side); };
+  keysOfTitles[UP] = function () { shown().end(true); into(); };
   keysOfTitles[DOWN] = function () { into(); };
   keysOfTitles[LEFT] = function () { focus(askGroups); };
   keysOfTitles[RIGHT] = function () { if (many) tellAll(); };
@@ -539,8 +554,8 @@
       return e;
     },
     press: function (n) { update(function () { return Core.ask('seekOpen', n); }, into); },
-    above: function () { focus(ticks); },
-    below: function () { if (list.count) focus(list); },
+    above: function () { focus(ticks); return true; },
+    below: function () { if (list.count) focus(list); return !!list.count; },
   });
   function toFound() { focus(groups.count ? groups : list.count ? list : ticks); }
 

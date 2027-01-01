@@ -286,7 +286,8 @@ class MainActivity : Activity(), Around {
     private fun fillSides(which: List<Int>?) {
         some = which
         sides = which?.mapNotNull(allSides::getOrNull) ?: allSides
-        side.fill(sides.size, (which?.indexOf(beside) ?: beside).coerceAtLeast(0))
+        // Whoever is on the way to another category goes on from there.
+        side.fill(sides.size, if (!touch && waiting != null && side.isFocused) side.at else (which?.indexOf(beside) ?: beside).coerceAtLeast(0))
     }
 
     /** Its number for the core. */
@@ -714,6 +715,7 @@ class MainActivity : Activity(), Around {
             askGroups = Pill(context, look) { way ->
                 when (way) {
                     KeyEvent.KEYCODE_DPAD_DOWN -> side.requestFocus()
+                    KeyEvent.KEYCODE_DPAD_UP -> { side.end(true); side.requestFocus() }
                     KeyEvent.KEYCODE_DPAD_RIGHT -> now { if (askTitles.visibility == View.VISIBLE) askTitles.requestFocus() else into() }
                     KeyEvent.KEYCODE_DPAD_LEFT -> rail.requestFocus()
                 }
@@ -747,6 +749,7 @@ class MainActivity : Activity(), Around {
             askTitles = Pill(context, look) { way ->
                 when (way) {
                     KeyEvent.KEYCODE_DPAD_DOWN -> into()
+                    KeyEvent.KEYCODE_DPAD_UP -> { if (guiding) guide.end(true) else list.end(true); into() }
                     KeyEvent.KEYCODE_DPAD_RIGHT -> toStar()
                     KeyEvent.KEYCODE_DPAD_LEFT -> if (askGroups.visibility == View.VISIBLE) askGroups.requestFocus() else side.requestFocus()
                 }
@@ -825,7 +828,8 @@ class MainActivity : Activity(), Around {
         settings = null
         rail.skip = { it < places.size - 1 && places[it + 1] == 0 }
         rail.say = { PLACES[it].second }
-        rail.moved = { n -> if (n != SETTINGS) soon { go(n, false) } }
+        // The settings open when they are entered. What was passed on the way there stays shut.
+        rail.moved = { n -> if (n == SETTINGS) waiting = null else soon { go(n, false) } }
         guide.press = { n ->
             // The channel that is in the small box already gets the whole screen.
             if (guide.start <= System.currentTimeMillis() / 1000 && plays(n)) toFront()
@@ -838,18 +842,20 @@ class MainActivity : Activity(), Around {
         rail.hold = { openMenu(null, -1) }
         rail.edge = { if (it > 0) if (rail.at == SETTINGS && settings == null) go(SETTINGS, true) else now { when { settings != null -> side.requestFocus(); places[0] == SEARCH && list.count == 0 -> search.requestFocus(); else -> side.requestFocus() } } }
         side.say = { sides.getOrNull(it)?.said ?: "" }
-        list.above = {
+        list.above = above@{
             when {
                 seek != null -> if (groups.visibility == View.VISIBLE) groups.requestFocus() else ticks.requestFocus()
                 search.visibility == View.VISIBLE -> search.requestFocus()
                 askTitles.visibility == View.VISIBLE -> askTitles.requestFocus()
                 settings == null -> toStar()
+                else -> return@above false
             }
+            true
         }
-        guide.above = { if (askTitles.visibility == View.VISIBLE) askTitles.requestFocus() }
-        side.above = { if (askGroups.visibility == View.VISIBLE) askGroups.requestFocus() }
+        guide.above = { askTitles.visibility == View.VISIBLE && askTitles.requestFocus() }
+        side.above = { askGroups.visibility == View.VISIBLE && askGroups.requestFocus() }
         groups.above = { ticks.requestFocus() }
-        groups.below = { if (list.count > 0) list.requestFocus() }
+        groups.below = { list.count > 0 && list.requestFocus() }
         groups.say = { n -> seek?.groups?.getOrNull(n)?.let(::Side)?.said ?: "" }
         groups.press = { n -> update({ into() }) { Core.seekOpen(n) } }
         side.moved = { n -> if (settings != null) openPage(n) else soon(if (series.isEmpty()) 250 else 0) { chooseSide(real(n), false) } }
@@ -1654,7 +1660,8 @@ class MainActivity : Activity(), Around {
         // Locked again just now.
         if (said[8].isNotEmpty()) return locked { build() }
         if (settings != null) return status.invalidate()
-        rail.fill(PLACES.size, places[0], if (narrow) PLACES.size else 1, if (narrow) 54f else 53f)
+        // Whoever is on the way to another place goes on from there.
+        rail.fill(PLACES.size, if (!narrow && rail.isFocused && (waiting != null || rail.at == SETTINGS)) rail.at else places[0], if (narrow) PLACES.size else 1, if (narrow) 54f else 53f)
         if (!narrow) sideColumn.visibility = View.VISIBLE
         val searching = places[0] == SEARCH && series.isEmpty()
         if (places[0] == SEARCH) finding = false

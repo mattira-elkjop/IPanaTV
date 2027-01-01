@@ -136,6 +136,8 @@ function served(name, bytes) {
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const OK = 13, BACK = 10009, UP = 38, DOWN = 40, LEFT = 37, RIGHT = 39;
+// The channel keys turn pages and stop at the ends of a list, where up and down go round.
+const TOP = 427, END = 428;
 let page, base;
 const tests = [];
 let half = 'app';
@@ -412,7 +414,7 @@ test('up from the titles and the categories leads to a search that begins there'
   await on('Film');
   await key(LEFT);
   await on('Films');
-  await keys(UP, UP, UP, UP, UP, UP);
+  await keys(TOP, UP);
   await at('Search categories');
   await key(OK);
   await see('Search in Movies');
@@ -482,7 +484,7 @@ test('a series without a name gets it from the provider, also if something playe
 
 test('without the guide the channels come over the picture, with what is on next', async () => {
   for (let n = 0; n < 6 && !(await page.run('document.querySelector("#lists").classList.contains("rails")')); n++) await key(LEFT);
-  await keys(UP, UP, UP, UP, UP);
+  await key(TOP);
   await on('Search');
   await key(OK);
   await sleep(500);
@@ -522,7 +524,7 @@ async function resumes() {
   await page.run('0');
   // To the films, wherever the app has opened.
   for (let n = 0; n < 6 && !(await page.run('document.querySelector("#lists").classList.contains("rails")')); n++) await key(LEFT);
-  await keys(UP, UP, UP, UP, DOWN, DOWN);
+  await keys(TOP, DOWN, DOWN);
   await on('Movies');
   await key(OK);
   await see('Film 1');
@@ -611,6 +613,40 @@ test('a TV without workers runs it beside the screen, with the same data', async
   await resumes();
 });
 
+test('the lists go round at their ends, and quick keys reach the settings', async () => {
+  const rails = async () => { for (let n = 0; n < 6 && !(await page.run('document.querySelector("#lists").classList.contains("rails")')); n++) await key(LEFT); };
+  await rails();
+  await key(TOP);
+  await on('Search');
+  await key(UP);
+  await on('Settings');
+  await key(DOWN);
+  await on('Search');
+  await key(DOWN);
+  await on('Live');
+  await sleep(1000);
+  // Past movies and series in one go, as by a quick thumb. What was passed must not take the choice back.
+  await page.run('(function(){for(var n=0;n<3;n++)["keydown","keyup"].forEach(function(t){var e=new Event(t,{bubbles:true,cancelable:true});e.keyCode=40;document.body.dispatchEvent(e)})})();0');
+  await sleep(1500);
+  await on('Settings');
+  // The field above the channels comes first, and above it is the last channel.
+  await keys(TOP, DOWN, OK);
+  await sleep(1000);
+  await keys(TOP, TOP);
+  const first = await chosen();
+  await key(UP);
+  const field = await page.run('[].filter.call(document.querySelectorAll("#askTitles.focus"),function(e){return e.clientWidth}).length');
+  if (field !== 1) throw new Error('not at the field above the channels');
+  await key(UP);
+  await sleep(500);
+  const last = await chosen();
+  if (!first || !last || last === first) throw new Error('"' + first + '" and then "' + last + '"');
+  await key(DOWN);
+  await sleep(300);
+  if (await chosen() !== first) throw new Error('at "' + await chosen() + '" and not "' + first + '"');
+  await rails();
+});
+
 test('the settings can be read and changed', async () => {
   for (let n = 0; n < 6 && !(await page.run('document.querySelector("#lists").classList.contains("rails")')); n++) await key(LEFT);
   await keys(DOWN, DOWN, DOWN, DOWN);
@@ -637,7 +673,7 @@ async function setting(side, name) {
   await key(OK);
   await see('Playlists');
   await sleep(300);
-  for (let n = 0; n < 12; n++) await key(UP);
+  await keys(TOP, TOP);
   for (let n = 0; n < 12 && !(await chosen()).includes(side); n++) await key(DOWN);
   await key(RIGHT);
   for (let n = 0; n < 20 && !(await chosen()).includes(name); n++) await key(DOWN);
@@ -646,7 +682,7 @@ async function setting(side, name) {
 async function group(name) {
   for (let n = 0; n < 6 && !(await page.run('document.querySelector("#lists").classList.contains("rails")')); n++) await key(LEFT);
   await key(RIGHT);
-  for (let n = 0; n < 6; n++) await key(UP);
+  await keys(TOP, TOP);
   for (let n = 0; n < 9 && !(await chosen()).includes(name); n++) await key(DOWN);
   await on(name);
   await see(name === 'Lone' ? 'Lone 3' : 'Film 3');

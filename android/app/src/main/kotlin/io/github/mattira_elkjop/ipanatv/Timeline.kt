@@ -34,8 +34,8 @@ class Timeline(context: Context, private val look: Look, private val name: (Canv
     var hold: (Int) -> Unit = {}
     var moved: () -> Unit = {}
     var edge: () -> Unit = {}
-    /** Called when it goes up from the first channel. */
-    var above: () -> Unit = {}
+    /** Called when it goes up from the first channel. True if something is there. Otherwise it goes on at the last one. */
+    var above: () -> Boolean = { false }
 
     /** The time at the left edge, or 0 for now. */
     private var from = 0L
@@ -120,6 +120,9 @@ class Timeline(context: Context, private val look: Look, private val name: (Canv
         invalidate()
     }
 
+    /** Goes to the last channel, or to the first one. */
+    fun end(last: Boolean) = up(if (last) count else -count)
+
     private fun side(way: Int) {
         val all = shows(at) ?: return
         val to = if (way > 0) all.firstOrNull { it.start > start } else all.lastOrNull { it.start < start && it.stop > time() }
@@ -150,8 +153,8 @@ class Timeline(context: Context, private val look: Look, private val name: (Canv
         dragged = false
         val fast = if (event.repeatCount > 15) 3 else 1
         when (code) {
-            KeyEvent.KEYCODE_DPAD_UP -> if (at > 0) up(-fast) else if (event.repeatCount == 0) above()
-            KeyEvent.KEYCODE_DPAD_DOWN -> up(fast)
+            KeyEvent.KEYCODE_DPAD_UP -> if (at > 0) up(-fast) else if (event.repeatCount == 0 && !above()) end(true)
+            KeyEvent.KEYCODE_DPAD_DOWN -> if (at < count - 1) up(fast) else if (event.repeatCount == 0) end(false)
             KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP -> up(-page())
             KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> up(page())
             KeyEvent.KEYCODE_DPAD_LEFT -> side(-1)

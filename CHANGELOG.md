@@ -10,6 +10,8 @@ On all devices:
 - On Samsung TVs, leaving the app locks it again, as on the other devices
 
 On TVs, phones and tablets:
+- **Up and down go round**: down from the last line leads to the first one, and up from the first to the last. That goes for the main menu, all other menus, categories, channels and titles. Where the search is above a list, up leads there first, and once more to the end. A key that is held down stops at the end
+- On Android, going quickly down the main menu to Settings no longer jumps back to Series
 - **Back goes one menu back**, and closes only the first one. Before, it closed all of them at once
 - On Samsung TVs, left now goes back from Subtitles, Sound, Picture and Sleep timer too. It closed the menu there
 - From the delay of sound or subtitles, both lead back to the one before it

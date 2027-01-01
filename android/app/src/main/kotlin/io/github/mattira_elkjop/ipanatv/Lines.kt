@@ -33,10 +33,10 @@ class Lines(context: Context, private val height: Float, private val gap: Float 
     var moved: (Int) -> Unit = {}
     /** Called at an edge, with -1 to the left and 1 to the right. */
     var edge: (Int) -> Unit = {}
-    /** Called when it goes up from the first line. */
-    var above: () -> Unit = {}
-    /** Called when it goes down from the last line. */
-    var below: () -> Unit = {}
+    /** Called when it goes up from the first line. True if something is there. Otherwise it goes on at the other end. */
+    var above: () -> Boolean = { false }
+    /** The same down from the last line. */
+    var below: () -> Boolean = { false }
     /** While this is set, up and down go to it, and every other key ends it. */
     var carry: ((Int) -> Unit)? = null
     /** What a screen reader says about an entry. */
@@ -173,6 +173,27 @@ class Lines(context: Context, private val height: Float, private val gap: Float 
         moved(at)
     }
 
+    /** Goes to the last line, or to the first one, in the same column. */
+    fun end(last: Boolean) {
+        if (count == 0) return
+        loosen()
+        val to = free(if (last) minOf((count - 1) / columns * columns + at % columns, count - 1) else at % columns, if (last) -1 else 1)
+        if (to == at) return
+        at = to
+        // Not past everything between.
+        top = goal()
+        tell()
+        invalidate()
+        moved(at)
+    }
+
+    /** Up or down. A key that is still held stops at the end, and pressed anew it goes on at the other one. */
+    private fun line(way: Int, fast: Int, held: Boolean) {
+        val before = at
+        if (way > 0 || at >= columns) go(way * columns * fast)
+        if (at == before && !held && !(if (way < 0) above() else below())) end(way < 0)
+    }
+
     override fun onKeyDown(code: Int, event: KeyEvent): Boolean {
         loosen()
         carry?.let {
@@ -191,8 +212,8 @@ class Lines(context: Context, private val height: Float, private val gap: Float 
             else -> 40
         }
         when (code) {
-            KeyEvent.KEYCODE_DPAD_UP -> if (at >= columns) go(-columns * fast) else if (event.repeatCount == 0) above()
-            KeyEvent.KEYCODE_DPAD_DOWN -> { val before = at; go(columns * fast); if (at == before && event.repeatCount == 0) below() }
+            KeyEvent.KEYCODE_DPAD_UP -> line(-1, fast, event.repeatCount > 0)
+            KeyEvent.KEYCODE_DPAD_DOWN -> line(1, fast, event.repeatCount > 0)
             KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP -> go(-columns * page())
             KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> go(columns * page())
             KeyEvent.KEYCODE_DPAD_LEFT -> if (at % columns > 0) go(-1) else if (event.repeatCount == 0) edge(-1)

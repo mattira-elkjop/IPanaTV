@@ -8,6 +8,8 @@ import provider
 
 APP = 'io.github.mattira_elkjop.ipanatv'
 UP, DOWN, LEFT, RIGHT, OK, BACK, TAB, DEL = 19, 20, 21, 22, 23, 4, 61, 67
+# Page up and page down stop at the ends of a list, where up and down go round.
+TOP, END = 92, 93
 apk, folder = sys.argv[1:3]
 begun = time.monotonic()
 pictures = 0
@@ -346,8 +348,7 @@ def film():
     keys(BACK, wait=1)
     for _ in range(4):
         keys(LEFT)
-    for _ in range(5):
-        keys(UP)
+    keys(TOP)
     keys(DOWN, DOWN, OK)
     see('Counting Film')
     # It is chosen already, and RIGHT would lead on to the star.
@@ -383,8 +384,7 @@ def test_search_here():
     keys(BACK, wait=1)
     for _ in range(4):
         keys(LEFT)
-    for _ in range(5):
-        keys(UP)
+    keys(TOP)
     keys(DOWN, DOWN, OK)
     see('Counting Film')
     see('Search all movies')
@@ -417,10 +417,29 @@ def test_search_here():
     picture('search-closed')
 
 
+def test_quick_keys():
+    """Quickly past the other places to the settings, and round at the ends of the places."""
+    keys(BACK, wait=1)
+    keys(*[LEFT] * 4, TOP, DOWN, OK, wait=0.6)
+    for _ in range(3):
+        keys(*[LEFT] * 4, TOP, DOWN, wait=0.6)
+        # Series and recordings are empty here, so the settings come after the movies. All in one go, as by a quick thumb.
+        sh(f'input keyevent {DOWN} {DOWN}')
+        time.sleep(2)
+        keys(OK, wait=1)
+        see('Playlists')
+    keys(*[LEFT] * 4, END, DOWN, OK, wait=0.8)
+    see('Search for channels')
+    keys(*[LEFT] * 4, TOP, UP, wait=0.8)
+    keys(OK, wait=1)
+    see('Playlists')
+    picture('round')
+
+
 def test_locked_category():
     """A lock for the category of the film: open once the PIN was entered, then closed. The pictures show both."""
     keys(BACK, wait=1)
-    keys(*[LEFT] * 4, *[UP] * 5, DOWN, DOWN, OK)
+    keys(*[LEFT] * 4, TOP, DOWN, DOWN, OK)
     see('Counting Film')
     keys(LEFT, DOWN, wait=1)
 
@@ -470,7 +489,7 @@ def pausing(n):
     """Sets how channels are paused: 0 is off, 1 pause only, 2 pause and rewind."""
     to_channels()
     keys(BACK, wait=1)
-    keys(*[LEFT] * 4, *[DOWN] * 6, OK, wait=0.5)
+    keys(*[LEFT] * 4, END, OK, wait=0.5)
     for _ in range(16):
         if 'Longest pause' in look():
             break
@@ -478,7 +497,7 @@ def pausing(n):
     see('Longest pause')
     keys(RIGHT, wait=0.8)
     keys(OK, wait=1.5)
-    keys(*[UP] * 3, *[DOWN] * n, OK, wait=0.5)
+    keys(TOP, *[DOWN] * n, OK, wait=0.5)
     see(('Off', r'Pause only(?! saves)', 'Pause and rewind')[n])
     keys(BACK, wait=1)
     to_channels()
@@ -570,9 +589,9 @@ def to_channels():
     begin()
     see('Steady One|Counting Film')
     keys(BACK, wait=1)
-    keys(*[LEFT] * 4, *[UP] * 5, DOWN, OK)
+    keys(*[LEFT] * 4, TOP, DOWN, OK)
     see('Steady Two')
-    keys(*[UP] * 9, DOWN, wait=0.2)
+    keys(TOP, TOP, DOWN, wait=0.3)
 
 
 def menu():
@@ -694,7 +713,7 @@ def test_recordings():
     begin()
     see('Steady One|Counting Film')
     keys(BACK, wait=1)
-    keys(*[LEFT] * 4, *[UP] * 6, *[DOWN] * 3, OK)
+    keys(*[LEFT] * 4, TOP, *[DOWN] * 3, OK)
     # There are no series here, so they are after the movies.
     see('All recordings')
     fill('All recordings')
@@ -1006,7 +1025,7 @@ TOUCH = [test_touch_real_android, test_touch_playlist, test_touch_channel, test_
 
 TESTS = [
     test_playlist, test_channel, test_other_channel, test_broken_connection, test_silent_provider,
-    test_larger_buffer_picture, test_larger_buffer_sound, test_lighter_version, test_held_ok, test_vlc_log, test_search_here, test_locked_category, test_film_resumes, test_update_keeps_the_place,
+    test_larger_buffer_picture, test_larger_buffer_sound, test_lighter_version, test_held_ok, test_vlc_log, test_search_here, test_quick_keys, test_locked_category, test_film_resumes, test_update_keeps_the_place,
 ]
 # These play for the longest.
 PAUSE = [test_pause_and_rewind, test_pause_only]

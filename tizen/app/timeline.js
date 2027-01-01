@@ -166,6 +166,8 @@ function Timeline(box, o) {
     },
     // Chooses a channel, at the time that is shown.
     choose: function (n) { if (n >= 0 && n < count) up(n - at); },
+    // To the last channel, or to the first one.
+    end: function (last) { up(last ? count : -count); },
     // The guide or the time has changed.
     again: function () { round++; asked = {}; choose(); guide.draw(); },
     // Back to now, if it shows another time.
@@ -179,8 +181,8 @@ function Timeline(box, o) {
       return true;
     },
     key: function (code) {
-      if (code === 38) { if (at > 0) up(-1); else if (o.above) o.above(); }
-      else if (code === 40) up(1);
+      if (code === 38) { if (at > 0) up(-1); else if (!o.held() && !o.above()) guide.end(true); }
+      else if (code === 40) { if (at < count - 1) up(1); else if (!o.held()) guide.end(false); }
       else if (code === 37) side(-1);
       else if (code === 39) side(1);
       else if (code === 427) up(-Math.max(1, lines() - 1));
