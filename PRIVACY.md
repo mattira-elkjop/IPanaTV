@@ -1,6 +1,6 @@
 # Privacy policy of IPanaTV
 
-Last changed: 31 December 2026
+Last changed: 1 January 2027
 
 IPanaTV is a media player for Windows, Android TVs, phones and tablets, and Samsung TVs. It is free and open source, so everything said here can be checked in its [code](https://github.com/mattira-elkjop/IPanaTV). **The people who make it receive no data about you.** There are no accounts, no advertisements, no statistics and no servers of our own.
 

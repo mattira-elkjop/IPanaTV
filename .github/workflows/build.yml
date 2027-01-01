@@ -110,6 +110,14 @@ jobs:
         run: |
           if [ -z "$KEY" ]; then echo "No key: installed apps can't fetch this version"; exit 0; fi
           node tizen/pack.js tizen/out/app "tizen/out/IPanaTV-Samsung-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1).bin"
+      # Before the tests, whose tools come from outside, so that those can't touch what is released.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: IPanaTV-Samsung
+          path: |
+            tizen/out/*.wgt
+            tizen/out/*.bin
+          retention-days: 14
       - run: |
           npm install --silent --no-save --prefix "$RUNNER_TEMP/browser" playwright
           export NODE_PATH="$RUNNER_TEMP/browser/node_modules" CHANNEL=chrome
@@ -125,13 +133,6 @@ jobs:
           name: samsung-pictures
           path: pictures/*.png
           retention-days: 7
-      - uses: actions/upload-artifact@v7
-        with:
-          name: IPanaTV-Samsung
-          path: |
-            tizen/out/*.wgt
-            tizen/out/*.bin
-          retention-days: 14
   # The app for Android TV. It is signed with the permanent key when the repository has that as secrets
   # (ANDROID_KEY: the PKCS12 file in base64, ANDROID_KEY_PASSWORD), and with a passing one otherwise,
   # which does not install over a released version.
