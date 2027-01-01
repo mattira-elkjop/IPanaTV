@@ -747,6 +747,11 @@
     guide.fill(0, 0);
     var room = by('list').clientWidth, columns = covers ? Math.max(2, Math.floor((room + 28) / (236 * size + 28))) : 1;
     coverWide = (room - 28 * (columns - 1)) / columns;
+    // Somewhat smaller, if two rows with their names then fit below the field.
+    if (covers && asks) for (var c = columns; c <= columns + 2; c++) {
+      var w = (room - 28 * (c - 1)) / c;
+      if (2 * (w * 1.5 + 96 * size + 8) <= by('list').clientHeight + 12) { columns = c; coverWide = w; break; }
+    }
     list.fill(count, at, columns, covers ? Math.round(coverWide * 1.5 + 96 * size) : Math.round((series ? 96 : 112) * size), covers ? 8 : 4);
   }
 

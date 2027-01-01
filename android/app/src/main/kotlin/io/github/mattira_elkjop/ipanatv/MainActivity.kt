@@ -1750,8 +1750,12 @@ class MainActivity : Activity(), Around {
 
     private fun fillList(count: Int, row: Int) {
         val room = list.width.takeIf { it > 0 } ?: (resources.displayMetrics.widthPixels - px(if (narrow) 16 else 360))
-        val columns = if (covers) maxOf(2, ((room / dp + 14) / (118 + 14)).toInt()) else 1
-        val wide = (room / dp - 14 * (columns - 1)) / columns
+        var columns = if (covers) maxOf(2, ((room / dp + 14) / (118 + 14)).toInt()) else 1
+        fun width(of: Int) = (room / dp - 14 * (of - 1)) / of
+        // Somewhat smaller, if two rows with their names then fit below the field that opens the search.
+        val tall = (list.parent as View).height / dp - DETAILS - 42
+        if (covers && askTitles.visibility == View.VISIBLE) (columns..columns + 2).firstOrNull { 2 * (width(it) * 1.5f + 46 + 2) <= tall + 6 }?.let { columns = it }
+        val wide = width(columns)
         list.fill(count, row, columns, if (covers) wide * 1.5f + 46 else if (series.isEmpty()) ROW else 48f)
     }
 

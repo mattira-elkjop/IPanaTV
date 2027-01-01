@@ -381,7 +381,7 @@ def test_search_here():
     picture('search-empty')
     # OK opens the keyboard, which a test does not need.
     sh("input text 'count'")
-    see('Titles in')
+    see('\nTitles\n(.*\n)*The Counting Film')
     see('Counting Film')
     keys(DOWN, wait=0.6)
     # The categories too, and live TV and series.
