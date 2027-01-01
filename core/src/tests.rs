@@ -340,6 +340,7 @@ fn storage_is_encrypted() {
     tv_guide(&dir);
     saved_guides();
     the_second_engine_is_counted(&dir);
+    #[cfg(unix)]
     crate::installer::tests::a_tv_gets_the_app(&dir);
     descriptions_from_the_provider();
     names_from_the_provider();
