@@ -954,7 +954,7 @@ TOUCH = [test_touch_real_android, test_touch_playlist, test_touch_channel, test_
 
 TESTS = [
     test_playlist, test_channel, test_other_channel, test_broken_connection, test_silent_provider,
-    test_larger_buffer_picture, test_larger_buffer_sound, test_lighter_version, test_held_ok, test_vlc_log, test_film_resumes, test_search_here, test_update_keeps_the_place,
+    test_larger_buffer_picture, test_larger_buffer_sound, test_lighter_version, test_held_ok, test_vlc_log, test_search_here, test_film_resumes, test_update_keeps_the_place,
 ]
 # These play for the longest.
 PAUSE = [test_pause_and_rewind, test_pause_only]
