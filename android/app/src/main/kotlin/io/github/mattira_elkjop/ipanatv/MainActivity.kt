@@ -1046,7 +1046,13 @@ class MainActivity : Activity(), Around {
     /** Shows the search, or what opens it. `was` is how it was before. */
     private fun sought(was: Seek?) {
         val s = seek
-        for (v in listOf(ticks, groupsHead, groups, titlesHead)) v.visibility = View.GONE
+        fun View.shown(yes: Boolean) { visibility = if (yes) View.VISIBLE else View.GONE }
+        // What has the focus must not be hidden for a moment: the focus would go elsewhere.
+        ticks.shown(s != null)
+        titlesHead.shown(s != null && s.heading.isNotEmpty())
+        groupsHead.shown(s != null && s.groups.isNotEmpty())
+        if (groups.isFocused && s != null && s.groups.isEmpty()) ticks.requestFocus()
+        groups.shown(s != null && s.groups.isNotEmpty())
         askTitles.visibility = if (!touch && s == null && askTitles.text.isNotEmpty()) View.VISIBLE else View.GONE
         askGroups.visibility = askTitles.visibility
         if (s == null) return
@@ -1055,20 +1061,16 @@ class MainActivity : Activity(), Around {
         title.visibility = View.VISIBLE
         // What is being typed right now is newer than what the core has looked for.
         if (was == null && search.text.toString() != s.words) { search.setText(s.words); search.setSelection(s.words.length) }
-        ticks.visibility = View.VISIBLE
         ticks.fill(s.ticks)
         // The small picture of a channel stays where it is.
         for (v in listOf(search, ticks)) (v.layoutParams as LinearLayout.LayoutParams).let { val room = if (player != null) px(BOX_WIDTH + 14) else 0; if (it.rightMargin != room) { it.rightMargin = room; v.layoutParams = it } }
         if (s.groups.isNotEmpty()) {
             val lines = ((s.groups.size + 3) / 4).coerceAtMost(if (list.count > 0 || s.heading.isNotEmpty()) 2 else 6)
-            groupsHead.visibility = View.VISIBLE
-            groups.visibility = View.VISIBLE
             groups.layoutParams = groups.layoutParams.apply { height = groups.tall(lines) }
         }
         groups.fill(s.groups.size, if (found == s.words) groups.at else 0, 4)
         found = s.words
         titlesHead.text = s.heading
-        titlesHead.visibility = if (s.heading.isEmpty()) View.GONE else View.VISIBLE
     }
     private var found = ""
 
