@@ -353,7 +353,8 @@ def test_suggested_password():
     for _ in range(3):
         if re.search(r'^[a-z]+ [a-z]+ [a-z]+ [a-z]+$', look(), re.M):
             break
-        keys(DOWN, OK, wait=1)
+        # Not the arrows: an older Android gives them to its keyboard.
+        keys(TAB, OK, wait=1)
     see(r'(?m)^[a-z]+ [a-z]+ [a-z]+ [a-z]+$')
     picture('suggested')
     keys(BACK, BACK, wait=1)
