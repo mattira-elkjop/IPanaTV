@@ -846,7 +846,9 @@ def test_touch_installer():
         keys(TAB)
         sh('input text 314159')
         picture('code-of-a-tv')
-        keys(66, wait=1)
+        # The keyboard goes, and then there is only this button.
+        keys(66)
+        tap('^OK$')
         see('Sending IPanaTV|IPanaTV is on', 90)
         see('IPanaTV is on Pretend TV', 90)
         picture('on-the-tv')
@@ -885,7 +887,9 @@ def test_touch_real_android():
     if 'CORE_TESTS' not in os.environ:
         return 'The tests of the core are not here'
     sh('settings put global development_settings_enabled 1')
-    sh('am start -W -a android.settings.APPLICATION_DEVELOPMENT_SETTINGS')
+    # Waiting for it, with -W, lasts for ever.
+    sh('am start -a android.settings.APPLICATION_DEVELOPMENT_SETTINGS')
+    time.sleep(3)
     press('^Wireless debugging$', scroll=True)
     press('Use wireless debugging|^Off$')
     time.sleep(1)
