@@ -9,6 +9,12 @@ Everything must keep to the rules in `CLAUDE.md`: private, light, and with nothi
 - **Reminders while the app is closed**: now they come only while it is open
 - **Recording to cloud drives, and every episode of a series**: see [the plan](#plan-for-recording). Recording at once and planned, to a folder, USB drive or network share, is built
 
+## Security
+Found in the review of January 2027, which looked at the encryption, the sync, the builds and the updates:
+- **A stronger sync password**: eight characters are the least now. Whoever got hold of the shared file could try passwords on a computer of their own, and only a long one withstands that. Suggest four random words, with a tap, and ask for more when logins go along. Passwords in use must go on working
+- **Updates on Windows signed with the project's key**, as on Android and Samsung. Now Windows checks only the fingerprint that GitHub tells, so GitHub itself has to be trusted
+- **Protection of `main`** in the repository's settings, and fixed fingerprints for Gradle's packages (`verification-metadata.xml`) and GitHub's actions
+
 ## Samsung TV
 Built in 1.23.0: the app (`tizen/`) and its installer in the phone app. In this order:
 - **On the owner's TV**: the sign-in and the installing, then the picture, subtitles inside films and episodes (SRT, ASS, PGS, DVB), sound tracks, resuming, changing channels quickly, one connection only, and an update that keeps the history. While something plays, **Technical details** tells all of it, to be photographed
