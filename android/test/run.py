@@ -877,13 +877,29 @@ def test_touch_real_android():
     sh('settings put global adb_wifi_enabled 1')
     time.sleep(2)
     # The answer to its question whether this network is trusted: IAdbManager.allowWirelessDebugging.
-    say(sh(f'service call adb 4 i32 1 s16 {near}').strip())
-    wait_for(lambda: int(sh('getprop service.adb.tls.port').strip() or 0) > 0, 20, 'wireless debugging is not on')
+    say(sh(f'su 0 service call adb 4 i32 1 s16 {near}').strip())
+    time.sleep(1)
+    # It took the setting back while it asked.
+    sh('settings put global adb_wifi_enabled 1')
+    on = lambda: int(sh('getprop service.adb.tls.port').strip() or 0) > 0
+    for _ in range(20):
+        if on():
+            break
+        time.sleep(0.5)
+    else:
+        say(sh('settings get global adb_wifi_enabled; getprop | grep -i adb; dumpsys adb; logcat -d | grep -iE "adbd|AdbDebug|AdbService|AdbWifi" | tail -40'))
+        # What the setting leads to in the end.
+        sh('su 0 setprop persist.adb.tls_server.enable 1')
+        wait_for(on, 15, 'wireless debugging is not on')
     door = sh('getprop service.adb.tls.port').strip()
     before = listening()
     # As with the picture to scan, so that the code is known: enablePairingByQrCode. The rest is the same.
-    say(sh('service call adb 9 s16 studio-test s16 271828').strip())
-    wait_for(lambda: listening() - before, 15, 'Android does not wait for the code')
+    say(sh('su 0 service call adb 9 s16 studio-test s16 271828').strip())
+    try:
+        wait_for(lambda: listening() - before, 15, 'Android does not wait for the code')
+    except AssertionError:
+        say(sh('su 0 cat /proc/net/tcp /proc/net/tcp6; logcat -d | grep -iE "adb" | tail -40'))
+        raise
     port = (listening() - before).pop()
     say(f'Android waits at {port}, and listens at {door}')
     adb('forward', 'tcp:7001', f'tcp:{port}')
