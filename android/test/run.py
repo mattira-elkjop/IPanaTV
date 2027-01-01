@@ -594,7 +594,7 @@ def device_time():
     return int(now[-1])
 
 
-def sooner():
+def sooner(at=85):
     """Puts the clock forward to shortly before the next time that can be chosen. Without that a test waits
     for up to eight minutes, and with it for three. Real time passes from then on."""
     adb('root')
@@ -604,19 +604,26 @@ def sooner():
         return
     sh('settings put global auto_time 0')
     # Finding the way through the menus takes half a minute more.
-    then = time.strftime('%m%d%H%M%Y.%S', time.gmtime(now + (85 - now) % 300 + 1))
-    say(f'the clock goes on by {(85 - now) % 300} s: {sh(f"TZ=GMT date {then}").strip()}')
+    then = time.strftime('%m%d%H%M%Y.%S', time.gmtime(now + (at - now) % 300 + 1))
+    say(f'the clock goes on by {(at - now) % 300} s: {sh(f"TZ=GMT date {then}").strip()}')
+
+
+def awake():
+    """A test that has failed may have left the device asleep."""
+    sh('dumpsys deviceidle unforce')
+    sh('input keyevent 224')
 
 
 def to_channels():
     """The list of channels, from its top, wherever the test before has left the app."""
     sh(f'am force-stop {APP}')
+    awake()
     begin()
     see('Steady One|Counting Film')
     keys(BACK, wait=1)
     keys(*[LEFT] * 4, TOP, DOWN, OK)
     see('Steady Two')
-    keys(TOP, TOP, DOWN, wait=0.3)
+    keys(TOP, TOP, wait=0.3)
 
 
 def menu():
@@ -624,13 +631,13 @@ def menu():
     keys(82, wait=1)
 
 
-def plan():
+def plan(at=85):
     """Plans a recording of the first channel, as soon as there is time for a warning. Tells when it begins."""
     # The hours that are offered end at midnight.
     if (left := 86_400 - device_time() % 86_400) < 900:
         say(f'waits {left} s for the next day')
         time.sleep(left + 5)
-    sooner()
+    sooner(at)
     to_channels()
     menu()
     see('Record')
@@ -685,15 +692,25 @@ FIRST = '/live/u/p/1.ts'
 
 def test_planned_recording():
     """Turns the TV off and lets Android end the app, as it does when it needs the memory."""
-    start = plan()
+    # From three minutes before its time the app stays awake by itself, and then Android would not end it.
+    start = plan(15)
     asked = len(requests(FIRST))
     keys(3, 223, wait=3)
-    sh(f'am kill {APP}')
-    time.sleep(3)
-    if sh(f'pidof {APP}').strip():
+    for _ in range(8):
+        sh(f'am kill {APP}')
+        time.sleep(2)
+        if not sh(f'pidof {APP}').strip():
+            break
+    else:
         say('Android keeps the app, although it was asked to end it')
+    say(f'ended {start - device_time()} s before the time')
     sh('dumpsys deviceidle force-idle')
-    begins(start, asked)
+    try:
+        begins(start, asked)
+    except AssertionError:
+        print('The alarms:\n' + '\n'.join(l for l in sh('dumpsys alarm').splitlines() if APP in l)[:3000])
+        print('The service:\n' + sh(f'dumpsys activity services {APP}')[:3000])
+        raise
     time.sleep(30)
     assert len(requests(FIRST)) == asked + 1, 'it connected again'
     sh('dumpsys deviceidle unforce')
@@ -735,6 +752,7 @@ def test_recording_of_what_plays():
 def test_recordings():
     """They have their own place in the main menu, once there are any."""
     sh(f'am force-stop {APP}')
+    awake()
     begin()
     see('Steady One|Counting Film')
     keys(BACK, wait=1)
