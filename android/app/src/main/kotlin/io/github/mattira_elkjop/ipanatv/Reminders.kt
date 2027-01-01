@@ -39,7 +39,7 @@ class Reminders : BroadcastReceiver() {
         }.start()
     }
 
-    // Nothing else turns the screen on from here, and it lets go by itself.
+    // The activity turns the screen on (`turnScreenOn`). Android 8.0 doesn't know that, and needs this, which newer ones ignore.
     @Suppress("DEPRECATION")
     private fun open(context: Context, power: PowerManager) {
         runCatching { power.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP, "IPanaTV:opening").acquire(15_000) }

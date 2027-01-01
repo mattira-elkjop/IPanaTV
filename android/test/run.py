@@ -374,7 +374,8 @@ def test_playlist_from_google_drive():
 
 def test_suggested_password():
     """A backup with the logins: eight characters are not enough, and four words are suggested."""
-    keys(BACK, wait=1)
+    # From the beginning: the settings remember the line of the test before.
+    to_channels()
     keys(*[LEFT] * 4, END, OK, wait=0.6)
     see('Backup and sync')
     keys(END, wait=0.6)
@@ -549,6 +550,14 @@ def test_locked_category():
         see('PIN')
         sh("input text '2468'")
         keys(66, wait=1.5)
+    # After many quick keys there may be a line for what was watched above it.
+    for _ in range(3):
+        menu()
+        there = 'Lock with a PIN' in look()
+        keys(BACK, wait=1)
+        if there:
+            break
+        keys(DOWN, wait=1)
     # Below "Hide category".
     pick('Lock with a PIN', 1)
     pin()
@@ -558,7 +567,10 @@ def test_locked_category():
     pick('Lock now', 2)
     # Its film is nowhere any more, and the list is that of all movies.
     wait_for(lambda: 'Counting Film' not in look(), 10, 'the film is still there')
-    keys(DOWN, wait=1)
+    for _ in range(3):
+        keys(DOWN, wait=1.5)
+        if 'This category is locked' in look():
+            break
     see('This category is locked')
     picture('lock-closed')
     keys(OK, wait=1)
@@ -1149,14 +1161,14 @@ def soon():
 
 
 def ended():
-    """Leaves the app, and lets Android end it."""
+    """Leaves the app, and lets Android end it. An older one keeps it, asleep."""
     keys(3, wait=3)
     for _ in range(8):
         sh(f'am kill {APP}')
         time.sleep(1)
         if not sh(f'pidof {APP}').strip():
             return
-    raise AssertionError('Android keeps the app')
+    say('Android keeps the app')
 
 
 def test_reminder_opens_the_app():
@@ -1186,7 +1198,11 @@ def test_reminder_opens_the_app():
     ended()
     sh('input keyevent 223')
     say(f'asleep and ended {start - device_time()} s before the programme')
-    wait_for(lambda: APP in sh('dumpsys window | grep mCurrentFocus') and 'Awake' in sh('dumpsys power | grep mWakefulness='), max(20, start - device_time() + 60), 'the app did not open')
+    try:
+        wait_for(lambda: APP in sh('dumpsys window | grep mCurrentFocus') and 'Awake' in sh('dumpsys power | grep mWakefulness='), max(20, start - device_time() + 60), 'the app did not open')
+    except AssertionError:
+        say(sh(f'dumpsys alarm | grep -A6 {APP} | head -40; dumpsys power | grep mWakefulness=; dumpsys window | grep mCurrentFocus; appops get {APP}; logcat -d | grep -E "{APP}|ActivityTaskManager|PowerManagerService" | tail -40'))
+        raise
     left = start - device_time()
     say(f'it opened {left} s before the programme')
     assert 20 < left < 75, 'that is not when it should'
