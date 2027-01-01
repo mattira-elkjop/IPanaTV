@@ -887,6 +887,27 @@ export! {
 }
 
 export! {
+    /// Takes in this device's key for Samsung TVs, or nothing if it has none, so that it can go along with the sync.
+    /// Returns whether it does ("" without a sync, then "0" or "1"), and after that all that the devices have shared.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_tvKeys(env, own: JString) -> jobjectArray, or NOTHING, {
+        let own = text(&mut env, &own);
+        let all = with(|tv| {
+            tv.sync.hold_tv_key(&own);
+            let state = if !tv.sync.on() { "" } else if tv.sync.shares_tv_key() { "1" } else { "0" };
+            std::iter::once(state.to_string()).chain(tv.sync.tv_keys()).collect::<Vec<_>>()
+        });
+        strings(&mut env, &all)
+    }
+}
+
+export! {
+    /// Lets the key for Samsung TVs go along with the sync, or takes it out again.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_shareTvKey(_env, on: jboolean) -> (), or (), {
+        with(|tv| tv.sync.share_tv_key(on != 0));
+    }
+}
+
+export! {
     /// Older Android TVs in the network of this address: address and name of each. Slow.
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_androidFind(env, own: JString) -> jobjectArray, or NOTHING, {
         let own = text(&mut env, &own);

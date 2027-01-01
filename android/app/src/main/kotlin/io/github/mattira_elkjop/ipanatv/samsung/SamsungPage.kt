@@ -12,6 +12,7 @@ import android.text.SpannableString
 import android.text.style.RelativeSizeSpan
 import android.view.View
 import android.widget.TextView
+import io.github.mattira_elkjop.ipanatv.Core
 import io.github.mattira_elkjop.ipanatv.Entry
 import io.github.mattira_elkjop.ipanatv.Handover
 import io.github.mattira_elkjop.ipanatv.Safe
@@ -47,7 +48,7 @@ class SamsungPage(private val activity: Activity, private val room: Room) {
     private val keys by lazy { Keys(Vault(File(activity.filesDir, "samsung"), Safe::protect, Safe::unprotect)) }
 
     /** What is saved. Opening it takes a moment, so it is looked at beside the screen. */
-    private class State(val key: Found, val tvs: List<Known>) {
+    private class State(val key: Found, val tvs: List<Known>, val shared: String, val others: List<String>, val came: Boolean) {
         /** The chosen one. */
         val tv = tvs.lastOrNull()
         val installed = tvs.filter { it.version.isNotEmpty() }.sortedBy { it.name.lowercase() }
@@ -69,7 +70,24 @@ class SamsungPage(private val activity: Activity, private val room: Room) {
     private fun look(then: () -> Unit) {
         if (looking) return
         looking = true
-        later({ State(keys.author().first, keys.tvs()) }) { looking = false; state = it; then() }
+        later(::saved) {
+            looking = false
+            state = it
+            then()
+            if (it.came) room.hint("This phone now has your TV key, from your sync.", 8000)
+        }
+    }
+
+    /** Also takes the key from the user's sync, where there is none here: with a new one, TVs would take no updates. */
+    private fun saved(): State {
+        var own = keys.give()?.decodeToString() ?: ""
+        var all = Core.tvKeys(own)
+        val came = keys.author().first == Found.Nothing && all.drop(1).any { keys.take(it.toByteArray()) == Keys.Taken.NEW }
+        if (came) {
+            own = keys.give()?.decodeToString() ?: ""
+            all = Core.tvKeys(own)
+        }
+        return State(keys.author().first, keys.tvs(), all.firstOrNull() ?: "", all.drop(1).filter { keys.holds(it.toByteArray()) != true }, came)
     }
 
     private fun changed() = look { room.again() }
@@ -98,7 +116,9 @@ class SamsungPage(private val activity: Activity, private val room: Room) {
             Setting("Install from a file…", "", "Takes an IPanaTV file for Samsung TVs (.wgt) from this phone.") { choose(APP) },
             if (now.key is Found.Here) Setting("Save the TV key…", "", "Keep the file outside this phone. If the key is lost, updates delete the TV's watch history.",
                 "One key is for all your TVs. It says that updates come from you. This phone made it, and only this phone has it. The TV takes an update only with the same key. With another one, IPanaTV has to be deleted on the TV first, and its watch history goes with it, unless the sync there is turned on.") { save() } else null,
-            Setting("Restore the TV key…", "", "Takes the key from a file that you saved on this or another phone.") { choose(RESTORE) },
+            if (now.key is Found.Here && now.shared.isNotEmpty()) Setting("Include the TV key in your sync", if (now.shared == "1") "On" else "Off", "So you keep it if this phone is lost, and your other devices can update the TV too.",
+                "The key is encrypted with your sync password. Whoever has both could sign apps for your TV. If you turn this off, the key is removed from the synced data and stays on the devices that have it.") { later({ Core.shareTvKey(now.shared != "1") }) { changed() } } else null,
+            Setting("Restore the TV key…", "", if (now.others.isEmpty()) "Takes the key from a file that you saved on this or another device." else "Takes the key from your sync, or from a file that you saved.") { bring(now.others) },
             if (now.key == Found.Damaged) Setting("Make a new TV key", "", "Only if the old one is lost. Restore it from your file if you have one.") { anew() } else null,
         )
     }
@@ -325,6 +345,11 @@ class SamsungPage(private val activity: Activity, private val room: Room) {
         }
     }
 
+    private fun bring(others: List<String>) {
+        if (others.isEmpty()) return choose(RESTORE)
+        room.menu("Restore the TV key", others.mapIndexed { n, key -> Entry(if (others.size > 1) "From your sync, key ${n + 1}" else "From your sync") { take(key.toByteArray(), false) } } + Entry("From a file…") { choose(RESTORE) })
+    }
+
     private fun restore(file: ByteArray) {
         if (!KeyFile.isOne(file)) return room.hint("This file has no TV key in it. Choose the one named ${KeyFile.NAME}.", 8000)
         room.ask("Password of the TV key", "The one that you chose when you saved it.", listOf("sPassword")) { (password) ->
@@ -342,9 +367,9 @@ class SamsungPage(private val activity: Activity, private val room: Room) {
             Keys.Taken.SAME -> room.hint("This phone has the same key already.", 6000)
             Keys.Taken.OTHER -> room.menu("This phone has another key", listOf(
                 Entry("Keep the key on this phone") {},
-                Entry("Use the key from the file") { take(key, true) },
+                Entry("Use the other key") { take(key, true) },
             ))
-            Keys.Taken.WRONG -> room.hint("The key in this file is damaged. Try another copy of the file.", 8000)
+            Keys.Taken.WRONG -> room.hint("This key is damaged. Try another copy of it.", 8000)
             Keys.Taken.FAILED -> room.hint("The key couldn't be saved. The old one is still there. Free up space on this phone, then try again.", 8000)
         }
         changed()

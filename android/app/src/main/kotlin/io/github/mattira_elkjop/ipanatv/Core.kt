@@ -137,6 +137,8 @@ object Core {
     external fun restore(bytes: ByteArray, key: String): String
 
     // The rest
+    external fun tvKeys(own: String): Array<String>
+    external fun shareTvKey(on: Boolean)
     external fun androids(): Array<String>
     external fun androidFind(own: String): Array<String>
     external fun androidName(ip: String): String

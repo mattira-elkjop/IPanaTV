@@ -128,7 +128,7 @@ fn square(n: &[u32]) -> Vec<u32> {
     a
 }
 
-fn der(tag: u8, parts: &[&[u8]]) -> Vec<u8> {
+pub(crate) fn der(tag: u8, parts: &[&[u8]]) -> Vec<u8> {
     let n: usize = parts.iter().map(|p| p.len()).sum();
     let mut all = vec![tag];
     match n {
@@ -140,7 +140,7 @@ fn der(tag: u8, parts: &[&[u8]]) -> Vec<u8> {
     all
 }
 
-fn base64(bytes: &[u8]) -> String {
+pub(crate) fn base64(bytes: &[u8]) -> String {
     const SIGNS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut all = String::new();
     for part in bytes.chunks(3) {

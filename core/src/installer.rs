@@ -66,7 +66,7 @@ impl Course {
     pub fn text(&self) -> String {
         self.text.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
-    fn tell(&self, text: &str) {
+    pub fn tell(&self, text: &str) {
         *self.text.lock().unwrap_or_else(|e| e.into_inner()) = text.into();
     }
     fn going(&self) -> Result<(), Trouble> {
@@ -124,7 +124,7 @@ pub fn is_address(ip: &str) -> bool {
 }
 
 /// Does this with many at the same time, and returns what came of it in the same order.
-fn beside<T: Sync, U: Send>(all: &[T], many: usize, work: impl Fn(&T) -> Option<U> + Sync) -> Vec<U> {
+pub(crate) fn beside<T: Sync, U: Send>(all: &[T], many: usize, work: impl Fn(&T) -> Option<U> + Sync) -> Vec<U> {
     let next = AtomicUsize::new(0);
     let found = Mutex::new(vec![]);
     std::thread::scope(|s| {
@@ -173,6 +173,69 @@ fn clean(name: &str) -> Option<String> {
     let name: String = name.chars().filter(|c| !c.is_control()).take(40).collect();
     let name = name.trim();
     (!name.is_empty() && name != "null").then(|| name.to_string())
+}
+
+// --- the file, for a device that has no copy of its own ---
+
+/// The newest version for a kind of TV, as the project's page names it.
+#[derive(Deserialize, Clone, Debug)]
+pub struct Newest {
+    #[serde(alias = "name")]
+    pub version: String,
+    /// What Android goes by.
+    #[serde(default)]
+    pub code: i64,
+    link: String,
+    sha256: String,
+    size: u64,
+}
+
+const PROJECT: &str = "https://raw.githubusercontent.com/mattira-elkjop/IPanaTV/main";
+const OFFLINE: &str = "The app for the TV couldn't be downloaded. Check this device's internet connection, then try again.";
+
+impl Newest {
+    /// `kind` is "android" or "tizen".
+    pub fn look(kind: &str) -> Result<Self, String> {
+        let from = std::env::var("IPANATV_TV_APPS").ok().filter(|_| cfg!(debug_assertions)).unwrap_or(PROJECT.into());
+        let new: Self = crate::net::fetch_bytes(&format!("{from}/{kind}/latest.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).ok_or(OFFLINE)?;
+        if (1..=200_000_000).contains(&new.size) { Ok(new) } else { Err(OFFLINE.into()) }
+    }
+
+    /// Fetches it, and lets nothing pass that isn't exactly the file that was named.
+    pub fn fetch(&self, course: &Course) -> Result<Vec<u8>, String> {
+        let mut from = crate::net::source(&self.link).map_err(|_| OFFLINE)?.take(self.size + 1);
+        let (mut all, mut part) = (vec![], vec![0; 1 << 16]);
+        loop {
+            if course.stopped() {
+                return Err("Stopped. You can start again at any time.".into());
+            }
+            let n = from.read(&mut part).map_err(|_| OFFLINE)?;
+            if n == 0 {
+                break;
+            }
+            all.extend(&part[..n]);
+            course.tell(&format!("Downloading IPanaTV {}… {} %", self.version, all.len() as u64 * 100 / self.size));
+        }
+        if all.len() as u64 != self.size || crate::secret::sha256(&all).is_none_or(|s| !s.eq_ignore_ascii_case(&self.sha256)) {
+            return Err("The app for the TV arrived damaged. Try again.".into());
+        }
+        Ok(all)
+    }
+
+    /// The same as a file, which stays for the next try or the next TV until `tidy`.
+    pub fn file(&self, course: &Course) -> Result<std::path::PathBuf, String> {
+        let file = store::folder().join("tv-app.apk");
+        let same = std::fs::read(&file).ok().and_then(|b| crate::secret::sha256(&b)).is_some_and(|s| s.eq_ignore_ascii_case(&self.sha256));
+        if !same {
+            store::write(&file, &self.fetch(course)?).map_err(|_| "The app for the TV couldn't be saved. Free up space on this device, then try again.")?;
+        }
+        Ok(file)
+    }
+}
+
+/// Deletes the file again.
+pub fn tidy() {
+    let _ = std::fs::remove_file(store::folder().join("tv-app.apk"));
 }
 
 // --- pairing ---

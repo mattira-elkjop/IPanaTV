@@ -147,6 +147,7 @@ impl App {
             self.update_toast(ui.ctx());
             self.reminder_toast(ui.ctx());
             self.events_toast(ui.ctx());
+            self.install_toast(ui.ctx());
             self.number_toast(ui.ctx());
         }
         if self.confirm_clear {
@@ -165,6 +166,8 @@ impl App {
         self.series_dialog(ui.ctx());
         self.asking_dialog(ui.ctx());
         self.network_dialog(ui.ctx());
+        self.take_installed();
+        self.install_dialog(ui.ctx());
         self.recording_dialog(ui.ctx());
         self.plan_dialogs(ui.ctx());
         self.uncover_popups(ui.ctx());

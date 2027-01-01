@@ -14,12 +14,13 @@ pub enum Page {
     Pictures,
     Recordings,
     Devices,
+    Install,
     Privacy,
     Updates,
     About,
 }
 
-const PAGES: [(Page, &str); 10] = [(Page::Appearance, "Appearance"), (Page::Playback, "Playback"), (Page::Channels, "Channels and guide"), (Page::Playlists, "Playlists"), (Page::Pictures, "Covers and descriptions"), (Page::Recordings, "Recordings"), (Page::Devices, "Backup and sync"), (Page::Privacy, "Privacy"), (Page::Updates, "Updates"), (Page::About, "About")];
+const PAGES: [(Page, &str); 11] = [(Page::Appearance, "Appearance"), (Page::Playback, "Playback"), (Page::Channels, "Channels and guide"), (Page::Playlists, "Playlists"), (Page::Pictures, "Covers and descriptions"), (Page::Recordings, "Recordings"), (Page::Devices, "Backup and sync"), (Page::Install, "Install on a TV"), (Page::Privacy, "Privacy"), (Page::Updates, "Updates"), (Page::About, "About")];
 
 /// How far the download of a new version is.
 fn update_bar(ui: &mut Ui, look: &look::Look, got: u64, size: u64) {
@@ -52,7 +53,7 @@ pub fn more(ui: &mut Ui, text: &str) {
 }
 
 /// Opens a page in the user's own browser.
-fn open_page(link: &str) {
+pub fn open_page(link: &str) {
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
     unsafe { windows_sys::Win32::UI::Shell::ShellExecuteW(std::ptr::null_mut(), wide("open").as_ptr(), wide(link).as_ptr(), std::ptr::null(), std::ptr::null(), 1) };
 }
@@ -104,6 +105,7 @@ impl App {
                 Page::Playback => self.playback(ui),
                 Page::Channels => self.channels_page(ui),
                 Page::Devices => self.devices_page(ui),
+                Page::Install => self.install_page(ui),
                 Page::Privacy => self.privacy_page(ui),
                 Page::Playlists => {
                     let mut w: Window = std::mem::take(&mut self.playlists);

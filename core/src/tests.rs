@@ -341,6 +341,9 @@ fn storage_is_encrypted() {
     saved_guides();
     the_second_engine_is_counted(&dir);
     crate::installer::tests::a_tv_gets_the_app(&dir);
+    // It has a folder of its own, so it can go on beside the others.
+    let beside = std::env::temp_dir().join(format!("ipanatv-samsung-{}", std::process::id()));
+    let samsung = std::thread::spawn({ let d = beside.clone(); move || crate::samsung::tests::a_samsung_tv_gets_the_app(&d) });
     descriptions_from_the_provider();
     names_from_the_provider();
     a_library_goes_on_after_a_refresh();
@@ -378,6 +381,8 @@ fn storage_is_encrypted() {
     std::fs::write(&file, b).unwrap();
     assert!(net::read_playlist(&m3u("")).is_err());
     std::fs::remove_dir_all(dir).unwrap();
+    samsung.join().unwrap();
+    let _ = std::fs::remove_dir_all(beside);
 }
 
 #[test]

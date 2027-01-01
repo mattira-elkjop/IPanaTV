@@ -157,11 +157,16 @@ pub fn keep_salt(before: Option<[u8; 16]>) -> [u8; 16] {
 
 /// Encrypts with a password instead of this device's key, for a file that other devices open too.
 pub fn seal_with(password: &str, data: &[u8]) -> Option<Vec<u8>> {
+    seal_as(SHARED, password, data)
+}
+
+/// The same for another kind of file, which its first bytes tell.
+pub fn seal_as(mark: &[u8], password: &str, data: &[u8]) -> Option<Vec<u8>> {
     // The same salt for as long as the app runs, so that the slow part is done once.
     let salt = SALT.get_or_init(random::<16>);
     let (nonce, mut tag) = (random::<12>(), [0; 16]);
     let body = aes(&slow_key(password, salt, ROUNDS)?, &nonce, &mut tag, data, true)?;
-    Some([SHARED, salt, &ROUNDS.to_le_bytes(), &nonce, &tag, &body].concat())
+    Some([mark, salt, &ROUNDS.to_le_bytes(), &nonce, &tag, &body].concat())
 }
 
 /// Whether this is a file of `seal_with` at all.
@@ -171,10 +176,12 @@ pub fn is_shared(data: &[u8]) -> bool {
 
 /// None if the password is another one, or the data is damaged.
 pub fn open_with(password: &str, data: &[u8]) -> Option<Vec<u8>> {
-    if !is_shared(data) {
-        return None;
-    }
-    let (salt, rest) = data[SHARED.len()..].split_at(16);
+    open_as(SHARED, password, data)
+}
+
+pub fn open_as(mark: &[u8], password: &str, data: &[u8]) -> Option<Vec<u8>> {
+    let data = data.strip_prefix(mark).filter(|d| d.len() >= 48)?;
+    let (salt, rest) = data.split_at(16);
     let (rounds, rest) = rest.split_at(4);
     let (nonce, rest) = rest.split_at(12);
     let (tag, body) = rest.split_at(16);

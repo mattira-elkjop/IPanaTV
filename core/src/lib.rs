@@ -20,6 +20,8 @@ pub mod kavi;
 pub mod library;
 pub mod media;
 pub mod names;
+#[cfg(not(target_family = "wasm"))]
+pub mod near;
 pub mod net;
 pub mod order;
 pub mod past;
@@ -31,6 +33,8 @@ pub mod ratings;
 pub mod recorder;
 pub mod rewind;
 pub mod schedule;
+#[cfg(not(target_family = "wasm"))]
+pub mod samsung;
 pub mod secret;
 #[cfg_attr(target_family = "wasm", path = "share_none.rs")]
 pub mod share;

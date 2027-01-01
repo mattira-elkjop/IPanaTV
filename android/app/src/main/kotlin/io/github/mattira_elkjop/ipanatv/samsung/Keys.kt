@@ -127,9 +127,12 @@ class Keys(private val vault: Vault) {
     @Synchronized
     fun keep(author: Identity): Boolean = vault.read(AUTHOR) == Found.Nothing && vault.write(AUTHOR, bytes(author))
 
-    /** The author's key and certificate as plain bytes, for whoever encrypts them: the backup file, and later the
+    /** The author's key and certificate as plain bytes, for whoever encrypts them: the backup file and the
      *  sync. Null if there is none that can be read. */
     fun give(): ByteArray? = author().second?.let(::bytes)
+
+    /** Whether that is the key which is here. */
+    fun holds(bytes: ByteArray): Boolean? = identity(bytes)?.let { other -> author().second?.let { it.chain[0] == other.chain[0] } }
 
     enum class Taken { NEW, SAME, OTHER, WRONG, FAILED }
 

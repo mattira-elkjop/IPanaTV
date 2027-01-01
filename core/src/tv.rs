@@ -304,6 +304,7 @@ pub enum Deed {
     Go(usize),
     SyncNow,
     SyncLogins(bool),
+    SyncTvKey(bool),
     /// The playlist of another device that is the one in use here.
     SyncSame(String),
     /// Goes back to this earlier copy.
@@ -2578,6 +2579,10 @@ impl Tv {
                 self.sync.set_logins(on);
                 return Then::Settings;
             }
+            Deed::SyncTvKey(on) => {
+                self.sync.share_tv_key(on);
+                return Then::Settings;
+            }
             Deed::SignIn => {
                 self.sync.sign_in(|| ());
                 return Then::SignIn;
@@ -2946,6 +2951,10 @@ impl Tv {
                 self.offers.splice(0..0, strangers);
                 let logins = self.sync.logins();
                 self.offers.push(Offer { name: format!("{}Include playlist logins and keys", if logins { "✓  " } else { "" }), what: Deed::SyncLogins(!logins) });
+                let key = self.sync.shares_tv_key();
+                if key || self.sync.has_tv_key() {
+                    self.offers.push(Offer { name: format!("{}Include my Samsung TV key", if key { "✓  " } else { "" }), what: Deed::SyncTvKey(!key) });
+                }
                 let earlier = self.sync.earlier();
                 if !earlier.is_empty() {
                     let all = earlier.into_iter().map(|(name, id)| {

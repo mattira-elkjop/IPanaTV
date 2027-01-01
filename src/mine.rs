@@ -787,6 +787,10 @@ impl App {
             if ui.checkbox(&mut logins, "Include playlist links and logins").on_hover_text("TMDB and OMDb keys are also included").changed() {
                 self.sync.set_logins(logins);
             }
+            let mut key = self.sync.shares_tv_key();
+            if self.sync.has_tv_key() && ui.checkbox(&mut key, "Include the TV key in your sync").on_hover_text("The key that updates your Samsung TVs, so that your other devices can do it too").changed() {
+                self.sync.share_tv_key(key);
+            }
             ui.horizontal_wrapped(|ui| {
                 if ui.add_enabled_ui(!self.sync.busy(), |ui| look::small_button(ui, &look, "Sync now")).inner.clicked() {
                     let ctx = self.ctx.clone();

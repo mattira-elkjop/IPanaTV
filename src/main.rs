@@ -5,6 +5,7 @@ mod browse;
 mod extras;
 mod icons;
 mod images;
+mod install;
 mod look;
 mod mine;
 mod mini;
@@ -237,6 +238,8 @@ struct App {
     screen: screen::Screen,
     /// The dialog for a folder in the network.
     network: Option<network::Network>,
+    /// Putting the app on a TV.
+    install: install::Install,
     plans: plan::Plans,
     /// How much room there is where recordings go, and when that was looked up.
     room: Option<(PathBuf, Instant, String)>,
@@ -402,6 +405,7 @@ impl App {
             asking: None,
             recordings: Default::default(),
             network: None,
+            install: Default::default(),
             screen: Default::default(),
             plans: Default::default(),
             room: None,
@@ -435,6 +439,7 @@ impl App {
         };
         app.lib.sharing = app.sync.on();
         app.lib.country = country();
+        app.begin_installs();
         app.ctx.set_zoom_factor(app.lib.settings.zoom.clamp(50, 300) as f32 / 100.0);
         app.dress();
         app.activate(&app.settings.active.clone(), false);
