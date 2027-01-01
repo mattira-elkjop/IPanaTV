@@ -1780,7 +1780,7 @@ dependencies = [
 
 [[package]]
 name = "ipanatv"
-version = "1.28.1"
+version = "1.29.0"
 dependencies = [
  "chrono",
  "eframe",
@@ -1807,12 +1807,15 @@ name = "ipanatv-core"
 version = "0.0.0"
 dependencies = [
  "aes-gcm 0.10.3",
+ "aws-lc-rs",
+ "aws-lc-sys",
  "chacha20poly1305",
  "chrono",
  "flate2",
  "getrandom 0.3.4",
  "libc",
  "quick-xml 0.43.0",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",

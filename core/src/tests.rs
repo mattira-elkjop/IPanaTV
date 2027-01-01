@@ -212,7 +212,7 @@ fn xtream_server() -> String {
 
 /// In place of the system's safe for the key, where a test has to bring its own.
 #[cfg(not(windows))]
-fn keep_key() {
+pub fn keep_key() {
     use crate::secret::{Closed, Keeper, protect_with};
     struct Test;
     impl Keeper for Test {
@@ -229,7 +229,7 @@ fn keep_key() {
     protect_with(Box::new(Test));
 }
 #[cfg(windows)]
-fn keep_key() {}
+pub fn keep_key() {}
 
 #[cfg(not(windows))]
 thread_local!(static SHUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
@@ -340,6 +340,7 @@ fn storage_is_encrypted() {
     tv_guide(&dir);
     saved_guides();
     the_second_engine_is_counted(&dir);
+    crate::installer::tests::a_tv_gets_the_app(&dir);
     descriptions_from_the_provider();
     names_from_the_provider();
     a_library_goes_on_after_a_refresh();

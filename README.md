@@ -13,7 +13,7 @@ A light, free and open IPTV player for Windows, Android TV, Android phones and t
 |---|---|
 | Windows 10 or 11, 64-bit | **[Download](https://github.com/mattira-elkjop/IPanaTV/releases/latest/download/IPanaTV-Windows.zip)**, then [the steps](#windows) |
 | Android phone or tablet, Android 8 or newer | **[Download](https://github.com/mattira-elkjop/IPanaTV/releases/latest/download/IPanaTV-Android.apk)**, then [the steps](#android-phones-and-tablets) |
-| Android TV or Google TV, Android 8 or newer | Type `mattira-elkjop.github.io/IPanaTV/tv` on the TV, see [the steps](#android-tv-and-google-tv) |
+| Android TV or Google TV, Android 8 or newer | With the app on an Android phone, or with an address to type on the TV, see [the steps](#android-tv-and-google-tv) |
 | Samsung TV from 2020 or newer | With the app on an Android phone, see [the steps](#samsung-tv) |
 
 These links always lead to the newest version. The same with pictures, made for phones too: **[mattira-elkjop.github.io/IPanaTV](https://mattira-elkjop.github.io/IPanaTV/)**
@@ -32,7 +32,16 @@ These links always lead to the newest version. The same with pictures, made for 
 3. Tap **Install**.
 
 ### Android TV and Google TV
-It is the same file as for phones. There are three ways to get it onto the TV, the easiest first:
+There are three ways, the easiest first. All three give the same app, and it updates itself afterwards.
+
+**From an Android phone or tablet, with IPanaTV on it**
+
+The phone sends its own copy over your home network, so nothing is typed or downloaded on the TV. Both have to be in the same network. One phone can do that for several TVs.
+1. On the TV, open **Settings**, **System**, **About** and press OK seven times on **Android TV OS build**.
+2. Go back to **System**, open **Developer options** and turn on **Wireless debugging**. Press OK on it and choose **Pair device with pairing code**. Leave the code on the screen. Older TVs have **USB debugging** or **Network debugging** instead, and show no code.
+3. In IPanaTV on the phone, open **Settings**, **Android TV**, tap **Find my TV** and type the code. An older TV asks on its screen instead: choose **Allow** there.
+4. The phone installs IPanaTV and opens it on the TV. If it only says that the TV is chosen, tap **Install on the TV**.
+5. Turn debugging off again on the TV. IPanaTV works without it.
 
 **With an address, on the TV itself**
 1. Install **Downloader** by AFTVnews from the TV's app store. It is free.
@@ -40,9 +49,7 @@ It is the same file as for phones. There are three ways to get it onto the TV, t
 3. Open Downloader and type `mattira-elkjop.github.io/IPanaTV/tv`, with the same capital letters.
 4. Choose **Download**, and then **Install**.
 
-**With a USB stick**: copy the file to it on a computer, and open it on the TV with a file manager from the TV's app store.
-
-**From an Android phone**: install **Send files to TV** on both, send the file, and open it on the TV.
+**With a USB stick**: [download the file](https://github.com/mattira-elkjop/IPanaTV/releases/latest/download/IPanaTV-Android.apk) on a computer, copy it to the stick, and open it on the TV with a file manager from the TV's app store.
 
 Amazon's newest sticks (Fire TV Stick 4K Select, and Fire TV Stick HD from 2026) take no apps from outside Amazon's store. IPanaTV hasn't been tried on the older ones.
 

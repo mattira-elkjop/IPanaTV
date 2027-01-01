@@ -1,6 +1,6 @@
 //! The core for the Android app: what `Core.kt` calls, and Android's safe for the key.
 #![cfg(target_os = "android")]
-use ipanatv_core::{accounts::{Account, Kind}, data::{self, Playlist}, drive::Step, finder, media::{Details, Flow, Help}, names::{self, Names}, net, phone::{Kind as Field, Phone}, portal, rates, recorder::Recorder, rewind::{self, Mode, Rewind}, schedule::Schedule, secret::{self, Closed, Keeper}, store, takeover, tv::{self, About, Deed, Offer, Place, Play, Soon, Then, Tv}, now};
+use ipanatv_core::{accounts::{Account, Kind}, data::{self, Playlist}, drive::Step, finder, installer::{self, Course, Trouble}, media::{Details, Flow, Help}, names::{self, Names}, net, phone::{Kind as Field, Phone}, portal, rates, recorder::Recorder, rewind::{self, Mode, Rewind}, schedule::Schedule, secret::{self, Closed, Keeper}, store, takeover, tv::{self, About, Deed, Offer, Place, Play, Soon, Then, Tv}, now};
 use jni::objects::{GlobalRef, JByteArray, JClass, JFloatArray, JLongArray, JObject, JObjectArray, JString, JValue};
 use jni::sys::{jboolean, jbyteArray, jfloat, jint, jintArray, jlong, jobjectArray, jstring};
 use jni::{JNIEnv, JavaVM};
@@ -872,6 +872,82 @@ export! {
             _ => flow.lost(now),
         }
         0
+    }
+}
+
+static COURSE: Course = Course::new();
+
+export! {
+    /// The Android TVs that this device has put the app on, or that were chosen: number, name, address,
+    /// port and version of each. The last one is the chosen one.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_androids(env) -> jobjectArray, or NOTHING, {
+        let all: Vec<String> = installer::tvs().iter().map(|t| fields([&t.id, &t.name, &t.ip, &t.port.to_string(), &t.version])).collect();
+        strings(&mut env, &all)
+    }
+}
+
+export! {
+    /// Older Android TVs in the network of this address: address and name of each. Slow.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_androidFind(env, own: JString) -> jobjectArray, or NOTHING, {
+        let own = text(&mut env, &own);
+        COURSE.begin();
+        let all: Vec<String> = installer::find(&own, &COURSE).iter().map(|(ip, name)| fields([ip, name])).collect();
+        strings(&mut env, &all)
+    }
+}
+
+export! {
+    /// The name of the TV at this address.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_androidName(env, ip: JString) -> jstring, or NOTHING, {
+        let ip = text(&mut env, &ip);
+        give(&env, &installer::name_of(&ip))
+    }
+}
+
+export! {
+    /// Chooses an older one, which needs no code.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_androidChoose(env, ip: JString) -> (), or (), {
+        installer::choose(&text(&mut env, &ip));
+    }
+}
+
+export! {
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_androidForget(env, id: JString) -> (), or (), {
+        installer::forget(&text(&mut env, &id));
+    }
+}
+
+export! {
+    /// Pairs with a newer one by the code that it shows. Returns what is wrong, or nothing. Slow.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_androidPair(env, ip: JString, port: jint, code: JString) -> jstring, or NOTHING, {
+        let (ip, code) = (text(&mut env, &ip), text(&mut env, &code));
+        let wrong = installer::pair(&ip, u16::try_from(port).unwrap_or(0), &code).err();
+        give(&env, &wrong.unwrap_or_default())
+    }
+}
+
+export! {
+    /// Puts this file of the app on the TV. Slow: `androidCourse` tells how it goes on. First `done`, `pair`
+    /// if the TV wants that first, or `wrong`. Then the name of the TV and whether it was there, or what is wrong.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_androidInstall(env, ip: JString, port: jint, file: JString, code: jlong, version: JString) -> jstring, or NOTHING, {
+        let (ip, file, version) = (text(&mut env, &ip), text(&mut env, &file), text(&mut env, &version));
+        COURSE.begin();
+        let all = match installer::install(&ip, u16::try_from(port).unwrap_or(0), file.as_ref(), code, &version, &COURSE) {
+            Ok(d) => fields(["done", &d.name, yes(d.already)]),
+            Err(Trouble::Pair) => fields(["pair", "", ""]),
+            Err(Trouble::Other(s)) => fields(["wrong", &s, ""]),
+        };
+        give(&env, &all)
+    }
+}
+
+export! {
+    /// What goes on at the moment. With `stop` it ends soon.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_androidCourse(env, stop: jboolean) -> jstring, or NOTHING, {
+        if stop != 0 {
+            COURSE.stop();
+        }
+        give(&env, &COURSE.text())
     }
 }
 

@@ -23,18 +23,12 @@ Built in 1.23.0: the app (`tizen/`) and its installer in the phone app. Neither 
 ## When the app is more or less finished
 - **LG TVs**: LG's developer mode ends after a while and the app is then removed, unless it is renewed in time. How long is told differently, from 50 to 1000 hours. This would have to be said plainly
 - **Google's check of developers**. Google's own pages (read in December 2026): from 2027 phones and tablets with Android everywhere only install apps of developers who have registered with Google. Four countries began on 30 September 2026, and only for some app stores. TVs are not named yet. What that means here:
-  - Without registering, installing and **updating** need a setting that takes a restart and a day of waiting. What is installed over ADB is not checked, which speaks for the installer below
+  - Without registering, installing and **updating** need a setting that takes a restart and a day of waiting. What is installed over ADB is not checked, which is what the installer for Android TVs does
   - The owner decides: a full account costs 25 dollars and needs an ID, a free one reaches 50 devices. The project's permanent key would be registered with it. To find out first: whether the owner's name becomes public
   - The page and the README then need the steps for it
-- **Install on an Android TV from the phone or the PC**, in the same Wi-Fi, the way it is done for Samsung TVs. Then everyone begins with the app on a phone, tablet or PC, and needs no downloader and no typed address on the TV
-  - Android's own way (ADB) is what Samsung's comes from, so the connection in the Samsung installer can be used again. No account, no certificate, nothing to renew. It is needed once: later versions install themselves
-  - The user turns on developer mode and debugging on the TV once. Older Android TVs and Fire TV sticks listen on port 5555 and ask on the screen. Newer ones, such as Google TV devices, want a pairing code of six digits over an encrypted connection (SPAKE2 and TLS, found by mDNS), which is more work
-  - Afterwards the app reminds to turn debugging off again
-  - One phone looks after several TVs, in the same list as the Samsung ones. Nothing has to be renewed on these: every version has the project's own signature, which lasts
-  - To check first: which devices still listen on 5555, and Amazon's newest sticks, which do not run Android and take no APK
-  - It comes after the Samsung installer has worked on a real TV: first in the phone app, then in the one for Windows
-  - With only an iPhone it stays with the short address or QR code on the project's page, because a web page can't connect to a TV like this
-- **The project's page**, built in 1.25.0: pictures for each step of installing are still missing, and the installer from the phone once it is there
+- **Install on an Android TV from the PC**: built for phones and tablets in 1.29.0 (`adb.rs` and `installer.rs` in the core). For the Windows app the encrypted part is missing, because that one uses Windows' own encryption, which has no SPAKE2. With it the PC could also put the app on phones, which Google's check doesn't look at
+  - To try on real devices: a Google TV stick, an older TV with port 5555, and older Fire TV sticks
+- **The project's page**, built in 1.25.0: pictures for each step of installing are still missing
 
 ## Plan for recording
 Asked for by the owner: a recording that has been started or scheduled must happen, whatever the device's own settings for sleep, automatic switching off and saving power are.

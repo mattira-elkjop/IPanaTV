@@ -28,7 +28,7 @@ interface Room {
     fun page(size: Float): TextView
     fun menu(name: String, all: List<Entry>)
     fun hint(text: String, time: Long)
-    /** Asks for some words. Each name begins with `s` for a secret or `t` for other text. `then` returns what is wrong with them, or nothing. */
+    /** Asks for some words. Each name begins with `s` for a secret, `n` for a number or `t` for other text. `then` returns what is wrong with them, or nothing. */
     fun ask(title: String, text: String, names: List<String>, then: (List<String>) -> String)
     /** The settings have changed. */
     fun again()

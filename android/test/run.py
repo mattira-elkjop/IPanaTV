@@ -3,7 +3,7 @@ is written on the screen (`Told.kt`), and where in the video it is shows in the 
 
 Usage: run.py APK FOLDER [TEST…]. In place of names, `play` or `plans` runs one half, and `touch` what a phone does. Needs adb and ffmpeg. A picture of each failure goes to FOLDER, with what the screen said in each step.
 """
-import os, re, subprocess, sys, time, traceback
+import hashlib, os, re, subprocess, sys, time, traceback
 import provider
 
 APP = 'io.github.mattira_elkjop.ipanatv'
@@ -819,7 +819,99 @@ def test_touch_window():
     see('Counting')
 
 
-TOUCH = [test_touch_playlist, test_touch_channel, test_touch_lists, test_touch_film, test_touch_window]
+def core(test, **more):
+    """One of the core's own tests, which play the other side."""
+    return subprocess.Popen([os.environ['CORE_TESTS'], test, '--exact', '--ignored', '--nocapture'], text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env={**os.environ, **more})
+
+
+def test_touch_installer():
+    """The page that puts the app on an Android TV, with a pretend one: the whole file has to arrive."""
+    if 'CORE_TESTS' not in os.environ:
+        return 'The tests of the core are not here'
+    tv = core('adb::tests::waits_for_a_phone')
+    while not (line := tv.stdout.readline()).startswith('PAIRS'):
+        assert line, 'the pretend TV did not start'
+    try:
+        tap('Settings')
+        tap('^Android TV$')
+        tap('Turn on debugging')
+        see('Wireless debugging')
+        keys(BACK, wait=1)
+        tap('Find my TV')
+        picture('looking-for-a-tv')
+        tap('Type the TV', seconds=40)
+        # The computer, as an emulator sees it.
+        sh(f"input text '10.0.2.2:{line.split()[1]}'")
+        picture('address-of-a-tv')
+        keys(TAB)
+        sh('input text 314159')
+        picture('code-of-a-tv')
+        keys(66, wait=1)
+        see('Sending IPanaTV|IPanaTV is on', 90)
+        see('IPanaTV is on Pretend TV', 90)
+        picture('on-the-tv')
+        keys(BACK, wait=1)
+        see('3. Update on the TV')
+        see('Pretend TV')
+        keys(BACK, wait=1)
+    finally:
+        said = tv.communicate('\n', timeout=20)[0]
+    say(said.strip())
+    with open(apk, 'rb') as f:
+        assert hashlib.sha256(f.read()).hexdigest() in said, 'the file did not arrive whole'
+
+
+def words():
+    """What stands on a page that isn't the app's, and where."""
+    sh('uiautomator dump /sdcard/w.xml')
+    found = re.findall(r'text="([^"]+)".*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', sh('cat /sdcard/w.xml'))
+    return [(text, (int(a) + int(c)) // 2, (int(b) + int(d)) // 2) for text, a, b, c, d in found]
+
+
+def press(pattern, tries=12, scroll=False):
+    for _ in range(tries):
+        all = words()
+        for text, x, y in all:
+            if re.search(pattern, text):
+                return touch(x, y)
+        if scroll:
+            swipe(0.5, 0.75, 0.5, 0.35)
+        time.sleep(0.7)
+    raise AssertionError(f'"{pattern}" is not there, but: {[w[0] for w in all]}')
+
+
+def test_touch_real_android():
+    """Android itself as the TV: its own wireless debugging, its own code, and a real installation."""
+    if 'CORE_TESTS' not in os.environ:
+        return 'The tests of the core are not here'
+    sh('settings put global development_settings_enabled 1')
+    sh('am start -W -a android.settings.APPLICATION_DEVELOPMENT_SETTINGS')
+    press('^Wireless debugging$', scroll=True)
+    press('Use wireless debugging|^Off$')
+    time.sleep(1)
+    if any(re.fullmatch('(?i)allow', w[0]) for w in words()):
+        press('(?i)^allow$')
+    press('Pair device with pairing code')
+    time.sleep(2)
+    all = ' '.join(w[0] for w in words())
+    picture('code-of-android')
+    code, port = re.search(r'\b(\d{6})\b', all)[1], re.search(r'\d+\.\d+\.\d+\.\d+:(\d+)', all)[1]
+    door = sh('getprop service.adb.tls.port').strip()
+    say(f'Android waits at {port}, and listens at {door}')
+    adb('forward', 'tcp:7001', f'tcp:{port}')
+    adb('forward', 'tcp:7002', f'tcp:{door}')
+    sh(f'pm uninstall {APP}')
+    version = re.search(r'versionCode = (\d+)', open('android/app/build.gradle.kts').read())[1]
+    for expected in ('already: false', 'already: true'):
+        out = core('installer::tests::a_real_android_gets_the_app', REAL='7002', APK=apk, CODE=version, PAIR=f'7001 {code}' if 'false' in expected else '').communicate(timeout=180)[0]
+        say(out.strip())
+        assert expected in out, 'it did not go as it should'
+    assert f'package:{APP}' in sh(f'pm list packages {APP}')
+    assert 'ipanatv.apk' not in sh('ls /data/local/tmp')
+    wait_for(lambda: any(f'{APP}/' in f for f in re.findall(r'mCurrentFocus=.*', sh('dumpsys window'))), 20, 'the app was not opened')
+
+
+TOUCH = [test_touch_playlist, test_touch_channel, test_touch_lists, test_touch_film, test_touch_window, test_touch_installer, test_touch_real_android]
 
 TESTS = [
     test_playlist, test_channel, test_other_channel, test_broken_connection, test_silent_provider,

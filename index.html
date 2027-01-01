@@ -131,17 +131,24 @@ footer a { margin-right: 20px; display: inline-block; }
     <div>
       <h2>Android TV and Google TV</h2>
       <p class="needs">TVs, sticks and boxes with Android 8 or newer. The remote control is all you need.</p>
-      <h3>1. With an address, on the TV itself</h3>
+      <h3>1. From an Android phone or tablet</h3>
+      <p>The easiest way: IPanaTV on the phone sends itself to the TV over your home network. Nothing is typed or downloaded on the TV. <a href="#phone">Start with the phone app</a>.</p>
+      <ol class="steps">
+        <li>On the TV, open <b>Settings</b>, <b>System</b>, <b>About</b> and press OK seven times on <b>Android TV OS build</b>.</li>
+        <li>Go back to <b>System</b>, open <b>Developer options</b> and turn on <b>Wireless debugging</b>. Press OK on it and choose <b>Pair device with pairing code</b>. Leave the code on the screen.<br><span class="note">Older TVs have <b>USB debugging</b> or <b>Network debugging</b> instead, and show no code.</span></li>
+        <li>On the phone, open <b>Settings</b>, <b>Android TV</b>, tap <b>Find my TV</b> and type the code.<br><span class="note">An older TV asks on its screen instead: choose <b>Allow</b> there.</span></li>
+        <li>The phone installs IPanaTV and opens it on the TV. If it only says that the TV is chosen, tap <b>Install on the TV</b>.</li>
+        <li>Turn debugging off again on the TV. IPanaTV works without it.</li>
+      </ol>
+      <h3>2. With an address, on the TV itself</h3>
       <ol class="steps">
         <li>Open the TV's app store and install <b>Downloader</b> by AFTVnews. It is free.</li>
         <li>Allow it to install apps: in the TV's <b>Settings</b>, <b>Apps</b>, <b>Security &amp; restrictions</b>, <b>Unknown sources</b>, turn on <b>Downloader</b>.<br><span class="note">Can't find it? Open <b>Settings</b>, <b>System</b>, <b>About</b> and press OK seven times on <b>Android TV OS build</b>. Then look again.</span></li>
         <li>Open Downloader and type this address, with the same capital letters:<br><code class="address">mattira-elkjop.github.io/IPanaTV/tv</code></li>
         <li>Choose <b>Download</b>, and then <b>Install</b>.</li>
       </ol>
-      <h3>2. With a USB stick</h3>
+      <h3>3. With a USB stick</h3>
       <p>For TVs and boxes with a USB port. <a href="https://github.com/mattira-elkjop/IPanaTV/releases/latest/download/IPanaTV-Android.apk">Download the file</a> on a computer and copy it to the stick. On the TV, open it with a file manager from the TV's app store.</p>
-      <h3>3. From an Android phone</h3>
-      <p>Install <b>Send files to TV</b> from the app store on both. <a href="https://github.com/mattira-elkjop/IPanaTV/releases/latest/download/IPanaTV-Android.apk">Download the file</a> on the phone, send it, and open it on the TV.</p>
     </div>
     <div>
       <div class="pictures">
@@ -153,7 +160,7 @@ footer a { margin-right: 20px; display: inline-block; }
       <h3>Fire TV</h3>
       <p>Amazon's newest sticks (Fire TV Stick 4K Select, and Fire TV Stick HD from 2026) take no apps from outside Amazon's store. IPanaTV hasn't been tried on the older ones.</p>
       <h3>Updates</h3>
-      <p>The app tells you about a new version and installs it when you say yes.</p>
+      <p>The app tells you about a new version and installs it when you say yes. However it got there, it needs no phone for that.</p>
     </div>
   </div>
 </section>

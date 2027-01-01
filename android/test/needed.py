@@ -11,9 +11,9 @@ import sys
 HARMLESS = re.compile(r'''
     [^/]*\.md | LICENSE | \.nojekyll | index\.html | page/.* | tv/.* | icon.* | build\.rs | src/.* | tools/.* | tizen/.* | \.github/workflows/build\.yml | android/latest\.json |
     android/test/needed\.py |
-    core/src/(tests\.rs|tests/.*|ask_web\.rs|share_none\.rs|themes|wiki|kavi|finder|ratings|rates|names|order|shows|episodes|events|intro|skip|info|phone)(\.rs|\.html)? |
+    core/src/(tests\.rs|tests/.*|ask_web\.rs|share_none\.rs|themes|wiki|kavi|finder|ratings|rates|names|order|shows|episodes|events|intro|skip|info|phone|adb|installer)(\.rs|\.html)? |
     android/app/src/main/(res|assets)/.* |
-    android/app/src/main/kotlin/.*/(Look|Images|Lines|Timeline|Handover|Updates|Samsung\w*)\.kt
+    android/app/src/main/kotlin/.*/(Look|Images|Lines|Timeline|Handover|Updates|Samsung\w*|AndroidPage)\.kt
 ''', re.X)
 CODE = re.compile(r'''("(?:[^"\\]|\\.)*")|//[^\n]*|/\*.*?\*/''', re.S)
 # The version changes with every release, and the lock file with it.

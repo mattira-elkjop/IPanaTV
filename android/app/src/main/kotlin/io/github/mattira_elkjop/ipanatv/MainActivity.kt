@@ -181,7 +181,7 @@ class MainActivity : Activity(), Around {
 
     /** Makes the lists anew if they no longer suit how the device is held. */
     private fun turned() {
-        if (!touch || !built || windowed || watching || samsung.busy || google?.isAttachedToWindow == true || narrow == upright) return
+        if (!touch || !built || windowed || watching || samsung.busy || androids.busy || google?.isAttachedToWindow == true || narrow == upright) return
         val (view, open, at) = Triple(player, settings != null, here)
         arrange()
         if (view != null) place(view, true)
@@ -1310,9 +1310,11 @@ class MainActivity : Activity(), Around {
         }
     }
 
-    /** Puts the app on a Samsung TV, from a phone or tablet. */
-    private val samsung by lazy {
-        SamsungPage(this, object : Room {
+    /** Puts the app on a TV, from a phone or tablet. */
+    private val samsung by lazy { SamsungPage(this, installing) }
+    private val androids by lazy { AndroidPage(this, installing) }
+    private val installing by lazy {
+        object : Room {
             override fun page(size: Float) = textPage(size)
             override fun menu(name: String, all: List<Entry>) = showMenu(name, all, listOf())
             override fun hint(text: String, time: Long) = this@MainActivity.hint(text, time)
@@ -1320,7 +1322,7 @@ class MainActivity : Activity(), Around {
             override fun away(on: Boolean) { choosing = on; if (!on) turned() }
             override fun send() { sending = true; askFor(ASK_BACKUP_ALL) }
             override fun ask(title: String, text: String, names: List<String>, then: (List<String>) -> String) = asked(title, text, names, then)
-        })
+        }
     }
 
     /** Asks for something that the core knows nothing of. `then` returns what is wrong with it, or nothing. */
@@ -1336,7 +1338,7 @@ class MainActivity : Activity(), Around {
             add(label(title, 21f), 0)
             add(label(text, 15f, look.muted), 6)
             val all = names.mapIndexed { n, name ->
-                field(name.drop(1), InputType.TYPE_CLASS_TEXT or if (name[0] == 's') InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_TEXT_VARIATION_URI).also { it.id = FIELD + n; add(it, 10) }
+                field(name.drop(1), if (name[0] == 'n') InputType.TYPE_CLASS_NUMBER else InputType.TYPE_CLASS_TEXT or if (name[0] == 's') InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_TEXT_VARIATION_URI).also { it.id = FIELD + n; add(it, 10) }
             }
             val wrong = label("", 15f, look.alert)
             add(wrong, 8)
@@ -2085,7 +2087,7 @@ class MainActivity : Activity(), Around {
             all.forEachIndexed { n, f -> if (f.size < 2) found.add(f[0] to mutableListOf()) else found.last().second.add(if (f[0].isEmpty()) Line("", f[1]) else Line(f[0], f[1], f[2] + if (f[3].isEmpty()) "" else " Hold OK for more.", f[3]) { change(n, f[0]) }) }
             pages = found.map { (name, lines) -> name to lines + (more[name] ?: listOf()) }
             // Before the last one, which is about the app itself. A TV can't sign in in a browser.
-            if (touch) pages = pages.dropLast(1) + ("Samsung TV" to samsung.lines().map { Line(it.name, it.value, it.help + if (it.more.isEmpty()) "" else " Hold OK for more.", it.more, it.press) }) + pages.last()
+            if (touch) pages = pages.dropLast(1) + listOf("Android TV" to androids.lines(), "Samsung TV" to samsung.lines()).map { (name, all) -> name to all.map { Line(it.name, it.value, it.help + if (it.more.isEmpty()) "" else " Hold OK for more.", it.more, it.press) } } + pages.last()
             some = null
             sides = pages.map { Side("${it.first}\u001f\u001f${if (it.first == "About" && new != null) "1" else ""}") }
             val first = settings == null

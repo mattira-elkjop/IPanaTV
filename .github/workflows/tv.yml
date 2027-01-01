@@ -122,6 +122,11 @@ jobs:
           adb shell settings put secure show_ime_with_hard_keyboard 0
           for i in $(adb shell ime list -s); do adb shell ime disable "$i"; done
           adb shell "wm size; wm density"
+      # They play the TV that the phone puts the app on.
+      - if: matrix.tests == 'touch'
+        run: |
+          built=$(cargo test -p ipanatv-core --no-run --message-format=json | jq -r 'select(.executable != null) | .executable' | tail -1)
+          echo "CORE_TESTS=$built" >> "$GITHUB_ENV"
       - run: python3 android/test/run.py app-x86-release.apk pictures $TESTS
         env:
           TESTS: ${{ matrix.tests == 'named' && inputs.tests || matrix.tests }}

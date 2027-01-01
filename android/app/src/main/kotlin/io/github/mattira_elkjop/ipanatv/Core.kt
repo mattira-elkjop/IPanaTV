@@ -137,6 +137,14 @@ object Core {
     external fun restore(bytes: ByteArray, key: String): String
 
     // The rest
+    external fun androids(): Array<String>
+    external fun androidFind(own: String): Array<String>
+    external fun androidName(ip: String): String
+    external fun androidChoose(ip: String)
+    external fun androidForget(id: String)
+    external fun androidPair(ip: String, port: Int, code: String): String
+    external fun androidInstall(ip: String, port: Int, file: String, code: Long, version: String): String
+    external fun androidCourse(stop: Boolean): String
     external fun tally(what: Int, live: Boolean, text: String)
     external fun tallied(): Array<String>
     external fun settings(): Array<String>

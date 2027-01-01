@@ -1,5 +1,15 @@
 # Changes
 
+## 1.29.0
+
+On Android phones and tablets:
+- **Put IPanaTV on an Android TV from the phone**, over your home network: **Settings**, **Android TV**. It works with TVs, boxes and sticks with Android TV or Google TV, and needs no other app and no typed address on the TV. The phone shows the steps
+- The phone sends its own copy, so nothing is downloaded, and the TV gets the same version
+- Newer TVs show a code of six digits that you type on the phone. Older ones ask on their screen
+- **Several TVs from one phone.** It can also bring a newer version to a TV that can't update itself. The watch history there stays
+- A TV that is recording is left alone until the recording is finished
+- The key that lets the phone in is saved encrypted on the phone
+
 ## 1.28.1
 
 On Android TVs, phones and tablets:
