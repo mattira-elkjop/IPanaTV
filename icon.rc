@@ -5,15 +5,15 @@
 #include <winver.h>
 1 ICON "icon.ico"
 1 VERSIONINFO
-FILEVERSION 1,34,0,0
-PRODUCTVERSION 1,34,0,0
+FILEVERSION 1,35,0,0
+PRODUCTVERSION 1,35,0,0
 FILETYPE VFT_APP
 {
   BLOCK "StringFileInfo" { BLOCK "040904B0" {
     VALUE "FileDescription", "IPanaTV"
     VALUE "ProductName", "IPanaTV"
-    VALUE "FileVersion", "1.34.0"
-    VALUE "ProductVersion", "1.34.0"
+    VALUE "FileVersion", "1.35.0"
+    VALUE "ProductVersion", "1.35.0"
   } }
   BLOCK "VarFileInfo" { VALUE "Translation", 0x409, 1200 }
 }

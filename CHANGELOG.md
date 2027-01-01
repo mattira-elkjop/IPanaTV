@@ -1,5 +1,10 @@
 # Changes
 
+## 1.35.0
+
+On all devices:
+- **A new device can get its playlist from Google Drive.** Choose **Get it from Google Drive** on the first page, sign in with the code, and enter your sync password. The playlist comes with your favourites and watch history, and the device is in the sync from then on. It needs **Backup and sync** on another device of yours, with the playlist logins included. If they are not, the app tells what to do
+
 ## 1.34.0
 
 On TVs, while something plays over the whole screen:

@@ -152,6 +152,14 @@ pub fn know(password: &str, made: Made) {
     }
 }
 
+/// What a key has to be made from before this file can be opened: the salt, and how often. None if the key is
+/// known already, or if it is no such file.
+pub fn needs(password: &str, sealed: &[u8]) -> Option<([u8; 16], u32)> {
+    let rest = sealed.strip_prefix(SHARED)?;
+    let (salt, rounds) = (rest.get(..16)?.try_into().ok()?, u32::from_le_bytes(rest.get(16..20)?.try_into().ok()?));
+    ((1..=10_000_000).contains(&rounds) && !made_from(password).iter().any(|m| (m.0, m.1) == (salt, rounds))).then_some((salt, rounds))
+}
+
 /// What this device's files are encrypted with, from the last time on. It is only taken up before the first.
 pub fn keep_salt(before: Option<[u8; 16]>) -> [u8; 16] {
     *SALT.get_or_init(|| before.unwrap_or_else(random::<16>))

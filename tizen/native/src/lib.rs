@@ -415,6 +415,12 @@ fn answer(app: &mut App, what: &str, with: &[&str]) -> String {
             Some(Step::Done(_)) => "done".into(),
             Some(Step::Failed(e)) => fields(["failed", &e]),
         },
+        // Gets the playlists from the user's other devices.
+        "getShared" => if !ipanatv_core::drive::possible() { "0" } else if tv.get_shared() { "1" } else { "2" }.into(),
+        "getting" => yes(tv.is_getting() && tv.sync.is_signing()).into(),
+        "looked" => tv.looked().map_or(String::new(), |r| r.map_or_else(|e| e, |_| "ask".into())),
+        // The salts in hexadecimal and the rounds of the keys that this password needs.
+        "locks" => tv.locks(word(0)).iter().map(|(salt, rounds)| fields([&salt.iter().map(|b| format!("{b:02x}")).collect::<String>(), &rounds.to_string()])).collect::<Vec<_>>().join(NEXT),
         "stopSigning" => { tv.stop_signing(); String::new() }
         "tell" => { tv.tell(word(0).into()); String::new() }
         "reminder" => tv.reminder().map_or(String::new(), |r| fields([&r.key, &r.channel, &r.title, &r.start.to_string()])),

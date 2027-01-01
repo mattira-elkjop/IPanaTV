@@ -470,7 +470,10 @@ class MainActivity : Activity(), Around {
             addView(open)
             // Saves the typing: a backup from the PC or an earlier TV has it all.
             if (!can) addView(button("Restore a backup", false) { held = null; askFor(ASK_RESTORE) }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = px(12) })
+            if (!can && !touch) addView(button("Get it from Google Drive", false) { fromDrive() }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = px(12) })
         }, 14, WRAP_CONTENT)
+        if (!can && touch) add(button("Get it from Google Drive", false) { fromDrive() }, 10, WRAP_CONTENT)
+        if (!can) add(label("Google Drive needs Backup and sync on another device of yours, with playlist logins included.", 14f, look.muted), 8)
         if (problem.isNotEmpty()) add(label(problem, 16f, look.alert), 12)
         val fields = listOf(link, user, password, guide)
         val phone = phoneCard("Your playlist", "Type or paste what your provider gave you. A playlist link needs no username or password. For a portal, use the MAC address as the username. Empty fields stay unchanged on the TV.", listOf("lPlaylist link, or the server's address", "tUsername, or the MAC address for a portal", "sPassword", "lTV guide link (optional)")) { all ->
@@ -486,6 +489,29 @@ class MainActivity : Activity(), Around {
         guest = true
         back = if (can) ({ build() }) else null
         (if (problem.isEmpty()) link else password).requestFocus()
+        // Android may have closed the app while the user was at Google's page.
+        if (!can && problem.isEmpty()) later({ Core.getting() }) { if (it && guest && menu == null) signIn() }
+    }
+
+    /** Gets the playlists from what the user's other devices share. */
+    private fun fromDrive() = later({ Core.getShared() }) {
+        when (it) {
+            1 -> signIn()
+            2 -> fromThere()
+            else -> hint("Not available in this version.", 5000)
+        }
+    }
+
+    private fun fromThere() {
+        message("Looking for your playlist…")
+        fun look(): Unit = later({ Core.looked() }) { said ->
+            when (said) {
+                "" -> main.postDelayed({ look() }, 300)
+                "ask" -> { login(); question(0) }
+                else -> login(said)
+            }
+        }
+        look()
     }
 
     // What the user has to type, over whatever is shown
@@ -546,7 +572,10 @@ class MainActivity : Activity(), Around {
         }
         val field = many.lastOrNull() ?: field("", if (q.secret) kind or hidden else kind, q.typed[0]).also { it.id = FIELD }
         val wrong = label(problem, 15f, look.alert).apply { visibility = if (problem.isEmpty()) View.GONE else View.VISIBLE }
+        // Opening what is encrypted takes a few seconds on a slow device.
+        val busy = Runnable { wrong.text = "One moment…"; wrong.visibility = View.VISIBLE }
         fun give() = later({ fields(Core.answer(if (many.isEmpty()) field.text.toString() else many.joinToString("\n") { it.text.toString() }, at)) }) { f ->
+            main.removeCallbacks(busy)
             if (!field.isAttachedToWindow) return@later
             if (f[0].isEmpty()) {
                 getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(field.windowToken, 0)
@@ -558,9 +587,10 @@ class MainActivity : Activity(), Around {
                 field.selectAll()
             }
         }
+        fun given() { main.postDelayed(busy, 500); give() }
         many.dropLast(1).forEach { add(it, 10) }
         field.imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE or android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI
-        field.setOnEditorActionListener { _, _, event -> if (event == null || event.action == KeyEvent.ACTION_DOWN) give(); true }
+        field.setOnEditorActionListener { _, _, event -> if (event == null || event.action == KeyEvent.ACTION_DOWN) given(); true }
         add(field, 12)
         add(wrong, 8)
         if (q.suggested.isNotEmpty()) add(button("Suggest a password", false) {
@@ -568,7 +598,7 @@ class MainActivity : Activity(), Around {
             field.setSelection(field.length())
         }, 12, WRAP_CONTENT)
         // The phone presses this one, so it stays the last.
-        add(button("OK", true) { give() }, 12, WRAP_CONTENT)
+        add(button("OK", true) { given() }, 12, WRAP_CONTENT)
     }
 
     /** Goes on once the PIN was entered, if the whole app waits for it. */
@@ -1350,7 +1380,7 @@ class MainActivity : Activity(), Around {
                     text.text = "On your phone or PC, open\n\n${f[2]}\n\nand enter\n\n${f[1]}\n\nIPanaTV only sees its own encrypted files in your Google Drive. This page closes when you are done."
                 }
                 "failed" -> { (text.parent as? LinearLayout)?.run { removeViews(1, childCount - 1) }; text.text = "Google sign-in failed: ${f[1]}\n\nPress Back, and try again."; return@later }
-                "done" -> { closeMenu(); google = null; turned(); openSettings(here); share(0); return@later }
+                "done" -> if (!built) { closeMenu(); google = null; fromThere(); return@later } else { closeMenu(); google = null; turned(); openSettings(here); share(0); return@later }
             }
             main.postDelayed({ look() }, 1000)
         }
@@ -1852,7 +1882,7 @@ class MainActivity : Activity(), Around {
 
     /** Does what the core says is next: `what` and a row. */
     private fun act(answer: IntArray) {
-        if (!built) return if (answer[0] == RESTORE) findBackup() else Unit
+        if (!built) return when (answer[0]) { RESTORE -> findBackup(); BEGIN -> start(); else -> Unit }
         val (what, row) = answer
         // What was changed goes to the other devices soon.
         if (what == LISTS || what == SETTINGS_AGAIN) share(5000)

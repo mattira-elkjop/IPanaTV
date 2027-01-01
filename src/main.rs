@@ -234,6 +234,8 @@ struct App {
     confirm_clear: bool,
     dialog: Option<series::Dialog>,
     asking: Option<mine::Dialog>,
+    /// The sign-in at Google is for getting the playlists.
+    getting: bool,
     recordings: record::Recordings,
     screen: screen::Screen,
     /// The dialog for a folder in the network.
@@ -403,6 +405,7 @@ impl App {
             lib,
             dialog: None,
             asking: None,
+            getting: false,
             recordings: Default::default(),
             network: None,
             install: Default::default(),

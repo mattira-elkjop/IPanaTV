@@ -346,6 +346,30 @@ def test_vlc_log():
     keys(BACK, wait=1)
 
 
+def test_playlist_from_google_drive():
+    """A new device gets its playlist and the history from the user's other devices."""
+    sh(f'pm clear {APP}')
+    begin()
+    see('Your playlist')
+    see('Google Drive needs Backup and sync')
+    picture('first page')
+    # Past the button "Open" and the one for a backup.
+    keys(*[TAB] * 6, OK)
+    see('ABCD-EFGH')
+    picture('the code')
+    see('Your sync password')
+    sh("input text 'not%sthis%sone'")
+    keys(66)
+    see('Wrong password')
+    picture('wrong password')
+    keys(*[67] * 12, wait=0.1)
+    sh("input text 'a%sgood%spassword'")
+    keys(66)
+    see('Steady One')
+    see('Continue')
+    picture('the playlist is there')
+
+
 def test_suggested_password():
     """A backup with the logins: eight characters are not enough, and four words are suggested."""
     keys(BACK, wait=1)
@@ -1120,7 +1144,7 @@ PAUSE = [test_pause_and_rewind, test_pause_only]
 # These wait for a time to come, so they run beside the others on GitHub.
 PLANS = [test_planned_recording, test_recording_ends_what_plays, test_recording_of_what_plays, test_recordings]
 # These begin with an empty app, so they come last.
-TESTS += PAUSE + PLANS + [test_catchup, test_portal]
+TESTS += PAUSE + PLANS + [test_catchup, test_portal, test_playlist_from_google_drive]
 
 if __name__ == '__main__':
     provider.serve(folder)

@@ -94,7 +94,15 @@ impl App {
             if look::button(ui, &look, None, "Add portal", first).clicked() {
                 w.edit = Some(Account::new(Kind::Portal));
             }
+            if first && ipanatv_core::drive::possible() && look::button(ui, &look, None, "Get it from Google Drive", false).on_hover_text("Needs Backup and sync on another device of yours, with playlist logins included").clicked() {
+                let ctx = ui.ctx().clone();
+                self.get_shared(&ctx);
+            }
         });
+        if self.settings.accounts.is_empty() && !self.status.is_empty() {
+            ui.add_space(4.0);
+            ui.add(Label::new(RichText::new(&self.status).color(look.accent_line)).wrap());
+        }
         ui.add_space(6.0);
         for text in ["Links and logins are saved encrypted on this computer and sent only to your provider.", "IPanaTV is only a player. It includes no channels or other content and is not connected to any provider."] {
             ui.add(Label::new(RichText::new(text).weak()).wrap());

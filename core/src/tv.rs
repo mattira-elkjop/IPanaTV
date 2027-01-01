@@ -111,6 +111,8 @@ enum Asked {
     /// Words to follow, in the category of this name or in all.
     Follow(String),
     Sync,
+    /// The one of the other devices, to get the playlists from them.
+    Get,
     /// A new password, because the old one is forgotten.
     Anew,
     /// A better one than now, because this is to go along too.
@@ -451,6 +453,8 @@ pub struct Tv {
     password: String,
     /// A sign-in goes on that was open when the app was closed.
     resumed: bool,
+    /// The playlists are on their way from the user's other devices.
+    getting: bool,
     /// Where this device can keep recordings, the usual place first: what each is called, and its folder.
     pub places: Vec<(String, PathBuf)>,
     /// What is to be recorded next.
@@ -504,6 +508,7 @@ fn question(asked: &Asked) -> Question {
         Asked::Follow(_) => ("Words to follow", "Live channels with all of these words in their name are added to your favourites.", false, false),
         Asked::Sync => ("Sync password", "At least 8 characters, or 12 if you want to include logins later. Use the same one on all your devices. It encrypts everything, so Google can't read it. Write it down: it can't be recovered. Your logins are not included unless you turn that on later.", false, false),
         Asked::Anew => ("New sync password", "The synced data is replaced with this device's. Enter the new password on your other devices too, and theirs is added.", false, false),
+        Asked::Get => ("Your sync password", "The one that you chose for Backup and sync on your other device. Your playlist, favourites and watch history come from there.", false, false),
         Asked::Longer(_) => ("A longer sync password", "Logins need at least 12 characters. Four random words are a good password. Write it down, and enter it on your other devices too.", false, false),
         Asked::Backup(true) => ("Backup password", "At least 12 characters. The backup has your playlists with logins, favourites, categories and watch history. Write the password down: it can't be recovered.", false, false),
         Asked::Backup(false) => ("Backup password", "At least 8 characters. The backup has your favourites, categories and watch history, but no playlists or logins. Write the password down: it can't be recovered.", false, false),
@@ -590,7 +595,9 @@ impl Tv {
         *self = Tv { lib: Library::open(), sync: Sync::load(), places: std::mem::take(&mut self.places), ..Default::default() };
         self.lib.sharing = self.sync.on();
         if let Some(password) = self.sync.resume_signing() {
-            (self.password, self.resumed) = (password, true);
+            // Without one it was for getting the playlists, and the page for that is shown again.
+            self.getting = password.is_empty();
+            (self.password, self.resumed) = (password, !self.getting);
         }
         let s = &mut self.lib.settings;
         // The search looks in everything, but nobody wants to begin with that.
@@ -2014,9 +2021,13 @@ impl Tv {
     pub fn signing(&mut self) -> Option<Step> {
         let step = self.sync.signing()?;
         match step {
-            Step::Code { .. } if !self.password.is_empty() => self.sync.keep_signing(Some(&self.password)),
+            Step::Code { .. } if self.getting || !self.password.is_empty() => self.sync.keep_signing(Some(&self.password)),
             Step::Done(_) | Step::Failed(_) => self.sync.keep_signing(None),
             _ => {}
+        }
+        if let Step::Done(_) = step && self.getting {
+            self.sync.look(|| ());
+            return Some(step);
         }
         if let Step::Done(_) = step {
             let password = if self.password.is_empty() { None } else { Some(std::mem::take(&mut self.password)) };
@@ -2029,14 +2040,43 @@ impl Tv {
         Some(step)
     }
 
+    /// For a device without a playlist: gets it from what the user's other devices share. True if that needs a
+    /// sign-in first, which `signing` tells of. Then `looked` tells how it goes on.
+    pub fn get_shared(&mut self) -> bool {
+        self.getting = true;
+        self.password.clear();
+        if self.sync.signed_in() {
+            self.sync.look(|| ());
+            return false;
+        }
+        if !self.sync.is_signing() {
+            self.sync.sign_in(|| ());
+        }
+        true
+    }
+    pub fn is_getting(&self) -> bool {
+        self.getting
+    }
+    /// Something was found, and the question for the password is ready. Or what is wrong.
+    pub fn looked(&mut self) -> Option<Result<(), String>> {
+        let found = self.sync.looked()?;
+        if found.is_ok() { self.asked = Some(Asked::Get) } else { self.getting = false }
+        Some(found)
+    }
+    /// What the keys have to be made from that the next answer needs.
+    pub fn locks(&self, password: &str) -> Vec<([u8; 16], u32)> {
+        if self.asked == Some(Asked::Get) { self.sync.locks(password) } else { vec![] }
+    }
+
     /// Whether a sign-in from before the app was closed is still open.
     pub fn is_resumed(&self) -> bool {
         self.resumed
     }
 
     pub fn stop_signing(&mut self) {
-        self.resumed = false;
+        (self.resumed, self.getting) = (false, false);
         self.sync.stop_signing();
+        self.sync.stop_looking();
         self.password.clear();
     }
 
@@ -2230,6 +2270,11 @@ impl Tv {
             Asked::Anew => {
                 self.sync.begin_anew(text)?;
                 Then::Settings
+            }
+            Asked::Get => {
+                self.sync.get(&mut self.lib, text, true)?;
+                self.getting = false;
+                Then::Begin
             }
             Asked::Longer(part) => {
                 self.sync.include_with(part, text)?;

@@ -143,6 +143,9 @@ object Core {
     external fun lastCall()
     external fun signing(): String
     external fun stopSigning()
+    external fun getShared(): Int
+    external fun getting(): Boolean
+    external fun looked(): String
     external fun backup(): ByteArray?
     external fun restore(bytes: ByteArray, key: String): String
 

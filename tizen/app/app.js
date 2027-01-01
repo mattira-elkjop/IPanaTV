@@ -1044,13 +1044,16 @@
   function button(name, main, press) { return { el: el('div', 'button' + (main ? ' main' : ''), name), press: press }; }
 
   // Asks what the core wants to know, and goes on with what it says then.
-  function question(at, problem, then) {
+  // `first` may do something with what was typed, before the core gets it.
+  function question(at, problem, then, first) {
     Core.ask('question').then(function (s) {
       var q = fields(s), names = q[4] ? q[4].split('\n') : [], was = q[5].split('\n'), card = el('div', 'card', '', el('h1', '', q[0]), q[1] ? el('p', '', q[1]) : null), f;
       var wrong = el('p', 'wrong', problem || '');
       function give() {
         var text = parts.filter(function (p) { return p.field; }).map(function (p) { return p.el.value; }).join('\n');
-        Core.ask('answer', text, at).then(function (a) {
+        var slow = setTimeout(function () { wrong.textContent = 'One moment…'; }, 500);
+        (first ? first(text) : Promise.resolve()).then(function () { return Core.ask('answer', text, at); }).then(function (a) {
+          clearTimeout(slow);
           var r = a.split('\x1f');
           if (r[0]) { wrong.textContent = r[0]; return; }
           if (menu === f) close();
@@ -1090,7 +1093,8 @@
 
   // The first page
 
-  function login(problem, was, can) {
+  // `at` is the field or button to begin with, if something went wrong there.
+  function login(problem, was, can, at) {
     if (playing()) Player.close();
     built = false;
     Starter.good();
@@ -1105,7 +1109,7 @@
       typed('TV guide link (optional)', was[3], false, false, done(3)),
       button('Open', true, open),
     ];
-    if (!can) parts.push(button('Get it from your phone', false, fromPhone));
+    if (!can) parts.push(button('Get it from your phone', false, fromPhone), button('Get it from Google Drive', false, fromDrive));
     f = form(parts);
     f.cancel = can ? function () { build(); } : null;
     function open() {
@@ -1114,10 +1118,33 @@
       add(all, can);
     }
     parts.forEach(function (p) { e.appendChild(p.el); });
+    if (!can) e.appendChild(el('p', '', 'Google Drive needs Backup and sync on another device of yours, with playlist logins included.'));
     e.appendChild(el('p', 'wrong', problem ? problem[0].toUpperCase() + problem.slice(1) + (/[.!?]$/.test(problem) ? '' : '.') : ''));
     page_(e);
-    if (problem) f.go(2);
+    if (problem) f.go(at || 2);
     focus(f);
+    if (!can && !problem) Core.ask('getting').then(function (on) { if (on && focused === f) signIn(); });
+  }
+
+  // Gets the playlists from what the user's other devices share.
+  function fromDrive() {
+    Core.ask('getShared').then(function (how) {
+      if (how === '0') hint('Not available in this version.', 5000); else if (how === '1') signIn(); else fromThere();
+    });
+  }
+  function fromThere() {
+    message('Looking for your playlist…');
+    (function look() {
+      Core.ask('looked').then(function (said) {
+        if (!said) return setTimeout(look, 300);
+        login(said === 'ask' ? '' : said, null, false, 6);
+        if (said === 'ask') question(0, '', function () { begin(true); }, function (password) {
+          return Core.ask('locks', password).then(function (all) {
+            return Promise.all(entries(all).map(function (l) { var f = fields(l); return derive(password, unhexed(f[0]), +f[1]); }));
+          });
+        });
+      });
+    })();
   }
   function add(all, can) {
     Core.ask('add', all[0], all[1], all[2], all[3]).then(function (wrong) {
@@ -1174,8 +1201,13 @@
   function unlock(bytes, password) {
     // As `seal_with` writes it: a line of its own, the salt, and how often the password is worked through.
     var at = 17, salt = bytes.subarray(at, at + 16), rounds = bytes[at + 16] + bytes[at + 17] * 256 + bytes[at + 18] * 65536;
+    if (bytes.length < 65 || !rounds || bytes[at + 19]) return Promise.resolve();
+    return derive(password, salt, rounds);
+  }
+  function unhexed(s) { return new Uint8Array(s.match(/../g).map(function (b) { return parseInt(b, 16); })); }
+  function derive(password, salt, rounds) {
     var subtle = window.crypto && window.crypto.subtle;
-    if (!subtle || bytes.length < 65 || !rounds || bytes[at + 19]) return Promise.resolve();
+    if (!subtle) return Promise.resolve();
     return Promise.resolve().then(function () {
       return subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
     }).then(function (key) {
@@ -1228,7 +1260,7 @@
         } else if (f[0] === 'failed') {
           p.el.textContent = 'Google sign-in failed: ' + f[1] + '\n\nPress Back, and try again.';
           return;
-        } else if (f[0] === 'done') { close(); openSettings(here()); share(0); return; }
+        } else if (f[0] === 'done') { close(); if (!built) return fromThere(); openSettings(here()); share(0); return; }
         setTimeout(look, 1000);
       });
     })();

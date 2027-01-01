@@ -855,6 +855,9 @@ struct State {
 pub struct Sync {
     state: State,
     running: Option<mpsc::Receiver<Result<(Bundle, Vec<Earlier>), String>>>,
+    /// The shared files on their way here, for a device without a playlist, and then the files themselves.
+    looking: Option<mpsc::Receiver<Result<Vec<Vec<u8>>, String>>>,
+    found: Vec<Vec<u8>>,
     /// This device's key for Samsung TVs, if it has one. Whoever keeps it tells it at every start.
     held: String,
     /// An earlier copy on its way here, and whether all shall be as it was then.
@@ -1083,11 +1086,12 @@ impl Sync {
         self.signing = None;
         self.keep_signing(None);
     }
-    /// Remembers the open sign-in with the password for afterwards, or forgets it.
+    /// Remembers the open sign-in with the password for afterwards, or forgets it. Without a password it is for
+    /// getting the playlists.
     pub fn keep_signing(&mut self, password: Option<&str>) {
         let waits = password.and_then(|p| {
             let mut waits = self.signing.as_ref()?.waits()?;
-            waits.password = p.into();
+            (waits.password, waits.get) = (p.into(), p.is_empty());
             Some(waits)
         });
         if self.state.waits != waits {
@@ -1096,6 +1100,7 @@ impl Sync {
         }
     }
     /// Goes on with a sign-in that was open when the app was closed. Returns the password for afterwards.
+    /// It is empty if that was for getting the playlists.
     pub fn resume_signing(&mut self) -> Option<String> {
         let waits = self.state.waits.clone()?;
         if !waits.count() {
@@ -1105,6 +1110,70 @@ impl Sync {
         self.signing = Some(SignIn::resume(waits.clone(), || ()));
         Some(waits.password)
     }
+    /// Looks for what the user's other devices share, for a device that has no playlist yet. Nothing is written
+    /// there. How it went is told by `looked`.
+    pub fn look(&mut self, wake: impl Fn() + Send + 'static) {
+        let (send, looking) = mpsc::channel();
+        (self.looking, self.found) = (Some(looking), vec![]);
+        let access = self.state.access.clone();
+        crate::aside::asking(move || {
+            let found = shared_there(&access);
+            if crate::aside::unanswered() {
+                return;
+            }
+            let _ = send.send(found);
+            wake();
+        });
+    }
+    pub fn stop_looking(&mut self) {
+        (self.looking, self.found) = (None, vec![]);
+    }
+    /// How that went, once. Then the password is needed.
+    pub fn looked(&mut self) -> Option<Result<(), String>> {
+        let found = self.looking.as_ref()?.try_recv().ok()?;
+        self.looking = None;
+        Some(found.map(|f| self.found = f).inspect_err(|_| {
+            // It may have been the wrong Google account.
+            self.state.access.clear();
+            self.save();
+        }))
+    }
+    /// What the files that were found are encrypted with. Some systems make a key faster than this app can.
+    pub fn locks(&self, password: &str) -> Vec<([u8; 16], u32)> {
+        self.found.iter().filter_map(|f| crate::secret::needs(password, f)).collect()
+    }
+    /// Takes the playlists with their logins out of what was found, and turns on the sync here. If they aren't in
+    /// it, it may look `again` what is there now, which takes a moment.
+    pub fn get(&mut self, lib: &mut Library, password: &str, again: bool) -> Result<(), String> {
+        let open = |files: &[Vec<u8>]| -> Result<Bundle, String> {
+            let mut all = Bundle::default();
+            for f in files {
+                all.join(&Bundle::open(password, f)?);
+            }
+            all.settle();
+            Ok(all)
+        };
+        let has = |b: &Bundle| b.lists.values().any(|l| read::<Account>(&l.login.v).is_some_and(|a| crate::data::is_web_link(&a.link)));
+        let mut all = open(&self.found)?;
+        if !has(&all) && again {
+            // The user may just have turned it on there.
+            self.found = shared_there(&self.state.access)?;
+            all = open(&self.found)?;
+        }
+        if !has(&all) {
+            return Err(NOT_ALONG.into());
+        }
+        // Once removed only from this device. Now it is wanted again.
+        self.state.removed.clear();
+        self.turn_on(lib, Place::Drive, password, true)?;
+        self.finish(lib, Ok((all, vec![])));
+        lib.settings.save();
+        self.found.clear();
+        // The others are told of this device.
+        self.next = Some(Instant::now());
+        Ok(())
+    }
+
     /// Whether a sign-in is open. Unlike `signing` it leaves its end for the one that acts on it.
     pub fn is_signing(&self) -> bool {
         self.signing.is_some()
@@ -1390,6 +1459,19 @@ impl Sync {
             self.start(lib, || ());
         }
     }
+}
+
+/// The playlists are not in what the devices share.
+pub const NOT_ALONG: &str = "Your playlist isn't in the sync yet. On your other device, go to Settings, Backup and sync, and turn on “Include playlist logins”. Choose “Sync now” there, then try again here";
+
+/// The shared files as they are in the Drive, still encrypted.
+fn shared_there(access: &str) -> Result<Vec<Vec<u8>>, String> {
+    let drive = Drive::open(access)?;
+    let names = drive.files()?.0;
+    if names.is_empty() {
+        return Err("There is no IPanaTV sync in this Google Drive. Turn on Backup and sync on your other device first".into());
+    }
+    names.iter().map(|id| drive.read(id)).collect()
 }
 
 /// Marks that these are known to the sync from now on.

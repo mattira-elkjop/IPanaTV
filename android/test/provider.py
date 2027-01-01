@@ -8,6 +8,7 @@ import http.server, json, os, re, select, subprocess, sys, threading, time
 from urllib.parse import parse_qsl
 
 PORT = 8099
+polls = []
 # How the emulator calls the computer that it runs on. An address of the TV itself would mean a recording.
 HOST = f'http://10.0.2.2:{PORT}'
 # The squares have room for 1023.
@@ -90,10 +91,31 @@ class Provider(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body[a:])
 
+    def do_POST(self):
+        """A made-up Google: the code is allowed once it was asked for twice."""
+        path = self.path.split('?')[0]
+        seen.append((time.time(), path))
+        sent = self.rfile.read(int(self.headers.get('Content-Length', 0)))
+        if path == '/google/device/code':
+            answer = {'device_code': 'd', 'user_code': 'ABCD-EFGH', 'verification_url': 'https://www.google.com/device', 'expires_in': 600, 'interval': 1}
+        elif path == '/google/token' and b'device_code=d' in sent:
+            polls.append(1)
+            answer = {'refresh_token': 'lasting'} if len(polls) > 5 else {'error': 'authorization_pending'}
+        else:
+            answer = {'access_token': 'for-now'}
+        self.answer(json.dumps(answer).encode())
+
+    do_PATCH = do_POST
+
     def do_GET(self):
         path = self.path.split('?')[0]
         seen.append((time.time(), path))
         try:
+            if path == '/google/drive/v3/files':
+                return self.answer(json.dumps({'files': [{'id': 'one'}]}).encode())
+            if path == '/google/drive/v3/files/one':
+                # What the example `backup` of the core has made, with the password "a good password".
+                return self.answer(open(f'{os.path.dirname(os.path.abspath(__file__))}/shared.sync', 'rb').read())
             if path == '/list.m3u':
                 self.answer(playlist())
             elif path == '/catchup.m3u':

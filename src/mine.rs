@@ -35,6 +35,8 @@ pub enum Ask {
     Backup,
     Restore,
     Sync(Place),
+    /// The one of the other devices, to get the playlists from them.
+    Get,
     /// A new password, because the old one is forgotten.
     Anew,
     /// A better one than now, because this is to go along too.
@@ -297,6 +299,7 @@ impl App {
             Ask::Backup => ("Save a backup", "One encrypted file with your favourites, categories, watch history and settings. It works on every device with IPanaTV. Write the password down: it can't be recovered.", "At least 8 characters, or 12 with logins", "Save as…"),
             Ask::Restore => ("Restore a backup", "Adds what is missing here. What you have watched since the backup is kept.", "Backup password", "Choose the file…"),
             Ask::Sync(_) => ("Sync password", "At least 8 characters, or 12 with logins. Use the same one on all your devices. It encrypts everything before it leaves this computer. Write it down: it can't be recovered.", "The password", "Turn it on"),
+            Ask::Get => ("Your sync password", "The one that you chose for Backup and sync on your other device. Your playlist, favourites and watch history come from there.", "The password", "Get it"),
             Ask::Anew => ("New sync password", "The synced data is replaced with this computer's. Enter the new password on your other devices too, and theirs is added.", "The new password", "Start over"),
             Ask::Longer(_) => ("A longer sync password", "Logins need at least 12 characters. Four random words are a good password. Write it down, and enter it on your other devices too.", "The new password", "Change it"),
         };
@@ -414,6 +417,19 @@ impl App {
                 return Err(format!("With logins, a password needs at least {} characters, not all alike. If your other devices already use this one, untick the logins for now.", sync::LONG));
             }
             Ask::Sync(place) => self.sync.turn_on(&mut self.lib, place.clone(), &d.text, d.logins)?,
+            Ask::Get => {
+                match self.sync.get(&mut self.lib, &d.text, false) {
+                    Err(e) if e == sync::NOT_ALONG => {
+                        self.sync.stop_looking();
+                        self.status = format!("{e}.");
+                        return Ok(true);
+                    }
+                    done => done?,
+                }
+                self.dress();
+                self.activate("", false);
+                self.status = "Your playlist is here. What you watch is now shared with your other devices.".into();
+            }
             Ask::Anew => self.sync.begin_anew(&d.text)?,
             Ask::Longer(part) => self.sync.include_with(*part, &d.text)?,
             Ask::Channel(_) | Ask::Programme(_) => {}
@@ -535,7 +551,9 @@ impl App {
         let look = self.look;
         if let Step::Done(_) = step {
             // Already on: it only needed a new sign-in.
-            if !self.sync.on() {
+            if self.getting {
+                self.look_there(ctx);
+            } else if !self.sync.on() {
                 self.ask(Ask::Sync(Place::Drive));
             }
             return;
@@ -567,14 +585,39 @@ impl App {
         });
         if modal.inner || modal.should_close() {
             self.sync.stop_signing();
+            self.getting = false;
         }
         ctx.request_repaint_after(Duration::from_secs(1));
+    }
+
+    /// Gets the playlists from what the user's other devices share, for one without any.
+    pub(crate) fn get_shared(&mut self, ctx: &egui::Context) {
+        if self.sync.signed_in() {
+            return self.look_there(ctx);
+        }
+        self.getting = true;
+        let ctx = ctx.clone();
+        self.sync.sign_in(move || ctx.request_repaint());
+    }
+    fn look_there(&mut self, ctx: &egui::Context) {
+        self.getting = false;
+        self.status = "Looking for your playlist…".into();
+        let ctx = ctx.clone();
+        self.sync.look(move || ctx.request_repaint());
     }
 
     // --- what comes by itself ---
 
     /// Shares with the other devices when it is time, and takes in what they did.
     pub(crate) fn keep_in_step(&mut self) {
+        match self.sync.looked() {
+            Some(Ok(())) => {
+                self.status.clear();
+                self.ask(Ask::Get);
+            }
+            Some(Err(e)) => self.status = format!("{e}."),
+            None => {}
+        }
         let change = self.sync.take(&mut self.lib);
         if let Some(told) = self.sync.told() {
             self.status = format!("{told}.");

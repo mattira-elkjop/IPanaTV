@@ -236,7 +236,7 @@ thread_local!(static SHUT: std::cell::Cell<bool> = const { std::cell::Cell::new(
 
 /// Parts that need a data folder of their own, each in a process of its own so that they need not wait
 /// for each other. They wait a lot, because they record in real time.
-const APART: [&str; 6] = ["found_elsewhere", "passwords", "records", "records_far_away", "plans", "pauses"];
+const APART: [&str; 7] = ["found_elsewhere", "passwords", "drive", "records", "records_far_away", "plans", "pauses"];
 
 #[test]
 fn recordings_and_plans() {
@@ -274,6 +274,7 @@ fn apart() {
         }
         "found_elsewhere" => newer::recordings_of_other_devices(),
         "passwords" => newer::passwords_for_the_sync(),
+        "drive" => a_drive_between_devices(),
         other => panic!("{other}"),
     }
     std::fs::remove_dir_all(dir).unwrap();
@@ -379,7 +380,6 @@ fn storage_is_encrypted() {
     a_tv_with_a_pin_and_the_past();
     categories_have_their_place();
     devices_share_what_was_done(&dir);
-    a_drive_between_devices();
     // Tampering is noticed.
     let file = m3u("").playlist_file();
     let mut b = std::fs::read(&file).unwrap();
@@ -3470,6 +3470,61 @@ fn a_drive_between_devices() {
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
+    // A new device without a playlist gets everything from there.
+    let look = |new: &mut crate::tv::Tv| {
+        if new.get_shared() {
+            while !matches!(new.signing(), Some(Step::Done(_))) {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+        for _ in 0..500 {
+            if let Some(found) = new.looked() {
+                return found;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("nothing was told")
+    };
+    let empty = crate::tv::Tv::default;
+    let mut new = empty();
+    assert_eq!((look(&mut new), new.is_getting()), (Ok(()), true));
+    assert_eq!((new.locks("a good password").len(), new.locks("another one").len()), (0, 1), "one is known in this process");
+    assert!(new.answer("another one", 0).unwrap_err().starts_with("Wrong password") && !new.sync.on());
+    // The logins were taken back before.
+    assert_eq!(new.answer("a good password", 0), Err(crate::sync::NOT_ALONG.into()));
+    assert!(!new.sync.on() && new.lib.settings.accounts.is_empty());
+    // The user turns them on there, and answers once more.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    b.set_logins(true);
+    synced(&mut b, &mut pc);
+    assert_eq!(new.answer("a good password", 0), Ok(crate::tv::Then::Begin));
+    let has = &new.lib.settings.accounts;
+    assert_eq!((has.len(), has[0].user.as_str(), has[0].password.as_str()), (1, "u", "p"));
+    assert!(new.sync.on() && new.sync.logins() && !new.is_getting());
+    // It is saved, and the history comes along.
+    new = Default::default();
+    assert!(new.open().is_some() && new.sync.on());
+    synced(&mut new.sync, &mut new.lib);
+    assert_eq!((new.sync.problem(), position(&new.lib, "series/1")), ("", Some(200_000)));
+    // Nothing is there, as with the wrong Google account: it says so, and lets the user choose another.
+    let kept = std::mem::take(&mut *files.lock().unwrap());
+    new = empty();
+    assert!(look(&mut new).unwrap_err().starts_with("There is no IPanaTV sync") && !new.sync.signed_in() && !new.is_getting());
+    assert!(files.lock().unwrap().is_empty(), "something was written");
+    *files.lock().unwrap() = kept;
+    // The app is closed while the user is on Google's page: the same page comes again.
+    new = empty();
+    assert!(new.get_shared());
+    while !matches!(new.signing(), Some(Step::Code { .. })) {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    drop(new);
+    new = Default::default();
+    new.open();
+    assert!(new.is_getting() && new.sync.is_signing() && !new.is_resumed());
+    new.stop_signing();
+    assert!(!new.is_getting() && !Sync::load().is_signing());
+    b.turn_on(&mut pc, Place::Drive, "a good password", false).unwrap();
     // Opened again it is still on. Without access it says so, and nothing is lost.
     let mut again = Sync::load();
     assert!(again.on() && again.signed_in());

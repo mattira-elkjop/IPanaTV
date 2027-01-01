@@ -74,6 +74,9 @@ pub struct Waits {
     until: i64,
     /// The password for the sync, which was asked for first.
     pub password: String,
+    /// It is for getting the playlists, so the password is asked for afterwards.
+    #[serde(default)]
+    pub get: bool,
 }
 
 impl Waits {
@@ -168,7 +171,7 @@ impl Asking {
         // sign-in in the end ("invalid_request").
         let link = whole.unwrap_or_else(|| format!("{}{page}", if page.contains("://") { "" } else { "https://" }));
         let lasts = v["expires_in"].as_u64().unwrap_or(900).min(3600);
-        *open.lock().unwrap() = Some(Waits { device: device.clone(), until: crate::now() + lasts as i64, password: String::new() });
+        *open.lock().unwrap() = Some(Waits { device: device.clone(), until: crate::now() + lasts as i64, ..Default::default() });
         tell(Step::Code { code, page, link });
         let pause = Duration::from_secs(v["interval"].as_u64().unwrap_or(5).clamp(1, 60));
         let now = Instant::now();

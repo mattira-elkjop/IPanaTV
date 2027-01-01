@@ -5,7 +5,6 @@ Everything must keep to the rules in `CLAUDE.md`: private, light, and with nothi
 
 ## Everyday use
 - **A shorter menu while something plays on a TV**, asked for by the owner in January 2027 and waiting for a yes to the mockup. Holding OK opens one row of buttons under the picture, with what is used most, each showing its state. Its choices open above it. "More" has the rest in groups: channel settings, playback, and where to go. The same row as the one that Down opens in films
-- **Getting the playlist from the sync on a new device**, asked for by the owner in January 2027. On the first page: sign in to Google, enter the sync password, and the playlists come with the history. Only for those who ticked that logins go along. If they did not, the page says where to tick it. Built already: the sign-in with a code, and adding a playlist that came with its login. To do: the sync before there is a playlist, and the key of the password beside the screen on Samsung TVs
 - **Reminders while the app is closed**: now they come only while it is open
 - **Recording to cloud drives, and every episode of a series**: see [the plan](#plan-for-recording). Recording at once and planned, to a folder, USB drive or network share, is built
 

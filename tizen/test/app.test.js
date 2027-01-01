@@ -50,6 +50,8 @@ function guide() {
   return all + '</tv>';
 }
 const types = { html: 'text/html', js: 'text/javascript', css: 'text/css', wasm: 'application/wasm', json: 'application/json', png: 'image/png' };
+const asks = [];
+let cloud = null;
 const server = http.createServer((q, a) => {
   const url = q.url.split('?')[0], port = server.address().port;
   const give = (type, body) => { a.writeHead(200, { 'Content-Type': type, 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' }); a.end(body); };
@@ -76,6 +78,20 @@ const server = http.createServer((q, a) => {
     // The second has none, and the address of the third is gone at first.
     const found = JSON.stringify({ query: { pages: film === 2 ? [] : [{ index: 1, title: 'Lone ' + film, description: '201' + film + ' film', thumbnail: { source: base + (film === 3 && !moved ? 'gone' : 'logo') + '.svg?' + film }, extract: 'About it.' }] } });
     return void setTimeout(() => give(types.json, found), drag);
+  }
+  // A made-up Google: the code is allowed once it was asked for twice. `cloud` is the shared file, if there is one.
+  if (url.startsWith('/google/')) {
+    let body = '';
+    q.on('data', (d) => body += d);
+    return q.on('end', () => {
+      asks.push(q.method + ' ' + url.slice(7));
+      if (url.endsWith('/device/code')) return give(types.json, JSON.stringify({ device_code: 'd', user_code: 'ABCD-EFGH', verification_url: 'https://www.google.com/device', expires_in: 600, interval: 1 }));
+      if (url.endsWith('/token') && /device_code=d/.test(body)) return give(types.json, asks.filter((u) => u.endsWith('/token')).length < 2 ? '{"error":"authorization_pending"}' : '{"refresh_token":"lasting"}');
+      if (url.endsWith('/token')) return give(types.json, '{"access_token":"for-now"}');
+      if (q.method === 'GET' && /alt=media/.test(q.url)) return give('application/octet-stream', cloud);
+      if (q.method === 'GET') return give(types.json, JSON.stringify({ files: cloud ? [{ id: 'one' }] : [] }));
+      give(types.json, '{}');
+    });
   }
   if (url === '/latest.json') { if (newest) return give(types.json, JSON.stringify(newest)); a.writeHead(404); return a.end(); }
   if (url === '/update.bin') {
@@ -130,7 +146,7 @@ function served(name, bytes) {
   if (name === 'starter.js') s = s.replace(/KEY = '.*?'/, "KEY = '" + publicKey.export({ format: 'der', type: 'spki' }).toString('base64') + "'").replace('waited >= 60', 'waited >= ' + patience);
   if (name === 'core.js' && shut) s = swapped(s, 't.oncomplete = then;', 't.abort();');
   // The public databases are made up too.
-  if (name === 'core.js') s = s.replace('x.open(how, url, !waits);', 'x.open(how, url.replace("https://en.wikipedia.org", "' + base + 'wiki"), !waits);');
+  if (name === 'core.js') s = s.replace('x.open(how, url, !waits);', 'x.open(how, url.replace("https://en.wikipedia.org", "' + base + 'wiki").replace(/^https:..(oauth2|www).googleapis.com/, "' + base + 'google"), !waits);');
   if (name === 'app.js') s = s.replace('https://raw.githubusercontent.com/mattira-elkjop/IPanaTV/main/tizen/latest.json', '/latest.json').replace('var due = 0', 'window.look = function () { due = 0; lookForUpdate(); }; var due = 0').replace('    lookForUpdate();\n    // Told once.', '').replace('}, 15000);\n', '}, 1000);\n');
   return Buffer.from(s);
 }
@@ -786,22 +802,32 @@ test('a provider that is gone leaves the earlier list', async () => {
 });
 
 // The backup comes from the same code as in the phone app, built for this computer.
-test('a new TV gets the playlist and the history from the phone', async () => {
+// What another device has saved with its logins, encrypted. A backup and the shared file are the same.
+function shared() {
   const file = path.join(require('os').tmpdir(), 'ipanatv-' + process.pid + '.backup');
   require('child_process').execFileSync('cargo', ['run', '-q', '--locked', '-p', 'ipanatv-core', '--example', 'backup', '--', base + 'playlist/u/p/m3u_plus', 'movie/107', file], { cwd: path.resolve(__dirname, '../..'), stdio: 'inherit' });
   const bytes = fs.readFileSync(file);
   fs.unlinkSync(file);
+  return bytes;
+}
+// As on a TV where the app was just installed.
+async function anew() {
+  await away();
+  await sleep(500);
+  await page.run('localStorage.clear();new Promise(function(d,b){var r=indexedDB.deleteDatabase("ipanatv");r.onsuccess=function(){d(1)};r.onerror=r.onblocked=function(){b("no")}})');
+  await open();
+  await see('Your playlist', 30);
+}
+
+test('a new TV gets the playlist and the history from the phone', async () => {
+  const bytes = shared();
   const phone = http.createServer((q, a) => {
     if (q.url !== '/4321/IPanaTV.backup') { a.writeHead(404); return a.end(); }
     a.writeHead(200, { 'Access-Control-Allow-Origin': '*' });
     a.end(bytes);
   });
   for (let port = 8080; !phone.listening; port++) await new Promise((done, no) => { phone.once('error', port < 8098 ? done : no); phone.listen(port, '127.0.0.1', done); });
-  await away();
-  await sleep(500);
-  await page.run('localStorage.clear();new Promise(function(d,b){var r=indexedDB.deleteDatabase("ipanatv");r.onsuccess=function(){d(1)};r.onerror=r.onblocked=function(){b("no")}})');
-  await open();
-  await see('Your playlist', 30);
+  await anew();
   await keys(DOWN, DOWN, DOWN, DOWN, DOWN);
   await key(OK);
   await see('Then enter the number');
@@ -814,6 +840,31 @@ test('a new TV gets the playlist and the history from the phone', async () => {
   phone.close();
   await see('Wrong password', 20);
   await shot('from-phone-password');
+  await typeOver('a good password');
+  await keys(DOWN, OK);
+  await resumes();
+});
+
+test('a new TV gets the playlist and the history from Google Drive', async () => {
+  const bytes = shared();
+  await anew();
+  await keys(DOWN, DOWN, DOWN, DOWN, DOWN, DOWN);
+  await shot('from-drive');
+  // There is no sync in that account, and it says so.
+  await key(OK);
+  await see('ABCD-EFGH');
+  await shot('from-drive-code');
+  await see('There is no IPanaTV sync', 20);
+  assert(!asks.some((a) => /^(PATCH|DELETE)|upload/.test(a)), 'something was written: ' + asks);
+  await shot('from-drive-nothing');
+  cloud = bytes;
+  asks.length = 0;
+  await key(OK);
+  await see('Your sync password', 20);
+  await typeOver('a wrong password');
+  await keys(DOWN, OK);
+  await see('Wrong password', 20);
+  await shot('from-drive-password');
   await typeOver('a good password');
   await keys(DOWN, OK);
   await resumes();

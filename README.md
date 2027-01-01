@@ -53,7 +53,7 @@ It sends the app over your home network, so nothing is typed or downloaded on th
 
 Amazon's newest sticks (Fire TV Stick 4K Select, and Fire TV Stick HD from 2026) take no apps from outside Amazon's store. IPanaTV hasn't been tried on the older ones.
 
-Your playlist needs no typing on the TV: scan the QR code that the app shows with any phone.
+Your playlist needs no typing on the TV: scan the QR code that the app shows with any phone. Or choose **Get it from Google Drive**, if another device of yours already shares its playlist logins through Backup and sync.
 
 ### Samsung TV
 IPanaTV on Windows, or on an Android phone or tablet, puts the app on the TV. You need a free Samsung account, and both have to be in the same network. On Windows open **Settings**, **Install on a TV**. On the phone open **Settings**, **Samsung TV**. Then follow the three steps. One device can do that for several TVs.

@@ -1431,6 +1431,28 @@ export! {
 }
 
 export! {
+    /// Gets the playlists from the user's other devices: 0 not in this build, 1 `signing` tells how the sign-in
+    /// goes, 2 `looked` tells how it goes.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_getShared(_env) -> jint, or 0, {
+        if !ipanatv_core::drive::possible() { 0 } else if with(|tv| tv.get_shared()) { 1 } else { 2 }
+    }
+}
+
+export! {
+    /// Whether a sign-in for that is open, maybe from before the app was closed.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_getting(_env) -> jboolean, or 0, {
+        with(|tv| tv.is_getting() && tv.sync.is_signing()) as jboolean
+    }
+}
+
+export! {
+    /// Nothing as long as it is looked for, "ask" when `question` asks for the password, or what is wrong.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_looked(env) -> jstring, or NOTHING, {
+        give(&env, &with(|tv| tv.looked()).map_or(String::new(), |r| r.map_or_else(|e| e, |_| "ask".into())))
+    }
+}
+
+export! {
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_stopSigning(_env) -> (), or (), {
         with(|tv| tv.stop_signing());
     }
