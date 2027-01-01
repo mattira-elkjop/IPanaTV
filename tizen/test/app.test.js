@@ -859,7 +859,7 @@ test('a new TV gets the playlist and the history from Google Drive', async () =>
   await see('ABCD-EFGH');
   await shot('from-drive-code');
   await see('There is no IPanaTV sync', 20);
-  assert(!asks.some((a) => /^(PATCH|DELETE)|upload/.test(a)), 'something was written: ' + asks);
+  if (asks.some((a) => /^(PATCH|DELETE)|upload/.test(a))) throw new Error('something was written: ' + asks);
   await shot('from-drive-nothing');
   cloud = bytes;
   asks.length = 0;
