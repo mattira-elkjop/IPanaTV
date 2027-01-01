@@ -887,9 +887,17 @@ def test_touch_real_android():
     if 'CORE_TESTS' not in os.environ:
         return 'The tests of the core are not here'
     sh('settings put global development_settings_enabled 1')
+    sh(f'am force-stop {APP}; input keyevent 3')
     # Waiting for it, with -W, lasts for ever.
-    sh('am start -a android.settings.APPLICATION_DEVELOPMENT_SETTINGS')
-    time.sleep(3)
+    for page in ('-a android.settings.APPLICATION_DEVELOPMENT_SETTINGS', '-a com.android.settings.APPLICATION_DEVELOPMENT_SETTINGS'):
+        say(sh(f'am start {page}').strip())
+        time.sleep(5)
+        front = ' '.join(re.findall(r'mCurrentFocus=.*', sh('dumpsys window')))
+        say(front)
+        if 'settings' in front:
+            break
+    else:
+        say(sh('logcat -d -t 400 | grep -E "ActivityTaskManager|ActivityManager|AndroidRuntime|ettings"')[-5000:])
     press('^Wireless debugging$', scroll=True)
     press('Use wireless debugging|^Off$')
     time.sleep(1)

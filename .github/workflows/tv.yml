@@ -108,7 +108,8 @@ jobs:
           # Makes the key that the emulator lets in.
           "$ANDROID_HOME/platform-tools/adb" start-server
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
-          nohup "$ANDROID_HOME/emulator/emulator" -avd tv -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -cores 4 -memory 3072 > emulator.log 2>&1 &
+          # Otherwise it takes the place of the pretend TV, which an installer looks for at 5555.
+          nohup "$ANDROID_HOME/emulator/emulator" -avd tv -port 5584 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -cores 4 -memory 3072 > emulator.log 2>&1 &
           export PATH="$PATH:$ANDROID_HOME/platform-tools"
           emulator=$!
           begun=$SECONDS
