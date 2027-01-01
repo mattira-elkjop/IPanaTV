@@ -350,8 +350,6 @@ def test_suggested_password():
     sh("input text 'eightlet'")
     keys(66, wait=1.5)
     see('needs at least 12 characters')
-    # The keyboard of Android may lie over it.
-    keys(BACK, wait=1)
     for _ in range(3):
         if re.search(r'^[a-z]+ [a-z]+ [a-z]+ [a-z]+$', look(), re.M):
             break
