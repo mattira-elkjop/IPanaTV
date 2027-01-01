@@ -289,7 +289,21 @@ def test_held_ok():
     keys(BACK, wait=1)
     hold(OK)
     see('Sleep timer', 5)
+    # Left and Back lead one menu back, to the same line. Only from the first one does Back leave the menu.
+    for _ in range(9):
+        if 'Sound: original' in look():
+            break
+        keys(LEFT, *[DOWN] * (_ and 1), RIGHT, wait=1)
+    for way in (LEFT, BACK):
+        see('Subtitles: original')
+        keys(RIGHT, wait=1)
+        see('0.1 s later')
+        keys(way, wait=1)
+    see('Subtitles: original')
     keys(BACK, wait=1)
+    see('Sleep timer')
+    keys(BACK, wait=1)
+    assert 'Sleep timer' not in look(), 'the menu is still open'
     # A short press is still one.
     sh(f'dumpsys activity provider {APP}/.Told hold=100')
     see('Hold OK for sound', 5)

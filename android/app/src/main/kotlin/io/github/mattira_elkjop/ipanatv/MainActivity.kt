@@ -2074,6 +2074,8 @@ class MainActivity : Activity(), Around {
     private var earlier: View? = null
     /** Opens the menu again that led to the next one, while a line of it is carried out. */
     private var from: (() -> Unit)? = null
+    /** Opens the menu that led to this one. */
+    private var behind: (() -> Unit)? = null
 
     /** What can be done with a title or a category, and below that the way to every place. */
     private fun openMenu(row: Row?, sideRow: Int, playing: Play? = null, line: Int = 0) {
@@ -2166,7 +2168,7 @@ class MainActivity : Activity(), Around {
         // Right goes where the arrow points, and left goes back.
         lines.edge = {
             if (it > 0) { if (all[lines.at].more) lines.press(lines.at) else closeMenu() }
-            else if (back != null) { closeMenu(); back() }
+            else if (back != null) goBehind()
         }
         lines.fill(all.size, if (line in 1 until all.size) line else all.indexOfFirst { it.on && it.icon != Icon.STAR_FULL || it.name.startsWith("✓") }.takeIf { it > 0 && (offers.isEmpty() || places.isEmpty()) } ?: 1)
         menu = FrameLayout(this).apply {
@@ -2179,12 +2181,21 @@ class MainActivity : Activity(), Around {
             }, FrameLayout.LayoutParams(room(if (all.any { it.name.length > 37 }) 640 else 360), MATCH_PARENT))
         }
         root.addView(menu, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        behind = back
         lines.requestFocus()
+    }
+
+    /** One menu back, or out of the first one. */
+    private fun goBehind() {
+        val back = behind
+        closeMenu()
+        back?.invoke()
     }
 
     private fun closeMenu() {
         val m = menu ?: return
         menu = null
+        behind = null
         val before = earlier
         earlier = null
         // First the focus, so that it does not jump somewhere else when the menu goes.
@@ -2406,7 +2417,14 @@ class MainActivity : Activity(), Around {
 
     override fun menu(play: Play) = openMenu(null, -1, play)
 
-    override fun choose(name: String, all: List<Entry>) = showMenu(name, all, listOf())
+    override fun choose(name: String, all: List<Entry>) = pick(name, all, 0, from)
+
+    /** A menu that can be opened again just as it is, by the one that it leads to. */
+    private fun pick(name: String, all: List<Entry>, line: Int, back: (() -> Unit)?) {
+        from = back
+        showMenu(name, all, listOf(), line) { pick(name, all, it, back) }
+        from = null
+    }
 
     override fun prefer(subtitles: Boolean, language: String) = work.execute { Core.prefer(subtitles, language) }
 
@@ -2602,7 +2620,7 @@ class MainActivity : Activity(), Around {
     @Deprecated("Newer versions of Android call it too, as long as nothing else is asked for")
     override fun onBackPressed() {
         when {
-            menu != null -> closeMenu()
+            menu != null -> goBehind()
             watching -> back(false)
             !built -> back?.invoke() ?: leave()
             touch -> goBack()

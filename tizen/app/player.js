@@ -1351,9 +1351,11 @@
     show();
   }
 
-  function openMenu(what, back) {
+  /** `out` opens the app's menu again that led here. */
+  function openMenu(what, back, out) {
     const m = what();
     m.back = back || null;
+    m.out = out || null;
     m.at = 0;
     m.entries.forEach(function (e, i) { if (e.on) m.at = i; });
     menu = m;
@@ -1452,9 +1454,11 @@
   }
 
   function menuBack() {
-    const back = menu.back;
+    const back = menu.back, out = menu.out;
     menu = null;
-    if (back) openMenu(back); else show();
+    if (back) return openMenu(back);
+    show();
+    if (out) out();
   }
 
   // What is over the picture
@@ -1849,7 +1853,7 @@
 
     /** What the menu offers while this plays. */
     entries: function () {
-      return more().entries.map(function (e) { return { name: e.name, more: !!e.more, press: function () { if (!p) return; if (e.more) return openMenu(e.more); e.press(); show(); } }; });
+      return more().entries.map(function (e) { return { name: e.name, more: !!e.more, press: function (out) { if (!p) return; if (e.more) return openMenu(e.more, null, out); e.press(); show(); } }; });
     },
 
     /** The details page as text. */

@@ -272,7 +272,17 @@ test('a number leads to its channel, and over the picture to the next one', asyn
   await see('Sleep timer: off');
   await see('Favourite');
   await shot('menu-playing');
+  // One menu back with Left and with Back, and only then out of it.
+  for (let n = 0; n < 9 && !(await page.run('(document.querySelector("#over .menu .on")||{}).innerText||""')).includes('Sleep timer'); n++) await key(DOWN);
+  for (const way of [LEFT, BACK]) {
+    await key(RIGHT);
+    await see('After 15 minutes');
+    await key(way);
+    await see('Favourite');
+    if (!(await page.run('document.querySelector("#over .menu .on").innerText')).includes('Sleep timer')) throw new Error('another line is chosen');
+  }
   await key(BACK);
+  await until('!document.querySelector("#over .menu")');
   // Left leads to the guide, and the channel goes on beside it.
   const before = await page.run('played.length');
   await key(LEFT);
@@ -310,6 +320,10 @@ test('right opens what has an arrow in the menu, and left goes back', async () =
   await key(LEFT);
   await see('About this programme');
   if (await line() !== into) throw new Error('back at "' + await line() + '" and not "' + into + '"');
+  await key(RIGHT);
+  await sleep(500);
+  await key(BACK);
+  await see('About this programme');
   await key(UP);
   await key(BACK);
   await on('Channel 3');

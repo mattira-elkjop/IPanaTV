@@ -1,5 +1,12 @@
 # Changes
 
+## 1.31.1
+
+On TVs, phones and tablets:
+- **Back goes one menu back**, and closes only the first one. Before, it closed all of them at once
+- On Samsung TVs, left now goes back from Subtitles, Sound, Picture and Sleep timer too. It closed the menu there
+- From the delay of sound or subtitles, both lead back to the one before it
+
 ## 1.31.0
 
 On all devices:

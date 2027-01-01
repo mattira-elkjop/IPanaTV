@@ -882,14 +882,15 @@
       press: function (n) {
         close();
         from = again ? function () { again(n); } : back;
-        all[n].press();
+        all[n].press(from);
         from = null;
       },
       // Right goes where the arrow points, and left goes back.
       edge: function (way) {
-        if (way > 0) { if (all[lines.at].more) lines.press(lines.at); else close(); } else if (back) { close(); back(); }
+        if (way > 0) { if (all[lines.at].more) lines.press(lines.at); else close(); } else if (back) lines.behind();
       },
     });
+    if (back) lines.behind = function () { close(); back(); };
     over(lines, el('div', 'menu' + (all.some(function (o) { return o.name.length > 37; }) ? ' wide' : ''), '', box));
     var lit = -1;
     if (!offers.length || !ways.length) all.forEach(function (o, n) { if (lit < 0 && (o.on && o.icon !== 'starFull' || /^✓/.test(o.name))) lit = n; });
@@ -1736,7 +1737,7 @@
 
   function back() {
     if (focused && focused.typing && focused.typing()) { focused.blur(); focused.draw(); return; }
-    if (menu) return barred ? leave() : close();
+    if (menu) return barred ? leave() : menu.behind ? menu.behind() : close();
     if (!built) return focused && focused.cancel ? focused.cancel() : leave();
     if (side.carry) return side.carry(0);
     if (settings) return focused === rail ? leave() : focus(focused === side ? rail : side);
