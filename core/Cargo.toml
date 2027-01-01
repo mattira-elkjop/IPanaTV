@@ -33,5 +33,5 @@ libc = "0.2"
 ureq = { version = "3.6.1", default-features = false, features = ["rustls", "gzip"] }
 # What `ureq` brings already, for the connection to an Android TV.
 aws-lc-rs = { version = "1.20", default-features = false, features = ["aws-lc-sys"] }
-aws-lc-sys = "0.48"
+aws-lc-sys = { version = "0.48", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
