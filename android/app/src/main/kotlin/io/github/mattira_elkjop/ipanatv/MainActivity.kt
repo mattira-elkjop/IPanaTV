@@ -2057,7 +2057,7 @@ class MainActivity : Activity(), Around {
     private class Line(val name: String, val value: String = "", val help: String = "", val more: String = "", val press: (() -> Unit)? = null)
 
     private fun openSettings(at: Int = 0, focus: Boolean = true) {
-        later({ keepIn(); Core.settings().map { fields(it) } to Core.status() }) { (all, now) ->
+        later({ keepIn(); Triple(Core.settings().map { fields(it) }, Core.status(), Core.tallied()) }) { (all, now, vlc) ->
             if (!built) return@later
             // What the bottom line says depends on them too.
             said = said.toMutableList().also { it[1] = now[1]; it[2] = now[2] }
@@ -2076,6 +2076,7 @@ class MainActivity : Activity(), Around {
                 ),
                 "About" to listOfNotNull(
                     if (new == null) Line("Check for updates now", updates.note) { updates.check(true) } else Line("Install IPanaTV ${new.name}", updates.note) { updates.install() },
+                    Line("VLC, the second player", vlc[0], "It takes over what the usual player can't play. OK shows when and why.") { showMenu("VLC, the second player", vlc.drop(1).map { Entry(it) {} }.ifEmpty { listOf(Entry("Nothing played yet") {}) }, listOf()) },
                     Line("Open source licences") { licences() },
                     Line("", about()),
                 ) + closed().map { Line("", "Closed by Android $it") },
@@ -2259,6 +2260,8 @@ class MainActivity : Activity(), Around {
         telling = text
         status.invalidate()
     }
+
+    override fun tally(what: Int, live: Boolean, text: String) = work.execute { Core.tally(what, live, text) }
 
     override fun menu(play: Play) = openMenu(null, -1, play)
 

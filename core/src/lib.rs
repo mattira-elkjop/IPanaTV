@@ -35,6 +35,7 @@ pub mod skip;
 pub mod store;
 pub mod stream;
 pub mod sync;
+pub mod takeover;
 #[cfg(test)]
 mod tests;
 pub mod themes;

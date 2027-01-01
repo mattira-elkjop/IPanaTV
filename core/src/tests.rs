@@ -277,6 +277,35 @@ fn apart() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+fn the_second_engine_is_counted(dir: &std::path::Path) {
+    use crate::takeover::{End, begins, chosen, ended, takes_over, told};
+    assert_eq!(told(), ["nothing played yet"]);
+    begins();
+    begins();
+    assert_eq!(told()[0], "not needed in 2 plays");
+    // A channel that is gone is no reason to keep it.
+    takes_over(true, "no answer");
+    ended(End::Failed, "");
+    assert_eq!(told()[0], "not needed in 2 plays");
+    assert!(told().iter().any(|l| l == "It could play 0, and not 1"));
+    // One that plays when it is tried again is, and counts once.
+    ended(End::Played, "1080p");
+    ended(End::Played, "1080p");
+    ended(End::Failed, "");
+    assert_eq!(told()[0], "needed once in 2 plays");
+    assert!(told().iter().any(|l| l == "It could play 1, and not 0") && told().last().unwrap().ends_with("VLC played it: 1080p"));
+    chosen();
+    assert!(told().iter().any(|l| l == "Chosen by you: once"));
+    for _ in 0..30 {
+        takes_over(false, "no sound");
+    }
+    let all = told();
+    assert!(all.iter().any(|l| l == "Took over by itself: 31 times"));
+    assert_eq!(all.iter().filter(|l| l.ends_with("no sound")).count(), 20);
+    let bytes = std::fs::read(dir.join("takeovers")).unwrap();
+    assert!(!bytes.windows(8).any(|w| w == b"no sound"));
+}
+
 #[test]
 fn storage_is_encrypted() {
     keep_key();
@@ -310,6 +339,7 @@ fn storage_is_encrypted() {
     history_survives(&dir);
     tv_guide(&dir);
     saved_guides();
+    the_second_engine_is_counted(&dir);
     descriptions_from_the_provider();
     names_from_the_provider();
     a_library_goes_on_after_a_refresh();

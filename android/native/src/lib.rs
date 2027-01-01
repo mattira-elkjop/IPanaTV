@@ -1,6 +1,6 @@
 //! The core for the Android app: what `Core.kt` calls, and Android's safe for the key.
 #![cfg(target_os = "android")]
-use ipanatv_core::{accounts::{Account, Kind}, data::{self, Playlist}, drive::Step, finder, media::{Details, Flow, Help}, names::{self, Names}, net, phone::{Kind as Field, Phone}, portal, rates, recorder::Recorder, rewind::{self, Mode, Rewind}, schedule::Schedule, secret::{self, Closed, Keeper}, store, tv::{self, About, Deed, Offer, Place, Play, Soon, Then, Tv}, now};
+use ipanatv_core::{accounts::{Account, Kind}, data::{self, Playlist}, drive::Step, finder, media::{Details, Flow, Help}, names::{self, Names}, net, phone::{Kind as Field, Phone}, portal, rates, recorder::Recorder, rewind::{self, Mode, Rewind}, schedule::Schedule, secret::{self, Closed, Keeper}, store, takeover, tv::{self, About, Deed, Offer, Place, Play, Soon, Then, Tv}, now};
 use jni::objects::{GlobalRef, JByteArray, JClass, JFloatArray, JLongArray, JObject, JObjectArray, JString, JValue};
 use jni::sys::{jboolean, jbyteArray, jfloat, jint, jintArray, jlong, jobjectArray, jstring};
 use jni::{JNIEnv, JavaVM};
@@ -872,6 +872,28 @@ export! {
             _ => flow.lost(now),
         }
         0
+    }
+}
+
+export! {
+    /// Counts how often VLC was needed. 0: something begins to play. 1: VLC takes over by itself, because
+    /// of this. 2: the user chose VLC. 3: VLC plays what it took over, described so. 4: it can't either.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_tally(env, what: jint, live: jboolean, why: JString) -> (), or (), {
+        let words = text(&mut env, &why);
+        match what {
+            0 => takeover::begins(),
+            1 => takeover::takes_over(live != 0, &words),
+            2 => takeover::chosen(),
+            3 => takeover::ended(takeover::End::Played, &words),
+            _ => takeover::ended(takeover::End::Failed, &words),
+        }
+    }
+}
+
+export! {
+    /// What was counted: a few words, and then the lines of the log.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_tallied(env) -> jobjectArray, or NOTHING, {
+        strings(&mut env, &takeover::told())
     }
 }
 

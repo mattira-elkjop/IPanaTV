@@ -30,6 +30,8 @@ fun clock(ms: Long): String {
 
 /** What the player needs from the app around it. */
 interface Around {
+    /** Counts how often VLC was needed, as `Core.tally`. */
+    fun tally(what: Int, live: Boolean, text: String = "")
     /** Writes down where something is being watched. */
     fun record(play: Play, position: Long, length: Long)
     fun step(play: Play, forward: Boolean)
@@ -125,6 +127,8 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
     private var fitted = false
     private var surface: SurfaceView? = null
     private var vlc = false
+    /** VLC took over by itself, and it is not clear yet whether it can play this. */
+    private var taken = false
     private var link = ""
     /** Whether channels can be paused, as `Around.pauses` tells. */
     private var pauses = 0
@@ -233,6 +237,8 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         lighter = null
         Core.flow(0, 0, 0, 0)
         vlc = false
+        taken = false
+        around.tally(0, p.live)
         paused = false
         holding = false
         steering = false
@@ -480,7 +486,15 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         val lost = e is Media3 && (e.lacking || e.blind || e.first == 0L && e.problem.isNotEmpty())
         if ((lost || e is Media3 && e.refuses) && !vlc && again == 0L) {
             vlc = true
+            taken = true
+            around.tally(1, p.live, if (e.blind) "sound, but no picture" else e.problem.ifEmpty { "no other speed with this sound" })
             return reopen()
+        }
+        if (taken && vlc && (e.problem.isNotEmpty() || e.ended && good == 0L)) around.tally(4, p.live)
+        // Long enough to know what it is, and that it goes on.
+        if (taken && vlc && good > 0 && time - good > 6000) {
+            taken = false
+            around.tally(3, p.live, e.about())
         }
         if (e.problem.isNotEmpty() || e.ended) return broken(p, e)
         if (e.first == 0L) return
@@ -654,6 +668,20 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
 
     private var held = false
 
+    /** OK has been down for long. Not every remote control repeats the key, so the time decides. */
+    private val longer = Runnable {
+        val p = play
+        if (p != null && !held && isFocused) {
+            held = true
+            around.menu(p)
+        }
+    }
+
+    override fun onFocusChanged(gain: Boolean, direction: Int, before: android.graphics.Rect?) {
+        super.onFocusChanged(gain, direction, before)
+        if (!gain) main.removeCallbacks(longer)
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val down = event.action == KeyEvent.ACTION_DOWN
         val p = play ?: return super.dispatchKeyEvent(event)
@@ -675,13 +703,16 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         }
         when (event.keyCode) {
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> when {
-                down && event.repeatCount == 0 -> held = false
-                down && event.isLongPress -> {
-                    held = true
-                    around.menu(p)
+                down -> if (event.repeatCount == 0) {
+                    held = false
+                    main.removeCallbacks(longer)
+                    main.postDelayed(longer, android.view.ViewConfiguration.getLongPressTimeout().toLong())
+                } else if (event.isLongPress) longer.run()
+                else -> {
+                    main.removeCallbacks(longer)
+                    // One that was pressed before the player came is not for it.
+                    if (!held && !event.isCanceled && event.eventTime - event.downTime < 2000 && isFocused) press()
                 }
-                // One that was pressed before the player came is not for it.
-                !down && !held && event.eventTime - event.downTime < 2000 && isFocused -> press()
             }
             KeyEvent.KEYCODE_MENU -> if (!down) around.menu(p)
             KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> if (down) if (p.live && !moves(p, event.keyCode == KeyEvent.KEYCODE_MEDIA_REWIND)) { if (event.repeatCount == 0) around.channels() } else jump(-1, event.repeatCount)
@@ -955,6 +986,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             // Only VLC can do that.
             if (vlc || delays == 0L to 0L) tuned() else {
                 vlc = true
+                around.tally(2, play?.live == true)
                 tries = 0
                 reopen()
             }
@@ -984,7 +1016,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             if (e != null) Entry("Sound and subtitle delay", more = true) { chooseDelays() } else null,
             Entry("Sleep timer: " + if (sleepAtEnd) "when this ends" else if (sleep > 0) "in ${(sleep - now()) / 60_000 + 1} min" else "off", more = true) { chooseSleep() },
             // Each plays some things that the other can't, or misses a sound or subtitles.
-            if (e != null) Entry("Play it with ${if (vlc) "Media3" else "VLC"} instead") { tries = 0; vlc = !vlc; if (!vlc) delays = 0L to 0L; reopen() } else null,
+            if (e != null) Entry("Play it with ${if (vlc) "Media3" else "VLC"} instead") { tries = 0; vlc = !vlc; taken = false; if (vlc) around.tally(2, p.live); if (!vlc) delays = 0L to 0L; reopen() } else null,
             // One that has a base is a part of a programme, and its place would mean nothing.
             Entry("Play it in another app") { remember(); around.outside(p, link, if (p.live || p.past) 0 else position) },
             if (p.live) Entry("Back to the last channel") { around.lastChannel() } else null,
@@ -1230,7 +1262,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             }
             val about = e?.about() ?: ""
             val state = listOf(e?.name ?: "", about, if (first > 0) "first picture after ${first / 100 / 10.0} s" else "", memory).filter { it.isNotEmpty() }.joinToString("  ·  ")
-            val tell = say.ifEmpty { dozing }.ifEmpty { aired?.let { "${it.note}.  ◀ ▶ skip,  ▼ more" } ?: if (timed) "◀ ▶ skip,  OK pause,  ▼ more" else if (p.live && steering && pauses > 0) "OK pauses it" else "" }
+            val tell = say.ifEmpty { dozing }.ifEmpty { aired?.let { "${it.note}.  ◀ ▶ skip,  ▼ more" } ?: if (timed) "◀ ▶ skip,  OK pause,  ▼ more" else if (p.live) (if (steering && pauses > 0) "OK pauses it,  hold OK for more" else "Hold OK for sound, subtitles and picture") else "▼ more" }
             val said = if (tell.isEmpty()) 0f else look.text(c, side, y, width - 2 * side, tell, 16f, look.glow) + 24 * dp
             look.text(c, side + said, y, width - 2 * side - said, state, 13f, 0xFF85868A.toInt())
         }

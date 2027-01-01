@@ -276,6 +276,55 @@ def test_larger_buffer_sound():
     assert len(requests('/live/u/p/3.ts')) == 1, 'it connected again'
 
 
+def held(seconds=1.5):
+    """Holds OK on a real key, as a finger does. `input --longpress` marks the key itself, which a remote control may not."""
+    node = None
+    for line in sh('getevent -pl').splitlines():
+        if line.startswith('add device'):
+            node = line.split()[-1]
+        elif 'KEY_ENTER' in line:
+            break
+    else:
+        raise AssertionError('no device with an OK key')
+    sh(f'sendevent {node} 1 28 1; sendevent {node} 0 0 0; sleep {seconds}; sendevent {node} 1 28 0; sendevent {node} 0 0 0')
+    time.sleep(1)
+
+
+def test_held_ok():
+    channel(1)
+    plays()
+    held()
+    see('Sleep timer')
+    see('Sound and subtitle delay')
+    keys(BACK, wait=1)
+    # Only the press, which nothing repeats or marks.
+    if '--duration' in sh('input 2>&1; true'):
+        sh(f'input keyevent --duration 1500 {OK}')
+        time.sleep(1)
+        see('Sleep timer')
+        say('also without repeats')
+        keys(BACK, wait=1)
+    plays()
+
+
+def test_vlc_log():
+    """What About says of VLC."""
+    keys(BACK, wait=1)
+    keys(*[LEFT] * 4, *[DOWN] * 9, OK, wait=0.4)
+    see('Backup and sync')
+    keys(*[DOWN] * 12, RIGHT, wait=0.3)
+    see('VLC, the second player')
+    see('needed')
+    for _ in range(8):
+        # What the chosen line is for stands below the list.
+        if 'OK shows when and why' in look():
+            break
+        keys(DOWN, wait=0.5)
+    keys(OK, wait=1)
+    see('Took over by itself')
+    keys(BACK, wait=1)
+
+
 def test_lighter_version():
     if slow():
         return 'skipped: this emulator is too slow for it'
@@ -784,7 +833,7 @@ TOUCH = [test_touch_playlist, test_touch_channel, test_touch_lists, test_touch_f
 
 TESTS = [
     test_playlist, test_channel, test_other_channel, test_broken_connection, test_silent_provider,
-    test_larger_buffer_picture, test_larger_buffer_sound, test_lighter_version, test_film_resumes, test_update_keeps_the_place,
+    test_larger_buffer_picture, test_larger_buffer_sound, test_lighter_version, test_held_ok, test_vlc_log, test_film_resumes, test_update_keeps_the_place,
 ]
 # These play for the longest.
 PAUSE = [test_pause_and_rewind, test_pause_only]

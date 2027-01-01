@@ -1,5 +1,12 @@
 # Changes
 
+## 1.28.1
+
+On Android TVs, phones and tablets:
+- Fixed: **holding OK while something plays** opens the menu with sound, subtitles, picture and the sleep timer with every remote control. With some nothing happened
+- **The bar over the picture tells how to get there**: hold OK on a channel, or press down in a film
+- **Settings**, **About** tells how often VLC, the second player, was needed, when and why. It is saved encrypted on the device, without the names of what you watched
+
 ## 1.28.0
 
 On Samsung TVs. A TV with 1.26.0 or newer fetches this version by itself:

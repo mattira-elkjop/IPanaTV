@@ -137,6 +137,8 @@ object Core {
     external fun restore(bytes: ByteArray, key: String): String
 
     // The rest
+    external fun tally(what: Int, live: Boolean, text: String)
+    external fun tallied(): Array<String>
     external fun settings(): Array<String>
     external fun change(n: Int): IntArray
     external fun removal(): Array<String>
