@@ -706,7 +706,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
                 down -> if (event.repeatCount == 0) {
                     held = false
                     main.removeCallbacks(longer)
-                    main.postDelayed(longer, android.view.ViewConfiguration.getLongPressTimeout().toLong())
+                    Unit
                 } else if (event.isLongPress) longer.run()
                 else -> {
                     main.removeCallbacks(longer)
