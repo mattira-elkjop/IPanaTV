@@ -340,7 +340,6 @@ fn storage_is_encrypted() {
     tv_guide(&dir);
     saved_guides();
     the_second_engine_is_counted(&dir);
-    #[cfg(unix)]
     crate::installer::tests::a_tv_gets_the_app(&dir);
     // It has a folder of its own, so it can go on beside the others.
     let beside = std::env::temp_dir().join(format!("ipanatv-samsung-{}", std::process::id()));
