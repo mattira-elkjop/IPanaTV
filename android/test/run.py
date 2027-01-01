@@ -366,8 +366,10 @@ def test_playlist_from_google_drive():
     sh("input text 'a%sgood%spassword'")
     keys(66)
     see('Steady One')
-    see('Continue')
     picture('the playlist is there')
+    # Half of it was watched on the other device.
+    at, _ = film()
+    assert 285 < at < 330, f'the film goes on at second {at}'
 
 
 def test_suggested_password():
