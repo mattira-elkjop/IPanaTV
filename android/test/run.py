@@ -1167,8 +1167,7 @@ def test_reminder_opens_the_app():
     keys(BACK, wait=1)
     keys(*[LEFT] * 4, END, OK, wait=0.6)
     see('Channels and guide')
-    keys(*[UP] * 12, wait=0.2)
-    keys(DOWN, DOWN, wait=0.6)
+    keys(TOP, DOWN, DOWN, wait=0.6)
     see('Reminders when closed')
     keys(RIGHT, *[DOWN] * 6, OK, wait=0.6)
     if int(sh('getprop ro.build.version.sdk')) >= 29:
