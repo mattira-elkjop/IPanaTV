@@ -1151,3 +1151,29 @@ pub fn recordings_of_other_devices() {
     assert_eq!(tv.recorder.list().iter().map(|r| &*r.title).collect::<Vec<_>>(), ["Film"]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A short password may stay in use, but nothing that others could do harm with is added under it.
+pub(super) fn passwords_for_the_sync() {
+    use crate::sync::{Extra, Place, will_do};
+    let words: Vec<String> = (0..50).map(|_| crate::secret::phrase()).collect();
+    for w in &words {
+        assert!(w.split(' ').count() == 4 && w.chars().all(|c| c.is_ascii_lowercase() || c == ' ') && will_do(w, true).is_ok(), "{w}");
+    }
+    assert!(words.iter().collect::<std::collections::HashSet<_>>().len() == 50);
+    for (password, plain, logins) in [("short", false, false), ("eightlet", true, false), ("111111111111", true, false), ("a good password", true, true)] {
+        assert_eq!((will_do(password, false).is_ok(), will_do(password, true).is_ok()), (plain, logins), "{password}");
+    }
+    let dir = std::env::temp_dir().join(format!("ipanatv-words-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut lib = Library::default();
+    let mut sync = crate::sync::Sync::default();
+    sync.turn_on(&mut lib, Place::Folder(dir.clone()), "eightlet", false).unwrap();
+    assert!(!sync.is_strong_enough() && !sync.logins());
+    assert!(sync.include_with(Extra::Logins, "eightle2").is_err() && !sync.logins());
+    sync.include_with(Extra::Logins, &words[0]).unwrap();
+    assert!(sync.logins() && sync.is_strong_enough() && sync.begin_anew("eightlet").is_err());
+    // Who had logins under a short one before goes on, and a device that joins them may too.
+    sync.turn_on(&mut lib, Place::Folder(dir.clone()), "eightlet", true).unwrap();
+    assert!(sync.is_strong_enough() && sync.logins());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

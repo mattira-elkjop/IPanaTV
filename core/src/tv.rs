@@ -17,9 +17,9 @@ use crate::{place, share};
 use crate::schedule::{self, State, Word};
 use crate::skip::{Chapter, Part, Skip};
 use crate::store::{self, Follow, LIVE_BUFFERS, RECORD_BEFORE, RECORD_MORE, REFRESH_HOURS, Reminder, SHIFT_MOST, SHIFT_STEP, Watched, refresh_name, shift_name};
-use crate::sync::{self, Change, Sync};
+use crate::sync::{self, Change, Extra, Sync};
 use crate::themes::{Colours, CONTRASTS, THEMES};
-use crate::{now, shows, subscription, when};
+use crate::{now, secret, shows, subscription, when};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -113,6 +113,8 @@ enum Asked {
     Sync,
     /// A new password, because the old one is forgotten.
     Anew,
+    /// A better one than now, because this is to go along too.
+    Longer(Extra),
     /// With the playlists' logins, or without.
     Backup(bool),
     Restore,
@@ -135,6 +137,8 @@ pub struct Question {
     pub fields: &'static [&'static str],
     /// What was typed before and did not work, a line for each.
     pub typed: String,
+    /// What a button can fill in, if a new password is asked for.
+    pub suggested: String,
 }
 
 /// What a title is about, or what a channel shows.
@@ -305,11 +309,8 @@ pub enum Deed {
     /// The same for an episode, from where it was left.
     Go(usize),
     SyncNow,
-    SyncLogins(bool),
-
-    /// With the folder in the network and its login, or without.
-    SyncShare(bool),
-    SyncTvKey(bool),
+    /// With this in what the devices share, or without.
+    SyncPart(Extra, bool),
     /// The playlist of another device that is the one in use here.
     SyncSame(String),
     /// Goes back to this earlier copy.
@@ -485,9 +486,10 @@ fn question(asked: &Asked) -> Question {
         Asked::Channel(_) => ("Find the channel in the TV guide", "", false, false),
         Asked::Programme => ("Search the TV guide", "Searches all your channels.", false, false),
         Asked::Follow(_) => ("Words to follow", "Live channels with all of these words in their name are added to your favourites.", false, false),
-        Asked::Sync => ("Sync password", "At least 8 characters. Use the same one on all your devices. It encrypts everything, so Google can't read it. Write it down: it can't be recovered. Your logins are not included unless you turn that on later.", false, false),
+        Asked::Sync => ("Sync password", "At least 8 characters, or 12 if you want to include logins later. Use the same one on all your devices. It encrypts everything, so Google can't read it. Write it down: it can't be recovered. Your logins are not included unless you turn that on later.", false, false),
         Asked::Anew => ("New sync password", "The synced data is replaced with this device's. Enter the new password on your other devices too, and theirs is added.", false, false),
-        Asked::Backup(true) => ("Backup password", "At least 8 characters. The backup has your playlists with logins, favourites, categories and watch history. Write the password down: it can't be recovered.", false, false),
+        Asked::Longer(_) => ("A longer sync password", "Logins need at least 12 characters. Four random words are a good password. Write it down, and enter it on your other devices too.", false, false),
+        Asked::Backup(true) => ("Backup password", "At least 12 characters. The backup has your playlists with logins, favourites, categories and watch history. Write the password down: it can't be recovered.", false, false),
         Asked::Backup(false) => ("Backup password", "At least 8 characters. The backup has your favourites, categories and watch history, but no playlists or logins. Write the password down: it can't be recovered.", false, false),
         Asked::Restore => ("Backup password", "", false, true),
         Asked::Key(What::Tmdb) => ("Your own TMDB key", "Optional. Finds more covers, descriptions and age ratings. Make a free account at themoviedb.org, then copy the “API Key” from Settings, API. Leave it empty to remove it. This product uses the TMDB API but is not endorsed or certified by TMDB.", false, false),
@@ -495,7 +497,8 @@ fn question(asked: &Asked) -> Question {
         Asked::Key(_) => ("Your OMDb key", "Shows IMDb and Rotten Tomatoes scores. Choose FREE at omdbapi.com, then open the link in the e-mail you get. Only the titles you look at are sent to OMDb. Leave it empty to remove it.", false, false),
     };
     let fields: &[&str] = if *asked == Asked::Share { &["tAddress, such as nas or 192.168.1.20/video", "tUser name", "sPassword"] } else { &[] };
-    Question { title, text, digits, secret, fields, typed: String::new() }
+    let suggested = if matches!(asked, Asked::Sync | Asked::Anew | Asked::Longer(_) | Asked::Backup(_)) { secret::phrase() } else { String::new() };
+    Question { title, text, digits, secret, fields, typed: String::new(), suggested }
 }
 
 /// How a recording is doing, in a line.
@@ -2079,6 +2082,8 @@ impl Tv {
             Some(Asked::Call) => q.typed = self.lib.account.agent.clone(),
             Some(Asked::Rename(name)) => q.typed = name.clone(),
             Some(Asked::Series(key)) => q.typed = self.lib.find_show(key).map(|n| self.lib.playlist.shows[n].name.clone()).filter(|n| !n.starts_with(shows::NAMELESS)).unwrap_or_default(),
+            // The other devices have one already.
+            Some(Asked::Sync) if self.sync.on() => q.suggested.clear(),
             _ => {}
         }
         q
@@ -2210,14 +2215,18 @@ impl Tv {
                 self.sync.begin_anew(text)?;
                 Then::Settings
             }
+            Asked::Longer(part) => {
+                self.sync.include_with(part, text)?;
+                Then::Settings
+            }
             Asked::Sync if self.sync.signed_in() => {
                 let logins = self.sync.on() && self.sync.logins();
                 self.sync.turn_on(&mut self.lib, sync::Place::Drive, text, logins)?;
                 Then::Settings
             }
             Asked::Sync | Asked::Backup(_) | Asked::Restore => {
-                if text.chars().count() < sync::SHORTEST && asked != Asked::Restore {
-                    return Err(format!("The password needs at least {} characters", sync::SHORTEST));
+                if asked != Asked::Restore {
+                    sync::will_do(text, asked == Asked::Backup(true))?;
                 }
                 self.password = text.into();
                 match asked {
@@ -2831,15 +2840,12 @@ impl Tv {
                 self.note = "Loading the earlier copy…".into();
                 return Then::Settings;
             }
-            Deed::SyncLogins(on) => {
-                self.sync.set_logins(on);
-                return Then::Settings;
-            }
-            Deed::SyncShare(on) => {
-                self.sync.share_folder(on);
-            }
-            Deed::SyncTvKey(on) => {
-                self.sync.share_tv_key(on);
+            Deed::SyncPart(part, on) => {
+                if on && !self.sync.is_strong_enough() {
+                    self.asked = Some(Asked::Longer(part));
+                    return Then::Ask;
+                }
+                self.sync.include(part, on);
                 return Then::Settings;
             }
             Deed::SignIn => {
@@ -3212,14 +3218,14 @@ impl Tv {
                 }).collect();
                 self.offers.splice(0..0, strangers);
                 let logins = self.sync.logins();
-                self.offers.push(Offer { name: format!("{}Include playlist logins and keys", if logins { "✓  " } else { "" }), what: Deed::SyncLogins(!logins) });
+                self.offers.push(Offer { name: format!("{}Include playlist logins and keys", if logins { "✓  " } else { "" }), what: Deed::SyncPart(Extra::Logins, !logins) });
                 let share = self.sync.shares_folder();
                 if share || !self.lib.settings.share_folder.is_empty() {
-                    self.offers.push(Offer { name: format!("{}Include my network folder", if share { "✓  " } else { "" }), what: Deed::SyncShare(!share) });
+                    self.offers.push(Offer { name: format!("{}Include my network folder", if share { "✓  " } else { "" }), what: Deed::SyncPart(Extra::Folder, !share) });
                 }
                 let key = self.sync.shares_tv_key();
                 if key || self.sync.has_tv_key() {
-                    self.offers.push(Offer { name: format!("{}Include my Samsung TV key", if key { "✓  " } else { "" }), what: Deed::SyncTvKey(!key) });
+                    self.offers.push(Offer { name: format!("{}Include my Samsung TV key", if key { "✓  " } else { "" }), what: Deed::SyncPart(Extra::TvKey, !key) });
                 }
                 let earlier = self.sync.earlier();
                 if !earlier.is_empty() {

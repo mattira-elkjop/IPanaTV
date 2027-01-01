@@ -331,6 +331,38 @@ def test_vlc_log():
     keys(BACK, wait=1)
 
 
+def test_suggested_password():
+    """A backup with the logins: eight characters are not enough, and four words are suggested."""
+    keys(BACK, wait=1)
+    keys(*[LEFT] * 4, END, OK, wait=0.6)
+    see('Backup and sync')
+    keys(END, wait=0.6)
+    for _ in range(4):
+        if 'Save a backup' in look():
+            break
+        keys(UP, wait=0.8)
+    keys(RIGHT, wait=0.6)
+    for _ in range(8):
+        keys(OK, wait=1)
+        if 'With playlist logins' in look():
+            break
+        keys(BACK, DOWN, wait=0.6)
+    keys(DOWN, OK, wait=1.5)
+    see('At least 12 characters')
+    sh("input text 'eightlet'")
+    keys(66, wait=1.5)
+    see('needs at least 12 characters')
+    # The keyboard of Android may lie over it.
+    keys(BACK, wait=1)
+    for _ in range(3):
+        if re.search(r'^[a-z]+ [a-z]+ [a-z]+ [a-z]+$', look(), re.M):
+            break
+        keys(DOWN, OK, wait=1)
+    see(r'(?m)^[a-z]+ [a-z]+ [a-z]+ [a-z]+$')
+    picture('suggested')
+    keys(BACK, BACK, wait=1)
+
+
 def test_lighter_version():
     if slow():
         return 'skipped: this emulator is too slow for it'
@@ -1068,7 +1100,7 @@ TOUCH = [test_touch_real_android, test_touch_playlist, test_touch_channel, test_
 
 TESTS = [
     test_playlist, test_channel, test_other_channel, test_broken_connection, test_silent_provider,
-    test_larger_buffer_picture, test_larger_buffer_sound, test_lighter_version, test_held_ok, test_vlc_log, test_search_here, test_quick_keys, test_any_quick_keys, test_locked_category, test_film_resumes, test_update_keeps_the_place,
+    test_larger_buffer_picture, test_larger_buffer_sound, test_lighter_version, test_held_ok, test_vlc_log, test_suggested_password, test_search_here, test_quick_keys, test_any_quick_keys, test_locked_category, test_film_resumes, test_update_keeps_the_place,
 ]
 # These play for the longest.
 PAUSE = [test_pause_and_rewind, test_pause_only]

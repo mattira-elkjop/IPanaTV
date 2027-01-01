@@ -1,5 +1,17 @@
 # Changes
 
+## 1.33.0
+
+On all devices:
+- **A safer sync password.** A button suggests four random words, which are easy to remember and very hard to guess. To include logins, your network folder or your TV key, the password needs at least 12 characters. If yours is shorter, the app asks for a new one when you turn that on. A password that you already use goes on working
+- A new backup with logins needs 12 characters too. Older backups open as before
+
+On Windows:
+- **Updates are checked against the project's own key**, as on Android and Samsung TVs. Until now the app relied on what GitHub said
+
+On Android TVs, phones and tablets:
+- Ticking **Include my network folder** stays in the settings
+
 ## 1.32.0
 
 On Windows and Android:

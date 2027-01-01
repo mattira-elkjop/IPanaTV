@@ -69,6 +69,13 @@ jobs:
           answer=$(ask token --data-urlencode "client_id=$ID" --data-urlencode "client_secret=$SECRET" --data-urlencode "device_code=$device" -d grant_type=urn:ietf:params:oauth:grant-type:device_code | jq -r .error)
           echo "Google says: $answer"
           [ "$answer" = authorization_pending ]
+      # The app for Windows installs only what the permanent key has signed (see the job "android").
+      - env:
+          KEY: ${{ secrets.ANDROID_KEY }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          node tools/sign.js "$version" "dist/IPanaTV-$version.zip" IPanaTV-Windows.sig
       - run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           if gh release view "v$version" >/dev/null 2>&1; then echo "v$version is already released"; exit 0; fi
@@ -79,7 +86,7 @@ jobs:
           mv tv/app-universal-release.apk IPanaTV-Android.apk
           mv "samsung/IPanaTV-Samsung-$version.wgt" IPanaTV-Samsung.wgt
           mv "samsung/IPanaTV-Samsung-$version.bin" IPanaTV-Samsung-update.bin
-          gh release create "v$version" IPanaTV-Windows.zip IPanaTV-Android.apk IPanaTV-Samsung.wgt IPanaTV-Samsung-update.bin --target "$GITHUB_SHA" --title "IPanaTV $version" --notes-file notes.md
+          gh release create "v$version" IPanaTV-Windows.zip IPanaTV-Windows.sig IPanaTV-Android.apk IPanaTV-Samsung.wgt IPanaTV-Samsung-update.bin --target "$GITHUB_SHA" --title "IPanaTV $version" --notes-file notes.md
   # The same steps as a Claude Code cloud session, so that those keep working.
   cloud:
     runs-on: ubuntu-latest

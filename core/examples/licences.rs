@@ -51,6 +51,8 @@ fn main() {
         let text = if pair[1] == "Apache-2.0" { apache.clone() } else { std::fs::read_to_string(&pair[1]).expect("the licence file") };
         texts.entry(text).or_default().insert(0, pair[0].clone());
     }
+    // Inside every app, for suggested passwords.
+    texts.insert("By the Electronic Frontier Foundation, https://www.eff.org/dice. Used under the Creative Commons Attribution 3.0 United States licence, https://creativecommons.org/licenses/by/3.0/us/. Four words with a hyphen were left out.".into(), vec!["EFF large word list".into()]);
     let mut parts: Vec<String> = texts.into_iter().map(|(text, mut names)| {
         names.dedup();
         format!("{}\n\n{}\n", names.join(", "), text.trim())

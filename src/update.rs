@@ -17,6 +17,8 @@ pub struct Release {
     pub version: String,
     link: String,
     sha256: String,
+    /// Where the project's signature for it is, or nothing.
+    signature: String,
     /// In bytes, or 0 if not known.
     pub size: u64,
 }
@@ -51,6 +53,26 @@ pub fn newer(version: &str, than: &str) -> bool {
     parts(version) > parts(than)
 }
 
+/// The public half of the project's permanent key, the same that Android and the Samsung app go by. Nothing is
+/// installed that it has not signed, whatever GitHub says.
+const KEY: &[u8] = include_bytes!("project.der");
+
+/// Whether this signature file is for this package of this version. Its first line is the signature of the rest,
+/// "IPanaTV for Windows <version> <SHA-256>", so that no older package can be passed off as a new one.
+pub fn is_ours(file: &[u8], version: &str, sha256: &str) -> bool {
+    let Some(end) = file.iter().position(|b| *b == b'\n') else { return false };
+    let (signature, said) = (&file[..end], &file[end + 1..]);
+    // Before and after the modulus are only its kind, its size and the exponent.
+    let modulus = &KEY[KEY.len() - 517..KEY.len() - 5];
+    let Some(signature) = std::str::from_utf8(signature).ok().and_then(from_hex) else { return false };
+    said == format!("IPanaTV for Windows {version} {sha256}\n").as_bytes() && secret::signed(modulus, said, &signature)
+}
+
+fn from_hex(s: &str) -> Option<Vec<u8>> {
+    let s = s.trim();
+    (0..s.len()).step_by(2).map(|n| u8::from_str_radix(s.get(n..n + 2)?, 16).ok()).collect()
+}
+
 /// The Windows package in GitHub's description of a release.
 pub fn read_release(json: &[u8]) -> Option<Release> {
     let v: serde_json::Value = serde_json::from_slice(json).ok()?;
@@ -58,6 +80,7 @@ pub fn read_release(json: &[u8]) -> Option<Release> {
     Some(Release {
         version: v["tag_name"].as_str()?.trim_start_matches('v').to_string(),
         link: asset["browser_download_url"].as_str().filter(|l| l.starts_with("https://") || cfg!(debug_assertions))?.to_string(),
+        signature: v["assets"].as_array()?.iter().find(|a| a["name"] == "IPanaTV-Windows.sig").and_then(|a| a["browser_download_url"].as_str()).unwrap_or("").to_string(),
         sha256: asset["digest"].as_str()?.strip_prefix("sha256:")?.to_lowercase(),
         size: asset["size"].as_u64().unwrap_or(0),
     })
@@ -144,6 +167,11 @@ fn fetch(r: Release, streaming: &AtomicBool, set: &dyn Fn(Stage)) {
 }
 
 fn download(r: &Release, streaming: &AtomicBool, set: &dyn Fn(Stage)) -> Result<Vec<u8>, String> {
+    // Before the large one, which is of no use without it.
+    let signature = if r.signature.is_empty() { vec![] } else { net::fetch_bytes(&r.signature)? };
+    if !is_ours(&signature, &r.version, &r.sha256) {
+        return Err("it is not signed by the project, so it was not installed".into());
+    }
     set(Stage::Downloading(r.clone(), 0));
     let mut shown = Instant::now();
     let mut body = net::source(&r.link)?.take(300_000_000);

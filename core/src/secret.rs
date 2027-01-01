@@ -9,6 +9,8 @@ use system::{aes, protect, random, unprotect};
 pub use system::{sha256, stretch};
 #[cfg(not(windows))]
 pub use system::{Keeper, protect_with};
+#[cfg(windows)]
+pub use system::signed;
 
 const MARK: &[u8] = b"IPana";
 const HEAD: usize = MARK.len() + 12 + 16;
@@ -216,6 +218,23 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The large word list of the Electronic Frontier Foundation (CC BY 3.0 US), without the few that have a hyphen.
+static WORDS: &str = include_str!("words.txt");
+
+/// A password that can be remembered and typed, but not guessed: four words out of 7,772.
+pub fn phrase() -> String {
+    let all: Vec<&str> = WORDS.split(' ').collect();
+    // What is left over at the end would make some words likelier than others.
+    let fair = u16::MAX as usize / all.len() * all.len();
+    let word = || loop {
+        let n = u16::from_le_bytes(random::<2>()) as usize;
+        if n < fair {
+            return all[n % all.len()];
+        }
+    };
+    [word(), word(), word(), word()].join(" ")
+}
+
 /// A word that nobody can guess.
 pub fn word() -> String {
     random::<16>().iter().map(|b| format!("{b:02x}")).collect()
@@ -288,6 +307,29 @@ mod system {
             let status = run(handle, data.as_ptr(), size, &info as *const _ as _, null_mut(), 0, out.as_mut_ptr(), size, &mut done, 0);
             BCryptDestroyKey(handle);
             (status == 0).then_some(out)
+        }
+    }
+
+    /// Whether the owner of this key (`modulus`, with the usual exponent) has signed the data: RSA with SHA-256,
+    /// PKCS #1 v1.5.
+    pub fn signed(modulus: &[u8], data: &[u8], signature: &[u8]) -> bool {
+        const EXPONENT: [u8; 3] = [1, 0, 1];
+        let head = BCRYPT_RSAKEY_BLOB { Magic: BCRYPT_RSAPUBLIC_MAGIC, BitLength: modulus.len() as u32 * 8, cbPublicExp: 3, cbModulus: modulus.len() as u32, cbPrime1: 0, cbPrime2: 0 };
+        let head = unsafe { std::slice::from_raw_parts(&head as *const _ as *const u8, size_of_val(&head)) };
+        let blob = [head, &EXPONENT, modulus].concat();
+        let (mut hash, Ok(size)) = ([0u8; 32], u32::try_from(data.len())) else { return false };
+        unsafe {
+            if BCryptHash(BCRYPT_SHA256_ALG_HANDLE, null(), 0, data.as_ptr(), size, hash.as_mut_ptr(), 32) != 0 {
+                return false;
+            }
+            let mut key = null_mut();
+            if BCryptImportKeyPair(BCRYPT_RSA_ALG_HANDLE, null_mut(), BCRYPT_RSAPUBLIC_BLOB, &mut key, blob.as_ptr(), blob.len() as u32, 0) != 0 {
+                return false;
+            }
+            let padding = BCRYPT_PKCS1_PADDING_INFO { pszAlgId: BCRYPT_SHA256_ALGORITHM };
+            let status = BCryptVerifySignature(key, &padding as *const _ as _, hash.as_ptr(), 32, signature.as_ptr(), signature.len() as u32, BCRYPT_PAD_PKCS1);
+            BCryptDestroyKey(key);
+            status == 0
         }
     }
 

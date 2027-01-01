@@ -563,6 +563,11 @@ class MainActivity : Activity(), Around {
         field.setOnEditorActionListener { _, _, event -> if (event == null || event.action == KeyEvent.ACTION_DOWN) give(); true }
         add(field, 12)
         add(wrong, 8)
+        if (q.suggested.isNotEmpty()) add(button("Suggest a password", false) {
+            field.setText(q.suggested)
+            field.setSelection(field.length())
+        }, 12, WRAP_CONTENT)
+        // The phone presses this one, so it stays the last.
         add(button("OK", true) { give() }, 12, WRAP_CONTENT)
     }
 

@@ -1327,10 +1327,10 @@ export! {
 }
 
 export! {
-    /// What the user has to type: title, text, whether only digits, and whether to hide it.
+    /// What the user has to type: title, text, whether only digits, whether to hide it, the names of several fields, what was typed before, and a password to suggest.
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_question(env) -> jstring, or NOTHING, {
         let q = with(|tv| tv.question());
-        give(&env, &fields([q.title, q.text, yes(q.digits), yes(q.secret), &q.fields.join("\n"), &q.typed]))
+        give(&env, &fields([q.title, q.text, yes(q.digits), yes(q.secret), &q.fields.join("\n"), &q.typed, &q.suggested]))
     }
 }
 

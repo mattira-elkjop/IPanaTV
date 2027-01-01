@@ -1039,6 +1039,7 @@
       var parts = (names.length ? names : [(q[3] ? 's' : 't')]).map(function (n, i, all) {
         return typed(n.slice(1), was[i], n[0] === 's' || !!q[3], !!q[2], function () { if (i === all.length - 1) give(); else f.next(); });
       });
+      if (q[6]) parts.push(button('Suggest a password', false, function () { parts[0].el.value = q[6]; f.next(); }));
       parts.push(button('OK', true, give));
       f = form(parts);
       parts.forEach(function (p, n) { if (n === parts.length - 1) card.appendChild(wrong); card.appendChild(p.el); });

@@ -301,6 +301,8 @@ class Question(s: String) {
     /** The names of several fields, each with a letter in front as for `Core.phone`, and what is in them. */
     val names = f[4].split('\n').filter { it.isNotEmpty() }
     val typed = f[5].split('\n')
+    /** A new password that a button can fill in, or nothing. */
+    val suggested = f[6]
 }
 
 /** What a title is about. */

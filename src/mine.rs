@@ -7,7 +7,7 @@ use crate::store::{Follow, Reminder, SHIFT_MOST, SHIFT_STEP, shift_name};
 use crate::{Act, App, Row, View, now, when};
 use eframe::egui::{self, Key, Label, Margin, RichText, TextEdit, Ui, vec2};
 use ipanatv_core::drive::{self, Step};
-use ipanatv_core::sync::{self, Place};
+use ipanatv_core::sync::{self, Extra, Place};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::UI::Controls::Dialogs::*;
 
@@ -37,6 +37,8 @@ pub enum Ask {
     Sync(Place),
     /// A new password, because the old one is forgotten.
     Anew,
+    /// A better one than now, because this is to go along too.
+    Longer(Extra),
 }
 
 impl Ask {
@@ -292,10 +294,11 @@ impl App {
             Ask::Channel(_) => ("The channel's name in the TV guide", "Best matches first.", "Search by name", ""),
             Ask::Programme(_) => ("Search the TV guide", "Searches all your channels: on now, coming up and catch-up.", "Title", ""),
             Ask::Follow { .. } => ("Follow events", "Live channels with all of these words in their name are added to your favourites. To follow two teams, add each one separately.", "Such as the sport and the league, or a team", "Follow"),
-            Ask::Backup => ("Save a backup", "One encrypted file with your favourites, categories, watch history and settings. It works on every device with IPanaTV. Write the password down: it can't be recovered.", "A password of at least 8 characters", "Save as…"),
+            Ask::Backup => ("Save a backup", "One encrypted file with your favourites, categories, watch history and settings. It works on every device with IPanaTV. Write the password down: it can't be recovered.", "At least 8 characters, or 12 with logins", "Save as…"),
             Ask::Restore => ("Restore a backup", "Adds what is missing here. What you have watched since the backup is kept.", "Backup password", "Choose the file…"),
-            Ask::Sync(_) => ("Sync password", "At least 8 characters. Use the same one on all your devices. It encrypts everything before it leaves this computer. Write it down: it can't be recovered.", "The password", "Turn it on"),
+            Ask::Sync(_) => ("Sync password", "At least 8 characters, or 12 with logins. Use the same one on all your devices. It encrypts everything before it leaves this computer. Write it down: it can't be recovered.", "The password", "Turn it on"),
             Ask::Anew => ("New sync password", "The synced data is replaced with this computer's. Enter the new password on your other devices too, and theirs is added.", "The new password", "Start over"),
+            Ask::Longer(_) => ("A longer sync password", "Logins need at least 12 characters. Four random words are a good password. Write it down, and enter it on your other devices too.", "The new password", "Change it"),
         };
         ui.label(RichText::new(title).font(bold(17.0)).color(look.text));
         if !note.is_empty() {
@@ -311,6 +314,10 @@ impl App {
             if matches!(d.ask, Ask::Unlock(_) | Ask::NewPin(_)) {
                 d.text.retain(|c| c.is_ascii_digit());
             }
+        }
+        if matches!(d.ask, Ask::Backup | Ask::Sync(_) | Ask::Anew | Ask::Longer(_)) && !(matches!(d.ask, Ask::Sync(_)) && self.sync.on()) && look::small_button(ui, look, "Suggest a password").clicked() {
+            d.text = crate::secret::phrase();
+            d.problem.clear();
         }
         if matches!(d.ask, Ask::Backup | Ask::Sync(_)) {
             ui.checkbox(&mut d.logins, "Include playlist links and logins").on_hover_text("Your other devices then get the playlists too, encrypted. Otherwise add the playlist on each device yourself. TMDB and OMDb keys are also included");
@@ -337,6 +344,11 @@ impl App {
             open &= !look::button(ui, look, None, "Cancel", false).clicked();
         });
         open
+    }
+
+    /// Takes this along in the sync, or not any more. It may need a better password first.
+    fn include(&mut self, part: Extra, on: bool) {
+        if on && !self.sync.is_strong_enough() { self.ask(Ask::Longer(part)) } else { self.sync.include(part, on) }
     }
 
     /// Takes what was typed. True if the dialog is done.
@@ -398,8 +410,12 @@ impl App {
                 self.take_change(change);
                 self.sync.soon();
             }
+            Ask::Sync(_) if d.logins && !self.sync.on() && sync::will_do(&d.text, true).is_err() => {
+                return Err(format!("With logins, a password needs at least {} characters, not all alike. If your other devices already use this one, untick the logins for now.", sync::LONG));
+            }
             Ask::Sync(place) => self.sync.turn_on(&mut self.lib, place.clone(), &d.text, d.logins)?,
             Ask::Anew => self.sync.begin_anew(&d.text)?,
+            Ask::Longer(part) => self.sync.include_with(*part, &d.text)?,
             Ask::Channel(_) | Ask::Programme(_) => {}
         }
         Ok(true)
@@ -788,15 +804,15 @@ impl App {
             }
             let mut logins = self.sync.logins();
             if ui.checkbox(&mut logins, "Include playlist links and logins").on_hover_text("TMDB and OMDb keys are also included").changed() {
-                self.sync.set_logins(logins);
+                self.include(Extra::Logins, logins);
             }
             let mut share = self.sync.shares_folder();
             if (share || !self.settings.share_folder.is_empty()) && ui.checkbox(&mut share, "Include my network folder").on_hover_text("Your other devices get the folder with its login, and find the recordings in it").changed() {
-                self.sync.share_folder(share);
+                self.include(Extra::Folder, share);
             }
             let mut key = self.sync.shares_tv_key();
             if self.sync.has_tv_key() && ui.checkbox(&mut key, "Include the TV key in your sync").on_hover_text("The key that updates your Samsung TVs, so that your other devices can do it too").changed() {
-                self.sync.share_tv_key(key);
+                self.include(Extra::TvKey, key);
             }
             ui.horizontal_wrapped(|ui| {
                 if ui.add_enabled_ui(!self.sync.busy(), |ui| look::small_button(ui, &look, "Sync now")).inner.clicked() {

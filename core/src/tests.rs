@@ -236,7 +236,7 @@ thread_local!(static SHUT: std::cell::Cell<bool> = const { std::cell::Cell::new(
 
 /// Parts that need a data folder of their own, each in a process of its own so that they need not wait
 /// for each other. They wait a lot, because they record in real time.
-const APART: [&str; 5] = ["found_elsewhere", "records", "records_far_away", "plans", "pauses"];
+const APART: [&str; 6] = ["found_elsewhere", "passwords", "records", "records_far_away", "plans", "pauses"];
 
 #[test]
 fn recordings_and_plans() {
@@ -273,6 +273,7 @@ fn apart() {
             schedule::planned_on_a_tv(&dir);
         }
         "found_elsewhere" => newer::recordings_of_other_devices(),
+        "passwords" => newer::passwords_for_the_sync(),
         other => panic!("{other}"),
     }
     std::fs::remove_dir_all(dir).unwrap();

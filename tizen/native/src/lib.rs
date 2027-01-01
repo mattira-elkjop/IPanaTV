@@ -389,7 +389,7 @@ fn answer(app: &mut App, what: &str, with: &[&str]) -> String {
         "askPin" => { tv.ask_pin(); String::new() }
         "question" => {
             let q = tv.question();
-            fields([q.title, q.text, yes(q.digits), yes(q.secret), &q.fields.join("\n"), &q.typed])
+            fields([q.title, q.text, yes(q.digits), yes(q.secret), &q.fields.join("\n"), &q.typed, &q.suggested])
         }
         "answer" => match tv.answer(word(0), row(1)) {
             Ok(next) => format!("{APART}{}", then(Some(next))),

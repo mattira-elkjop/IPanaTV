@@ -738,12 +738,30 @@ impl Bundle {
 
 /// Shorter ones are too easy to guess for a file that lies in a cloud.
 pub const SHORTEST: usize = 8;
+/// And so many are needed once it keeps logins, which are worth more trouble to others.
+pub const LONG: usize = 12;
+
+/// What goes along only if the user has ticked it, because others could do harm with it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Extra {
+    Logins,
+    /// The folder in the network, with its login.
+    Folder,
+    TvKey,
+}
+
+/// Whether a new password will do. Those in use go on working, whatever they are.
+pub fn will_do(password: &str, logins: bool) -> Result<(), String> {
+    let (size, kinds) = (password.chars().count(), password.chars().collect::<HashSet<_>>().len());
+    if size < if logins { LONG } else { SHORTEST } {
+        return Err(if logins { format!("With logins, the password needs at least {LONG} characters") } else { format!("The password needs at least {SHORTEST} characters") });
+    }
+    if logins && kinds < 6 { Err("This password is too easy to guess. Four random words are a good one".into()) } else { Ok(()) }
+}
 
 /// Everything as a file that opens with the password. `logins` includes the playlists' addresses and logins.
 pub fn backup(lib: &Library, password: &str, logins: bool) -> Result<Vec<u8>, String> {
-    if password.chars().count() < SHORTEST {
-        return Err(format!("The password needs at least {SHORTEST} characters"));
-    }
+    will_do(password, logins)?;
     let mut all = Bundle::default();
     all.note(lib, logins);
     all.settle();
@@ -871,6 +889,27 @@ impl Sync {
     }
     pub fn logins(&self) -> bool {
         self.state.logins
+    }
+    /// Whether the password is good enough for what the user wants to add now. If logins are there already, one
+    /// more changes nothing, and nobody is made to change a password that is in use.
+    pub fn is_strong_enough(&self) -> bool {
+        let s = &self.state;
+        let held = |l: &List| !l.login.v.is_empty() || l.later.iter().any(|(k, c)| !c.v.is_empty() && (k.starts_with(SHARE) || k.starts_with(TV_KEY)));
+        s.logins || s.share || s.tv_key || s.bundle.lists.values().any(held) || will_do(&s.password, true).is_ok()
+    }
+    pub fn include(&mut self, part: Extra, on: bool) {
+        match part {
+            Extra::Logins => self.set_logins(on),
+            Extra::Folder => self.share_folder(on),
+            Extra::TvKey => self.share_tv_key(on),
+        }
+    }
+    /// The same with a new password, which all devices need then.
+    pub fn include_with(&mut self, part: Extra, password: &str) -> Result<(), String> {
+        will_do(password, true)?;
+        self.begin_anew(password)?;
+        self.include(part, true);
+        Ok(())
     }
     /// Whether the playlists' logins go along. Once that is turned off, those that were shared are taken
     /// out of the shared file and the restore points, and the other devices stop sharing theirs.
@@ -1086,9 +1125,8 @@ impl Sync {
 
     /// Turns it on, with a place and a password that is the same on all devices.
     pub fn turn_on(&mut self, lib: &mut Library, place: Place, password: &str, logins: bool) -> Result<(), String> {
-        if password.chars().count() < SHORTEST {
-            return Err(format!("The password needs at least {SHORTEST} characters"));
-        }
+        // The other devices may have had it for long, so no more is asked of it than ever.
+        will_do(password, false)?;
         if let Place::Folder(f) = &place && !f.is_dir() {
             return Err("Folder not found".into());
         }
@@ -1137,9 +1175,7 @@ impl Sync {
     /// Replaces what is in the Drive or folder with what this device knows, under this password. The
     /// other devices need it too then, and bring in what only they know.
     pub fn begin_anew(&mut self, password: &str) -> Result<(), String> {
-        if password.chars().count() < SHORTEST {
-            return Err(format!("The password needs at least {SHORTEST} characters"));
-        }
+        will_do(password, self.state.logins || self.state.share || self.state.tv_key)?;
         (self.state.password, self.state.anew, self.state.unsent) = (password.into(), true, true);
         (self.running, self.next) = (None, Some(Instant::now()));
         self.problem.clear();

@@ -39,6 +39,15 @@ fn updates() {
     }
     let json = r#"{"tag_name":"v2.0.0","assets":[{"name":"notes.txt"},{"name":"IPanaTV-2.0.0.zip","browser_download_url":"https://h.test/a.zip","digest":"sha256:AB"}]}"#;
     assert_eq!(update::read_release(json.as_bytes()).unwrap().version, "2.0.0");
+    // Only what the project's key has signed is installed, and only as the version that it was signed for.
+    let (file, abc) = (include_bytes!("tests.sig").to_vec(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    assert!(update::is_ours(&file, "0.0.1", abc));
+    assert!(!update::is_ours(&file, "9.0.0", abc) && !update::is_ours(&file, "0.0.1", &abc.replace('b', "c")) && !update::is_ours(b"", "0.0.1", abc) && !update::is_ours(b"00\n", "0.0.1", abc));
+    let mut other = file.clone();
+    other[7] = if other[7] == b'1' { b'2' } else { b'1' };
+    assert!(!update::is_ours(&other, "0.0.1", abc));
+    let newer = String::from_utf8(file).unwrap().replace("0.0.1", "9.0.0");
+    assert!(!update::is_ours(newer.as_bytes(), "9.0.0", abc), "the version can be changed");
     // Without a checksum it is not used.
     assert!(update::read_release(json.replace("sha256:", "").as_bytes()).is_none());
     assert_eq!(crate::secret::sha256(b"abc").unwrap(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
