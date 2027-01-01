@@ -11,6 +11,7 @@ On all devices:
 - Three more colour themes that are easy to see: **Black and yellow**, **Navy and yellow**, and **White and blue**
 - A playlist refresh no longer closes a menu that you have open. The newer playlist waits until you are done
 - If you ask for a new TV guide and then start to watch something, it is fetched afterwards. Before, it was forgotten
+- If you begin the sync anew with another password, the old file in Google Drive is deleted instead of written over, because Google keeps what was in it for a while
 - **What is in a locked category can't be reached in any other way** until the PIN is entered. The search never showed it, but some things still led there: the last channel, a reminder, a programme of the past in Continue, the next episode, and a lighter copy of a channel
 - **A locked or hidden category stays so if your provider renames or splits it**
 - Titles that your provider has removed wait for the PIN too, if that playlist has locked categories, because nothing tells any more where they belonged. This goes for Continue, recordings and downloads

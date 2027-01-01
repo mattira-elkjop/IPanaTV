@@ -71,7 +71,7 @@ class MainActivity : Activity(), Around {
         root.setOnApplyWindowInsetsListener { _, all -> edges = edges(all); edged(); all }
         images = Images(File(cacheDir, "images")) { if (built) list.invalidate() }
         updates = Updates(this) { updated() }
-        look = Look(intArrayOf(0x14161A, 0x1C1E22, 0x292B2F, 0x3A3B3F, 0xF3F3F4, 0x95969A, 0xFFC24A, 0xFFC24A, 0, 0xFF7A5C, 0xFFC24A).map { it or (0xFF shl 24) }.toIntArray(), dp)
+        look = Look(intArrayOf(0x14161A, 0x1C1E22, 0x292B2F, 0x3A3B3F, 0xF3F3F4, 0x95969A, 0xFFC24A, 0xFFC24A, 0, 0xFF7A5C, 0xFFC24A, 0, 0, 0x9A9BA0).map { it or (0xFF shl 24) }.toIntArray(), dp)
         start()
     }
 
