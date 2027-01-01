@@ -651,7 +651,7 @@ test('the lists go round at their ends, and quick keys reach the settings', asyn
 half = 'app';
 test('the settings can be read and changed', async () => {
   for (let n = 0; n < 6 && !(await page.run('document.querySelector("#lists").classList.contains("rails")')); n++) await key(LEFT);
-  await keys(DOWN, DOWN, DOWN, DOWN);
+  await key(END);
   await on('Settings');
   await key(OK);
   await see('Playlists');
