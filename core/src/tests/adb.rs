@@ -74,7 +74,11 @@ pub struct Pretend {
 pub const DIGITS: &str = "314159";
 
 pub fn pretend(state: State) -> Pretend {
-    let (door, pairs) = (TcpListener::bind("127.0.0.1:0").unwrap(), TcpListener::bind("127.0.0.1:0").unwrap());
+    pretend_at(TcpListener::bind("127.0.0.1:0").unwrap(), state)
+}
+
+fn pretend_at(door: TcpListener, state: State) -> Pretend {
+    let pairs = TcpListener::bind("127.0.0.1:0").unwrap();
     let it = Pretend { at: door.local_addr().unwrap(), pairs: pairs.local_addr().unwrap(), state: Arc::new(state) };
     let own = Arc::new(Key::new().unwrap());
     let (state, key) = (it.state.clone(), own.clone());
@@ -330,7 +334,9 @@ fn a_full_tv_says_so() {
 #[test]
 #[ignore]
 fn waits_for_a_phone() {
-    let tv = pretend(State::default());
+    // An emulator listens somewhere too. So this one has the first port that is looked at.
+    let door = (32768..).find_map(|n| TcpListener::bind(("127.0.0.1", n)).ok()).unwrap();
+    let tv = pretend_at(door, State::default());
     for (command, answer) in [("getprop ro.build.version.sdk", "34"), ("getprop ro.serialno", "PRETEND"), ("settings get global device_name", "Pretend TV"), ("pm install", "Success")] {
         tv.state.answers.lock().unwrap().push((command.into(), answer.into()));
     }
