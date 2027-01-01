@@ -881,17 +881,10 @@ def test_touch_real_android():
     time.sleep(1)
     # It took the setting back while it asked.
     sh('settings put global adb_wifi_enabled 1')
-    on = lambda: int(sh('getprop service.adb.tls.port').strip() or 0) > 0
-    for _ in range(20):
-        if on():
-            break
-        time.sleep(0.5)
-    else:
-        say(sh('settings get global adb_wifi_enabled; getprop | grep -i adb; dumpsys adb; logcat -d | grep -iE "adbd|AdbDebug|AdbService|AdbWifi" | tail -40'))
-        # What the setting leads to in the end.
-        sh('su 0 setprop persist.adb.tls_server.enable 1')
-        wait_for(on, 15, 'wireless debugging is not on')
-    door = sh('getprop service.adb.tls.port').strip()
+    # Only the system may read where that is.
+    at = lambda: sh('su 0 getprop service.adb.tls.port').strip()
+    wait_for(lambda: at().isdigit() and at() != '0', 20, 'wireless debugging is not on')
+    door = at()
     before = listening()
     # As with the picture to scan, so that the code is known: enablePairingByQrCode. The rest is the same.
     say(sh('su 0 service call adb 9 s16 studio-test s16 271828').strip())
