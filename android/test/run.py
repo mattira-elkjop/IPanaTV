@@ -870,7 +870,7 @@ def words():
     return [(text, (int(a) + int(c)) // 2, (int(b) + int(d)) // 2) for text, a, b, c, d in found]
 
 
-def press(pattern, tries=12, scroll=False):
+def press(pattern, tries=25, scroll=False):
     for _ in range(tries):
         all = words()
         for text, x, y in all:
@@ -886,18 +886,15 @@ def test_touch_real_android():
     """Android itself as the TV: its own wireless debugging, its own code, and a real installation."""
     if 'CORE_TESTS' not in os.environ:
         return 'The tests of the core are not here'
-    sh('settings put global development_settings_enabled 1')
     sh(f'am force-stop {APP}; input keyevent 3')
-    # Waiting for it, with -W, lasts for ever.
-    for page in ('-a android.settings.APPLICATION_DEVELOPMENT_SETTINGS', '-a com.android.settings.APPLICATION_DEVELOPMENT_SETTINGS'):
-        say(sh(f'am start {page}').strip())
-        time.sleep(5)
-        front = ' '.join(re.findall(r'mCurrentFocus=.*', sh('dumpsys window')))
-        say(front)
-        if 'settings' in front:
-            break
-    else:
-        say(sh('logcat -d -t 400 | grep -E "ActivityTaskManager|ActivityManager|AndroidRuntime|ettings"')[-5000:])
+    sh('am start -a android.settings.DEVICE_INFO_SETTINGS')
+    time.sleep(4)
+    press('^Build number$', scroll=True)
+    x, y = next((x, y) for text, x, y in words() if text == 'Build number')
+    sh(f'for i in 1 2 3 4 5 6 7; do input tap {x} {y}; done')
+    time.sleep(2)
+    sh('am start -a android.settings.APPLICATION_DEVELOPMENT_SETTINGS')
+    time.sleep(4)
     press('^Wireless debugging$', scroll=True)
     press('Use wireless debugging|^Off$')
     time.sleep(1)
