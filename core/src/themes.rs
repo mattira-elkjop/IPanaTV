@@ -2,15 +2,22 @@
 pub type Rgb = [u8; 3];
 
 /// Ready-made pairs of background and accent.
-pub const THEMES: [(&str, Rgb, Rgb); 6] = [
+pub const THEMES: [(&str, Rgb, Rgb); 9] = [
     ("Graphite", [0x14, 0x16, 0x1A], [0xFF, 0xC2, 0x4A]),
     ("Midnight", [0x0E, 0x16, 0x26], [0x7C, 0xC4, 0xFF]),
     ("Spruce", [0x0A, 0x16, 0x18], [0x5E, 0xDF, 0xC2]),
     ("Black", [0x00, 0x00, 0x00], [0xF5, 0xF5, 0xF4]),
     ("Plum", [0x1C, 0x14, 0x24], [0xFF, 0x8F, 0xB8]),
     ("Paper", [0xF4, 0xF4, 0xF1], [0xA8, 0x4E, 0x0C]),
+    // For eyes that need more: pairs that are told apart by how light they are, and not by their colour alone.
+    ("Black and yellow", [0x00, 0x00, 0x00], [0xFF, 0xE1, 0x00]),
+    ("Navy and yellow", [0x00, 0x16, 0x40], [0xFF, 0xD8, 0x3D]),
+    ("White and blue", [0xFF, 0xFF, 0xFF], [0x00, 0x3D, 0xA5]),
 ];
 pub const ACCENTS: [Rgb; 8] = [[0xFF, 0xC2, 0x4A], [0x5E, 0xDF, 0xC2], [0x7C, 0xC4, 0xFF], [0xFF, 0x8A, 0x73], [0xFF, 0x8F, 0xB8], [0xB9, 0xA2, 0xFF], [0xB7, 0xE0, 0x5C], [0xF5, 0xF5, 0xF4]];
+
+/// How clearly grey texts, lines and frames stand out, with any background.
+pub const CONTRASTS: [&str; 3] = ["Normal", "Clearer", "Strongest"];
 
 /// Every colour on screen.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -28,6 +35,8 @@ pub struct Colours {
     pub ink: Rgb,
     /// Errors, warnings and the mark of a live channel.
     pub alert: Rgb,
+    /// Less important texts on the dark bars over the picture.
+    pub soft: Rgb,
     pub dark: bool,
 }
 
@@ -50,7 +59,14 @@ pub fn mix(a: Rgb, b: Rgb, part: f32) -> Rgb {
 }
 
 impl Colours {
-    pub fn new(bg: Rgb, accent: Rgb) -> Self {
+    /// `contrast` is one of `CONTRASTS`.
+    pub fn new(bg: Rgb, accent: Rgb, contrast_wanted: u8) -> Self {
+        // For grey text: how near to the other text, and the least it needs. Then the same for lines and frames.
+        let (grey, least, edge, least_edge) = match contrast_wanted {
+            0 => (0.55, 4.5, 0.16, 1.0),
+            1 => (0.74, 7.0, 0.3, 1.8),
+            _ => (0.9, 10.0, 0.5, 3.0),
+        };
         let (black, white) = ([0; 3], [255; 3]);
         let dark = contrast(white, bg) >= contrast(black, bg);
         let (top, other) = if dark { (white, black) } else { (black, white) };
@@ -63,17 +79,18 @@ impl Colours {
         };
         Colours {
             bg, panel, raised, accent, dark,
-            line: mix(bg, top, 0.16),
-            text: readable(mix(top, bg, 0.05), 7.0),
-            muted: readable(mix(bg, top, 0.55), 4.5),
-            accent_line: readable(accent, 4.5),
+            line: readable(mix(bg, top, edge), least_edge),
+            text: if contrast_wanted > 1 { top } else { readable(mix(top, bg, 0.05), 7.0) },
+            muted: readable(mix(bg, top, grey), least),
+            accent_line: readable(accent, least.min(7.0)),
+            soft: [[0x9A, 0x9B, 0xA0], [0xC8, 0xC9, 0xCB], [0xFF; 3]][contrast_wanted.min(2) as usize],
             ink: if contrast(black, accent) >= contrast(white, accent) { black } else { white },
-            alert: readable([0xFF, 0x7A, 0x5C], 4.5),
+            alert: readable([0xFF, 0x7A, 0x5C], least.min(7.0)),
         }
     }
 
     /// The accent on the dark bars over the picture, which are the same with every background.
     pub fn on_picture(&self) -> Rgb {
-        Self::new([0x11, 0x11, 0x13], self.accent).accent_line
+        Self::new([0x11, 0x11, 0x13], self.accent, 0).accent_line
     }
 }

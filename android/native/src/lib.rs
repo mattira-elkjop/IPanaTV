@@ -380,12 +380,12 @@ export! {
 }
 
 export! {
-    /// The colours: background, panel, raised, line, text, muted, accent, accent as a line, on the accent, alert, accent over the picture. Then the size of everything in percent.
+    /// The colours: background, panel, raised, line, text, muted, accent, accent as a line, on the accent, alert, accent over the picture. Then the size of everything in percent, how it is used, and less important texts over the picture.
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_colours(env) -> jintArray, or NOTHING, {
         let (c, size, hand) = with(|tv| (tv.colours(), tv.size(), tv.lib.settings.hand));
         let all = [c.bg, c.panel, c.raised, c.line, c.text, c.muted, c.accent, c.accent_line, c.ink, c.alert, c.on_picture()];
-        let all = all.map(|[r, g, b]| i32::from_be_bytes([255, r, g, b]));
-        numbers(&env, &all.into_iter().chain([(size * 100.0).round() as i32, hand as i32]).collect::<Vec<_>>())
+        let whole = |[r, g, b]: [u8; 3]| i32::from_be_bytes([255, r, g, b]);
+        numbers(&env, &all.map(whole).into_iter().chain([(size * 100.0).round() as i32, hand as i32, whole(c.soft)]).collect::<Vec<_>>())
     }
 }
 

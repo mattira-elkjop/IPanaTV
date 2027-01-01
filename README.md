@@ -76,7 +76,7 @@ You can check that a file is the one published here: its SHA-256 checksum is sho
 - Live TV, movies and series kept apart, with logos and covers, categories and fast search
 - Short descriptions of programmes, films, series and episodes before you choose
 - Channels as a list or as a TV guide along the time
-- Dark and light themes, or your own colours
+- Dark and light themes, or your own colours, with clearer texts and lines for those who need them
 - Series open into seasons and episodes, and go on with the next one, also by themselves if you want
 - Name a series yourself, or join two that are one, with a right click
 - Mark episodes, seasons or whole series as watched
@@ -95,6 +95,7 @@ You can check that a file is the one published here: its SHA-256 checksum is sho
 - Watch next: a mark for single films and episodes, which goes by itself when you have watched them to the end
 - Record a channel to a folder, a USB drive or a shared folder in your network, and watch it meanwhile with the same connection
 - Pause live channels and go back in them, if you turn it on, within the time and room that you allow
+- What one device has recorded to a shared folder is on your others too, and goes on where you stopped
 - Plan recordings from the TV guide or by time. The device may sleep: it is woken for them
 - Missing covers and descriptions, and age ratings, found without any account, if you turn them on
 - On a TV: search what is open, by going up from the titles or the categories
@@ -124,11 +125,11 @@ The channels and titles in the pictures are made up.
 ## Privacy
 Links and logins are encrypted on your computer and are sent only to your own provider. Covers and logos come from the image servers named in your playlist; you can turn them off in Settings, **Covers and descriptions**. Descriptions of programmes come from your TV guide. For those of films, series and episodes, for the names of series whose titles have none, and for the end of your subscription, your own provider is asked with the login you already use there. The answers are kept encrypted, and you can turn descriptions off in the same place. To look for a new version the app asks GitHub for the latest release, without sending anything about you; you can turn that off in Settings, **Updates**. Nothing else is sent anywhere.
 
-If you turn on **Backup and sync**, the watch history, favourites, what you want to watch next, the words you follow, categories and settings are encrypted with your own password and written to the folder that you choose, or to your Google Drive: one file, `IPanaTV.sync`, and restore points beside it, `IPanaTV before <day>.backup`. The app can reach nothing else in the Drive. Links and logins go along only if you tick that. When you untick it, they are taken out of the file and the restore points too. Nobody can open it without the password, and nobody can bring that back.
+If you turn on **Backup and sync**, the watch history, favourites, what you want to watch next, the words you follow, categories and settings are encrypted with your own password and written to the folder that you choose, or to your Google Drive: one file, `IPanaTV.sync`, and restore points beside it, `IPanaTV before <day>.backup`. The app can reach nothing else in the Drive. Links and logins go along only if you tick that, and a shared folder for recordings has a tick of its own. When you untick it, they are taken out of the file and the restore points too. Nobody can open it without the password, and nobody can bring that back.
 
 **What is kept of a live channel** so that you can pause it or go back is an ordinary file too, in the place that you choose. It is deleted when you leave the channel, or at the next start if the app was closed by force.
 
-**Recordings** are ordinary video files in the folder that you choose. They are not encrypted, so that any player opens them. The login of a shared folder in your network is kept encrypted on the device where you typed it, and goes only to the device that has the folder.
+**Recordings** are ordinary video files in the folder that you choose. They are not encrypted, so that any player opens them. The login of a shared folder in your network is kept encrypted on the device where you typed it, and goes only to the device that has the folder. Your own devices get it too if you tick **Include my network folder** for the sync. What one of them has recorded in that folder, the others find there. The names and channels of those recordings, and how far you have watched them, are in the sync as well.
 
 The [privacy policy](PRIVACY.md) has all of this in detail, also for Google Drive.
 

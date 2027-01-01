@@ -33,6 +33,7 @@ function playlist(port) {
   for (let n = 1; n <= 12; n++) add('Series', 'The Harbour S0' + (1 + (n > 6)) + ' E0' + (n > 6 ? n - 6 : n), '', '/series/u/p/' + (200 + n) + '.mkv');
   // The name of their series is only in the provider's own lists.
   for (let n = 1; n <= 2; n++) add('Series', 'EP0' + n + ' - Part ' + n, '', '/series/u/p/' + (220 + n) + '.mkv');
+  if (late) add('Fresh', 'Fresh film (2026)', '', '/movie/u/p/400.mkv');
   return all.join('\n');
 }
 // What the provider's own lists tell.
@@ -62,7 +63,7 @@ const server = http.createServer((q, a) => {
   if (/^\/(playlist|guide|logo|live|movie|series)/.test(url)) {
     seen.push(url);
     if (down && !url.startsWith('/logo')) return q.socket.destroy();
-    if (url === '/playlist/u/p/m3u_plus') return give('text/plain', playlist(port));
+    if (url === '/playlist/u/p/m3u_plus') return setTimeout(() => { given++; give('text/plain', playlist(port)); }, late);
     if (url === '/guide.xml') return give('text/xml', guide());
     if (url === '/logo.svg') return give('image/svg+xml', logo);
     a.writeHead(404); return a.end();
@@ -97,6 +98,8 @@ const server = http.createServer((q, a) => {
 
 const pair = () => crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
 const { publicKey, privateKey } = pair();
+// How long the provider takes for the playlist, and how often it was fetched.
+let late = 0, given = 0;
 let installed = '', newest = null, update = null, slow = false, cut = 0, got = 0, patience = 60;
 // The same app with another number, and with what `change` does to its files.
 function make(version, change, key, needs) {
@@ -824,6 +827,59 @@ test('quick keys at any moment break nothing, and each answers at once', async (
   await on('Movies');
   await key(OK);
   await see('All movies');
+});
+
+test('grey texts can be made clearer, and the background stays', async () => {
+  const look = async () => JSON.parse(await page.run('(function(){var s=document.documentElement.style;return JSON.stringify(["--bg","--muted","--line","--soft","--size"].map(function(n){return s.getPropertyValue(n)}))})()'));
+  await setting('Appearance', 'Text contrast');
+  const usual = await look();
+  const choose = async (name) => {
+    await key(OK);
+    await sleep(600);
+    for (let n = 0; n < 4 && !(await chosen()).includes(name); n++) await key(DOWN);
+    await key(OK);
+    await sleep(900);
+  };
+  await shot('contrast-normal');
+  await choose('Strongest');
+  await on('Text contrast');
+  await shot('contrast-strongest');
+  const clear = await look();
+  if (clear[0] !== usual[0] || clear[4] !== usual[4] || [1, 2, 3].some((n) => clear[n] === usual[n])) throw new Error(usual + ' became ' + clear);
+  await keys(LEFT, LEFT, LEFT, TOP, OK);
+  await sleep(1500);
+  await shot('contrast-channels');
+  await setting('Appearance', 'Text contrast');
+  await choose('Normal');
+  if (String(await look()) !== String(usual)) throw new Error('it did not go back');
+});
+
+test('everything can be used while the playlist is refreshed, and an open menu stays', async () => {
+  await setting('Playlists', 'Refresh playlist');
+  late = 9000;
+  const before = given;
+  await key(OK);
+  await see('Refreshing the playlist');
+  await keys(LEFT, LEFT, LEFT, TOP, DOWN, DOWN);
+  await on('Movies');
+  await key(OK);
+  await see('All movies');
+  await group('Films');
+  await keys(RIGHT, DOWN, DOWN);
+  await on('Film');
+  await key(OK, 800);
+  await until('!!document.querySelector("#over .menu")', 3);
+  if (given !== before) throw new Error('the playlist came too early for this test');
+  for (let n = 0; n < 150 && given === before; n++) await sleep(100);
+  await sleep(4000);
+  const open = () => page.run('!!document.querySelector("#over .menu")');
+  if (!(await open())) throw new Error('the menu was closed');
+  await key(DOWN);
+  await key(BACK);
+  if (await open()) throw new Error('the menu did not close');
+  await see('Fresh', 15);
+  await on('Film');
+  late = 0;
 });
 
 half = 'updates';

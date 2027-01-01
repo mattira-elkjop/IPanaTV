@@ -1288,8 +1288,8 @@
     return Core.ask('colours').then(function (s) {
       var changed = s !== colours, c = fields(s), root = document.documentElement.style;
       colours = s;
-      ['bg', 'panel', 'raised', 'line', 'text', 'muted', 'accent', 'accentLine', 'ink', 'alert', 'onPicture'].forEach(function (name, n) { root.setProperty('--' + name, c[n]); around.colours[name] = c[n]; });
-      size = c[11] / 100;
+      ['bg', 'panel', 'raised', 'line', 'text', 'muted', 'accent', 'accentLine', 'ink', 'alert', 'onPicture', 'soft'].forEach(function (name, n) { root.setProperty('--' + name, c[n]); around.colours[name] = c[n]; });
+      size = c[12] / 100;
       root.setProperty('--size', size);
       return changed;
     });
@@ -1306,7 +1306,10 @@
       if (due && !playing()) refresh(true); else guideAndNames(starting);
     });
   }
+  // The TV guide was asked for while something played. It is made up for when nothing plays any more.
+  var owed = false;
   function guideAndNames(starting, asked) {
+    if (playing() && asked) owed = true;
     if (playing() || refreshing) return;
     refreshing = true;
     Core.ask('guideDue', starting).then(function (due) {
@@ -1347,9 +1350,14 @@
       refreshing = false;
       fetching = '';
       if (!built) return;
-      if (problem) update(here); else if (playing()) stale = true; else takeNewer();
+      if (problem) update(here); else takeWhenFree();
       if (more || asked) guideAndNames(false, asked);
     });
+  }
+  // An open menu stays, and so does what is being moved. The newer playlist waits for that.
+  function takeWhenFree() {
+    if (!built) return;
+    if (playing()) stale = true; else if (menu || side.carry) setTimeout(takeWhenFree, 1000); else takeNewer();
   }
   function takeNewer() {
     var at = here();
@@ -1473,8 +1481,8 @@
         return (load ? Core.ask('take', p ? p.key : '') : Promise.resolve()).then(function () { return p ? Core.ask('played', p.key, at) : at; });
       }, function () { focus(settings ? list : focused === list || focused === guide || !focused ? shown() : focused); });
       share(2000);
-      // The search that made way for it goes on.
-      setTimeout(nameSeries, 3000);
+      // What made way for it goes on.
+      setTimeout(function () { if (owed && built && !playing()) { owed = false; guideAndNames(false, true); } else nameSeries(); }, 3000);
     },
   };
   function played(s) {

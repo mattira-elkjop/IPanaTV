@@ -1057,3 +1057,97 @@ pub fn a_lock_follows_a_renamed_category() {
     lib.take(Some(list(["Late", "Late", "Day", "Day"])));
     assert_eq!(shut(&lib), ["Late"], "the old name is still locked");
 }
+
+/// A phone records into a folder in the network. The TV finds it there, by the files alone, and through the sync it
+/// learns the folder, the channel and how far it was watched.
+pub fn recordings_of_other_devices() {
+    use crate::recorder::{How, Recording};
+    use crate::share::Login;
+    use crate::sync::Bundle;
+    afresh();
+    let dir = crate::store::folder().join("far recordings");
+    std::fs::create_dir_all(&dir).unwrap();
+    crate::place::tests::set(&dir, true);
+    let start = crate::now() / 60 * 60 - 3 * 86_400 + 17;
+    let name = |title: &str, at: i64, more: &str| format!("{title} {}{more}.ts", crate::when(at, "%Y-%m-%d %H.%M"));
+    let put = |file: &str, size: usize| std::fs::write(dir.join(file), vec![0u8; size]).unwrap();
+    let (mut phone, mut tv) = (device("phone"), device("tv"));
+    let first = name("News_ late", start, "");
+    put(&first, 188 * 20);
+    phone.recorder.add(Recording { key: format!("phone/rec/{start}"), channel: "phone/live/11".into(), name: "Eleven".into(), title: "News: late".into(), start, folder: dir.clone(), parts: vec![first.clone()], length: 3_600_000, size: 188 * 20, how: How::Whole, ..Default::default() });
+    // Another one in two files, one whose beginning is gone, and files that are none of the app's.
+    put(&name("Film", start + 7200, ""), 188 * 30);
+    put(&name("Film", start + 7200, " part 2"), 188 * 10);
+    put(&name("Half", start + 9000, " part 2"), 3000);
+    for other in ["holiday.ts", "2027-01-01 20.00.ts", "Notes 2027-01-01 20.00.txt"] {
+        put(other, 100);
+    }
+
+    tv.recorder.look_at(&dir, "tv");
+    let all = tv.recorder.list();
+    assert_eq!(all.iter().map(|r| (&*r.title, r.parts.len(), r.size, r.found)).collect::<Vec<_>>(), [("News_ late", 1, 188 * 20, true), ("Film", 2, 188 * 40, true)]);
+    assert_eq!(all[0].key, format!("tv/rec/{}", start / 60 * 60));
+    // Once more changes nothing, and the phone does not take its own for another's.
+    tv.recorder.take_changed();
+    tv.recorder.look_at(&dir, "tv");
+    assert!(!tv.recorder.take_changed() && tv.recorder.count() == 2);
+    phone.recorder.look_at(&dir, "phone");
+    assert_eq!(phone.recorder.list().iter().map(|r| (&*r.title, r.found)).collect::<Vec<_>>(), [("News: late", false), ("Film", true)]);
+
+    // Of an unknown channel nobody knows whether it is a locked one.
+    let shown = |lib: &mut Library| { lib.view = View::Recordings; lib.update_rows(); lib.rows.len() };
+    tv.set_pin("2468");
+    tv.toggle_lock("News 1");
+    assert_eq!(shown(&mut tv), 2);
+    tv.lock();
+    assert_eq!(shown(&mut tv), 0);
+    assert!(!tv.is_key_open(&all[0].key));
+
+    // The folder and its login go along only with a tick of their own, and not with that for the other logins.
+    phone.settings.share_folder = "smb://nas/video".into();
+    phone.settings.record_folder = phone.settings.share_folder.clone();
+    phone.settings.shares = vec![Login { host: "nas".into(), user: "me".into(), password: "secret word".into() }];
+    let watched = |lib: &mut Library, key: &str, position: i64, last: i64| lib.history.record(Watched { last, length: 3_600_000, ..film(key, position) });
+    watched(&mut phone, &format!("phone/rec/{start}"), 1_200_000, crate::now() - 50);
+    let (mut a, mut b) = (Bundle::default(), Bundle::default());
+    fn share(one: &mut Bundle, lib: &mut Library, other: &Bundle, logins: bool) -> bool {
+        // With the tick for the folder in the network.
+        let news = one.note(lib, true) | (logins && one.note_share(lib));
+        one.join(other);
+        one.put(lib, |_| true);
+        one.put_share(lib, logins);
+        news
+    }
+    share(&mut a, &mut phone, &b, false);
+    share(&mut b, &mut tv, &a, false);
+    assert!(tv.settings.share_folder.is_empty() && tv.settings.shares.is_empty());
+    let r = tv.recorder.get(&all[0].key).unwrap();
+    assert_eq!((&*r.channel, &*r.name, &*r.title, r.length), ("tv/live/11", "Eleven", "News: late", 3_600_000));
+    assert_eq!(tv.history.get(&r.key).unwrap().position, 1_200_000);
+    share(&mut a, &mut phone, &b, true);
+    share(&mut b, &mut tv, &a, true);
+    assert_eq!((&*tv.settings.share_folder, &tv.settings.shares), ("smb://nas/video", &phone.settings.shares));
+    assert!(tv.settings.record_folder.is_empty(), "where it records to is its own choice");
+    // Watched further on the TV, and then it is quiet: no device undoes what the other has written.
+    watched(&mut tv, &all[0].key, 2_000_000, crate::now() - 10);
+    for _ in 0..2 {
+        share(&mut b, &mut tv, &a, true);
+        share(&mut a, &mut phone, &b, true);
+    }
+    assert_eq!(phone.history.get(&format!("phone/rec/{start}")).unwrap().position, 2_000_000);
+    assert!(!share(&mut b, &mut tv, &a, true) && !share(&mut a, &mut phone, &b, true));
+    // Removed here, it does not come back.
+    tv.settings.forget_shares();
+    share(&mut b, &mut tv, &a, true);
+    assert!(tv.settings.shares.is_empty() && !phone.settings.shares.is_empty());
+
+    // While the folder is away, nothing is taken for deleted. What the phone deletes goes from the TV.
+    crate::place::tests::set(&dir, false);
+    tv.recorder.look_at(&dir, "tv");
+    assert_eq!(tv.recorder.count(), 2);
+    crate::place::tests::set(&dir, true);
+    std::fs::remove_file(dir.join(&first)).unwrap();
+    tv.recorder.look_at(&dir, "tv");
+    assert_eq!(tv.recorder.list().iter().map(|r| &*r.title).collect::<Vec<_>>(), ["Film"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

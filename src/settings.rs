@@ -1,5 +1,5 @@
 //! The settings, as a page in the place of the lists. The video goes on beside it.
-use crate::look::{self, ACCENTS, Rgb, THEMES, bold, plain};
+use crate::look::{self, ACCENTS, CONTRASTS, Rgb, THEMES, bold, plain};
 use crate::playlists::Window;
 use crate::{App, store, update};
 use ipanatv_core::ratings;
@@ -66,8 +66,8 @@ impl App {
     /// Gives everything the chosen colours.
     pub(crate) fn dress(&mut self) {
         let s = &self.lib.settings;
-        self.look = look::Look::new(s.background, s.accent);
-        self.over = look::Look::over_video(s.accent);
+        self.look = look::Look::new(s.background, s.accent, s.contrast);
+        self.over = look::Look::over_video(s.accent, s.contrast);
         let visuals = self.look.visuals();
         self.ctx.all_styles_mut(|style| style.visuals = visuals.clone());
         let theme = if self.look.dark { egui::SystemTheme::Dark } else { egui::SystemTheme::Light };
@@ -121,7 +121,7 @@ impl App {
         });
         if self.settings != before {
             self.unsaved = true;
-            if (self.settings.background, self.settings.accent) != (before.background, before.accent) {
+            if (self.settings.background, self.settings.accent, self.settings.contrast) != (before.background, before.accent, before.contrast) {
                 self.dress();
             }
         }
@@ -149,7 +149,7 @@ impl App {
                     let on = chosen == (*background, *accent);
                     let (rect, r) = ui.allocate_exact_size(size, Sense::click());
                     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
-                    let own = look::Look::new(*background, *accent);
+                    let own = look::Look::new(*background, *accent, self.settings.contrast);
                     let p = ui.painter();
                     let edge = if on { Stroke::new(2.0, look.accent_line) } else { Stroke::new(1.0, if r.hovered() { look.muted } else { look.line }) };
                     p.rect(rect, 10.0, own.bg, edge, StrokeKind::Inside);
@@ -164,6 +164,16 @@ impl App {
                 }
             });
         }
+        title(ui, &look, "Text contrast");
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            for (n, name) in CONTRASTS.iter().enumerate() {
+                if look::chip(ui, &look, name, self.settings.contrast.min(2) as usize == n).clicked() {
+                    self.settings.contrast = n as u8;
+                }
+            }
+        });
+        note(ui, "Makes grey texts, times and lines easier to see.");
         title(ui, &look, "Text and button size");
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);

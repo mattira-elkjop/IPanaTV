@@ -65,6 +65,15 @@ pub fn remove(path: &Path) -> Result<()> {
     if share::is(path) { share::remove(path) } else { std::fs::remove_file(path) }
 }
 
+/// The names of the files in a folder.
+pub(crate) fn files(path: &Path) -> Result<Vec<String>> {
+    reach(path)?;
+    if share::is(path) {
+        return share::files(path);
+    }
+    Ok(std::fs::read_dir(path)?.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_file())).filter_map(|e| e.file_name().into_string().ok()).collect())
+}
+
 pub(crate) fn make_folder(path: &Path) -> Result<()> {
     reach(path)?;
     if share::is(path) { share::make_folder(path) } else { std::fs::create_dir_all(path) }

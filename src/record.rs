@@ -66,6 +66,7 @@ impl App {
                 ctx.request_repaint_after(Duration::from_millis(50));
             }
         }
+        self.lib.look_for_recordings(self.view == View::Recordings);
         if let Some(news) = self.lib.recorder.take_news() {
             self.status = news;
         }

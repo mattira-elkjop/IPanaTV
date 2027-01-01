@@ -6,7 +6,7 @@ use eframe::egui::{self, Align2, Color32, FontFamily, FontId, Pos2, Rect, Respon
 use ipanatv_core::library::Lock;
 use ipanatv_core::themes::{self, Colours};
 pub use ipanatv_core::library::count;
-pub use ipanatv_core::themes::{ACCENTS, Rgb, THEMES};
+pub use ipanatv_core::themes::{ACCENTS, CONTRASTS, Rgb, THEMES};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Look {
@@ -36,8 +36,8 @@ fn of([r, g, b]: Rgb) -> Color32 {
 }
 
 impl Look {
-    pub fn new(background: Rgb, accent: Rgb) -> Self {
-        let c = Colours::new(background, accent);
+    pub fn new(background: Rgb, accent: Rgb, contrast: u8) -> Self {
+        let c = Colours::new(background, accent, contrast);
         Look {
             bg: of(c.bg), panel: of(c.panel), raised: of(c.raised), line: of(c.line), text: of(c.text), muted: of(c.muted),
             accent: of(c.accent), accent_line: of(c.accent_line), ink: of(c.ink), alert: of(c.alert), dark: c.dark,
@@ -45,8 +45,8 @@ impl Look {
     }
 
     /// Over the picture everything is dark, whatever the rest looks like. Only the accent follows.
-    pub fn over_video(accent: Rgb) -> Self {
-        Self::new(crate::overlay::BACKGROUND, accent)
+    pub fn over_video(accent: Rgb, contrast: u8) -> Self {
+        Self::new(crate::overlay::BACKGROUND, accent, contrast)
     }
 
     /// Gives egui's own widgets the same colours.

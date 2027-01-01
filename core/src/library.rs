@@ -582,6 +582,13 @@ impl Library {
         Order { account: self.account.id.clone(), channel: self.key_of(Row::Item(item)), name: self.name_of(item), title: title.into(), url: self.playlist.item(item).url.into(), until, folder: self.record_folder(usual), spare: usual.into(), patient: false }
     }
 
+    /// Finds what the user's other devices have recorded to the same folder, in the network or on a drive.
+    pub fn look_for_recordings(&self, soon: bool) {
+        let mut folders: Vec<std::path::PathBuf> = [&self.settings.record_folder, &self.settings.share_folder].into_iter().filter(|f| !f.is_empty()).map(Into::into).collect();
+        folders.dedup();
+        self.recorder.look_in(folders, &self.account.id, soon);
+    }
+
     /// What is planned, and what was missed. The first first.
     fn planned(&self) -> Vec<Plan> {
         self.schedule.list().into_iter().filter(|p| !matches!(p.state, State::Running(_))).collect()
@@ -2394,8 +2401,11 @@ impl Library {
         let of = past::read_key(key).map(|k| k.0).or_else(|| self.recorder.get(key).map(|r| r.channel)).unwrap_or_else(|| key.to_string());
         self.find(&of).map_or_else(|| !self.has_locks(&of), |n| self.is_open(Row::Item(n)))
     }
-    /// Whether the playlist that a key belongs to has locked categories.
+    /// Whether the playlist that a key belongs to has locked categories. Without one it could be any.
     fn has_locks(&self, key: &str) -> bool {
+        if key.is_empty() {
+            return self.picks.0.values().any(|p| !p.locked.is_empty());
+        }
         self.picks.0.get(key.split('/').next().unwrap_or_default()).is_some_and(|p| !p.locked.is_empty())
     }
 

@@ -23,6 +23,8 @@ class Look(c: IntArray, private val dp: Float) {
     val alert = c[9]
     /** The accent over the picture. */
     val glow = c[10]
+    /** Less important texts over the picture. */
+    val soft = c[13]
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {

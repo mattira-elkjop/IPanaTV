@@ -18,7 +18,7 @@ use crate::schedule::{self, State, Word};
 use crate::skip::{Chapter, Part, Skip};
 use crate::store::{self, Follow, LIVE_BUFFERS, RECORD_BEFORE, RECORD_MORE, REFRESH_HOURS, Reminder, SHIFT_MOST, SHIFT_STEP, Watched, refresh_name, shift_name};
 use crate::sync::{self, Change, Sync};
-use crate::themes::{Colours, THEMES};
+use crate::themes::{Colours, CONTRASTS, THEMES};
 use crate::{now, shows, subscription, when};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -180,6 +180,7 @@ enum What {
     Heading(&'static str),
     Colours,
     Size,
+    Contrast,
     Hand,
     Covers,
     Images,
@@ -225,8 +226,8 @@ pub const MORE_INTRO: &str = "If the video has its intro, recap or credits marke
 pub const MORE_PAUSE: &str = "All flash storage wears slowly with use. If you watch a lot of live TV, an external hard drive or a network folder spares the device's own storage.";
 
 /// The settings in their order, by page.
-const SETTINGS: [What; 49] = [
-    What::Heading("Appearance"), What::Colours, What::Size, What::Hand, What::Covers, What::Details,
+const SETTINGS: [What; 50] = [
+    What::Heading("Appearance"), What::Colours, What::Contrast, What::Size, What::Hand, What::Covers, What::Details,
     What::Heading("Playback"), What::StartLast, What::Next, What::Intro, What::Buffer, What::Rate,
     What::Heading("Channels and guide"), What::Tidy, What::Numbers, What::Recent, What::HideNew, What::Events, What::Shift,
     What::Heading("Covers and descriptions"), What::Images, What::Descriptions, What::Find, What::Ages, What::Region,
@@ -305,6 +306,9 @@ pub enum Deed {
     Go(usize),
     SyncNow,
     SyncLogins(bool),
+
+    /// With the folder in the network and its login, or without.
+    SyncShare(bool),
     SyncTvKey(bool),
     /// The playlist of another device that is the one in use here.
     SyncSame(String),
@@ -737,7 +741,8 @@ impl Tv {
     pub fn has(&self, place: Place) -> bool {
         if place == Place::Recordings {
             // It stays when the last one is deleted in it.
-            return self.lib.count_recordings() > 0 || self.place() == place;
+            // With a folder in the network, other devices may have recorded something there.
+            return self.lib.count_recordings() > 0 || self.place() == place || !self.lib.settings.share_folder.is_empty() && !cfg!(target_family = "wasm");
         }
         self.lib.playlist.groups.iter().any(|g| g.count(place.section()) > 0)
     }
@@ -1686,7 +1691,8 @@ impl Tv {
         if let Some(told) = self.lib.schedule.take_news() {
             self.note = told;
         }
-        if self.lib.schedule.take_changed() {
+        self.lib.look_for_recordings(self.lib.view == View::Recordings);
+        if self.lib.schedule.take_changed() | self.lib.recorder.take_changed() {
             self.news += 1;
             if self.lib.view == View::Recordings {
                 self.update();
@@ -2829,6 +2835,9 @@ impl Tv {
                 self.sync.set_logins(on);
                 return Then::Settings;
             }
+            Deed::SyncShare(on) => {
+                self.sync.share_folder(on);
+            }
             Deed::SyncTvKey(on) => {
                 self.sync.share_tv_key(on);
                 return Then::Settings;
@@ -2979,6 +2988,7 @@ impl Tv {
             let (name, help) = match w {
                 What::Heading(name) => return Setting { name, value: None, help: "" },
                 What::Colours => ("Colours", ""),
+                What::Contrast => ("Text contrast", "Makes grey texts, times and lines easier to see."),
                 What::Size => ("Text and button size", ""),
                 What::Hand => ("Controls", "Automatic picks the layout that suits this device."),
                 What::Covers => ("Show movies and series as", ""),
@@ -3058,6 +3068,7 @@ impl Tv {
         match w {
             What::Heading(_) => (vec![], None),
             What::Colours => (THEMES.iter().map(|t| t.0.to_string()).collect(), THEMES.iter().position(|t| (t.1, t.2) == (s.background, s.accent))),
+            What::Contrast => (CONTRASTS.map(String::from).to_vec(), Some(s.contrast.min(2) as usize)),
             What::Size => (SIZES.iter().map(|(n, name)| format!("{name}, {n} %")).collect(), SIZES.iter().position(|(n, _)| *n == s.size)),
             What::Covers => either(["Covers", "List"], s.film_list),
             What::Images => on(s.images),
@@ -3113,6 +3124,7 @@ impl Tv {
         let on = n == 1;
         match SETTINGS.get(line) {
             Some(What::Colours) if n < THEMES.len() => (s.background, s.accent) = (THEMES[n].1, THEMES[n].2),
+            Some(What::Contrast) if n < CONTRASTS.len() => s.contrast = n as u8,
             Some(What::Size) if n < SIZES.len() => s.size = SIZES[n].0,
             Some(What::Covers) => s.film_list = on,
             Some(What::Images) => s.images = on,
@@ -3201,6 +3213,10 @@ impl Tv {
                 self.offers.splice(0..0, strangers);
                 let logins = self.sync.logins();
                 self.offers.push(Offer { name: format!("{}Include playlist logins and keys", if logins { "✓  " } else { "" }), what: Deed::SyncLogins(!logins) });
+                let share = self.sync.shares_folder();
+                if share || !self.lib.settings.share_folder.is_empty() {
+                    self.offers.push(Offer { name: format!("{}Include my network folder", if share { "✓  " } else { "" }), what: Deed::SyncShare(!share) });
+                }
                 let key = self.sync.shares_tv_key();
                 if key || self.sync.has_tv_key() {
                     self.offers.push(Offer { name: format!("{}Include my Samsung TV key", if key { "✓  " } else { "" }), what: Deed::SyncTvKey(!key) });
@@ -3277,7 +3293,7 @@ impl Tv {
     }
 
     pub fn colours(&self) -> Colours {
-        Colours::new(self.lib.settings.background, self.lib.settings.accent)
+        Colours::new(self.lib.settings.background, self.lib.settings.accent, self.lib.settings.contrast)
     }
 
     /// What the device in the network has said, if it has: what is wrong or has been done, and what is next.

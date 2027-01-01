@@ -236,7 +236,7 @@ thread_local!(static SHUT: std::cell::Cell<bool> = const { std::cell::Cell::new(
 
 /// Parts that need a data folder of their own, each in a process of its own so that they need not wait
 /// for each other. They wait a lot, because they record in real time.
-const APART: [&str; 4] = ["records", "records_far_away", "plans", "pauses"];
+const APART: [&str; 5] = ["found_elsewhere", "records", "records_far_away", "plans", "pauses"];
 
 #[test]
 fn recordings_and_plans() {
@@ -272,6 +272,7 @@ fn apart() {
             schedule::planned_for_real(&dir);
             schedule::planned_on_a_tv(&dir);
         }
+        "found_elsewhere" => newer::recordings_of_other_devices(),
         other => panic!("{other}"),
     }
     std::fs::remove_dir_all(dir).unwrap();
@@ -1587,9 +1588,24 @@ fn a_tv_names_and_joins_series() {
 fn every_colour_can_be_read() {
     const STEPS: [u8; 8] = [0, 51, 102, 119, 128, 153, 204, 255];
     let any = STEPS.iter().flat_map(|r| STEPS.iter().flat_map(move |g| STEPS.iter().map(move |b| [*r, *g, *b])));
+    // Whoever changes nothing sees what was there before.
+    let usual = themes::Colours::new(themes::THEMES[0].1, themes::THEMES[0].2, 0);
+    assert_eq!((usual.line, usual.text, usual.muted), ([0x3A, 0x3B, 0x3F], [0xF3, 0xF3, 0xF4], [0x95, 0x96, 0x98]));
     let own = themes::THEMES.iter().map(|t| (t.1, t.2));
     for (background, accent) in any.flat_map(|b| themes::ACCENTS.into_iter().chain([b, [0; 3], [255, 0, 0], [0, 0, 255]]).map(move |a| (b, a))).chain(own) {
-        let look = themes::Colours::new(background, accent);
+        for more in 1..3 {
+            let look = themes::Colours::new(background, accent, more);
+            let (grey, edge) = [(7.0, 1.8), (10.0, 3.0)][more as usize - 1];
+            // Halfway between black and white nothing stands out more than black or white does.
+            let most = |s: [u8; 3]| themes::contrast([0; 3], s).max(themes::contrast([255; 3], s)) - 0.1;
+            for s in [look.bg, look.panel, look.raised] {
+                assert!(themes::contrast(look.muted, s) >= if most(s) < grey { 4.5 } else { 4.5f32.max(grey.min(most(look.raised))) }, "{background:?} {more}");
+                assert!(themes::contrast(look.line, s) >= edge && themes::contrast(look.alert, s) >= 4.5 && themes::contrast(look.accent_line, s) >= 4.5);
+            }
+            let plain = themes::Colours::new(background, accent, 0);
+            assert!(themes::contrast(look.muted, look.bg) >= themes::contrast(plain.muted, plain.bg));
+        }
+        let look = themes::Colours::new(background, accent, 0);
         for surface in [look.bg, look.panel, look.raised] {
             for color in [look.text, look.muted, look.accent_line, look.alert] {
                 let c = themes::contrast(color, surface);

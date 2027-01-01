@@ -316,9 +316,9 @@ def test_held_ok():
 def test_vlc_log():
     """What About says of VLC."""
     keys(BACK, wait=1)
-    keys(*[LEFT] * 4, *[DOWN] * 9, OK, wait=0.4)
+    keys(*[LEFT] * 4, END, OK, wait=0.6)
     see('Backup and sync')
-    keys(*[DOWN] * 12, RIGHT, wait=0.3)
+    keys(END, RIGHT, wait=0.6)
     see('VLC, the second player')
     see('needed')
     for _ in range(8):

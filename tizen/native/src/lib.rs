@@ -226,7 +226,7 @@ fn answer(app: &mut App, what: &str, with: &[&str]) -> String {
         "firstChannel" => { let p = tv.first_channel(); play(tv, p) }
         "colours" => {
             let c = tv.colours();
-            let all = [c.bg, c.panel, c.raised, c.line, c.text, c.muted, c.accent, c.accent_line, c.ink, c.alert, c.on_picture()];
+            let all = [c.bg, c.panel, c.raised, c.line, c.text, c.muted, c.accent, c.accent_line, c.ink, c.alert, c.on_picture(), c.soft];
             let all = all.map(|[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}"));
             all.into_iter().chain([((tv.size() * 100.0).round() as i32).to_string()]).collect::<Vec<_>>().join("\u{1f}")
         }

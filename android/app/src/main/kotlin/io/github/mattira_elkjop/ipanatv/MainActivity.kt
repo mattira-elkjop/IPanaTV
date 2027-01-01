@@ -120,7 +120,7 @@ class MainActivity : Activity(), Around {
     /** The usual size is made for a TV across the room. A finger needs somewhat more. */
     private fun scaled(all: IntArray) = all[11] / (if (touch) 85f else 100f)
     /** They look different by now, because of a choice in the settings or on another device. */
-    private fun differs(all: IntArray) = all[0] != look.bg || all[6] != look.accent || scaled(all) != size || (all[12] == 2 || all[12] == 0 && !television) != touch
+    private fun differs(all: IntArray) = all[0] != look.bg || all[5] != look.muted || all[6] != look.accent || all[13] != look.soft || scaled(all) != size || (all[12] == 2 || all[12] == 0 && !television) != touch
 
     private val television by lazy {
         (getSystemService(UI_MODE_SERVICE) as android.app.UiModeManager).currentModeType == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION ||
@@ -954,6 +954,8 @@ class MainActivity : Activity(), Around {
     }
 
     private fun guideAndNames(starting: Boolean, asked: Boolean = false) {
+        // What the user has asked for is made up for when nothing plays any more.
+        if (player != null && asked) owed = true
         if (player != null || refreshing) return
         refreshing = true
         net.execute {
@@ -2043,6 +2045,8 @@ class MainActivity : Activity(), Around {
     private var refreshing = false
     /** A newer playlist was fetched and let go of again, because something played. */
     private var stale = false
+    /** The TV guide was asked for while something played. */
+    private var owed = false
 
     /** `more` goes on with the TV guide, if that is due too. `asked` fetches it in any case. */
     private fun refresh(more: Boolean = false, asked: Boolean = false) {
@@ -2056,17 +2060,20 @@ class MainActivity : Activity(), Around {
                 refreshing = false
                 fetching = ""
                 if (isDestroyed) return@post
-                when {
-                    problem.isNotEmpty() -> if (built) update { here }
-                    player != null || !built -> {
-                        stale = true
-                        work.execute { Core.drop() }
-                    }
-                    else -> takeNewer { Core.take(it) }
-                }
+                if (problem.isEmpty()) takeWhenFree() else if (built) update { here }
                 if (more || asked) guideAndNames(false, asked)
             }
         }
+    }
+
+    /** An open menu stays, and so does what is being moved. The newer playlist waits for that. */
+    private fun takeWhenFree() {
+        if (isDestroyed) return
+        if (player != null || !built) {
+            stale = true
+            work.execute { Core.drop() }
+        } else if (menu != null || side.carry != null) main.postDelayed(::takeWhenFree, 1000)
+        else takeNewer { Core.take(it) }
     }
 
     private fun takeNewer(take: (String) -> Int) {
@@ -2592,6 +2599,12 @@ class MainActivity : Activity(), Around {
             if (over && Core.series().isNotEmpty()) row + 1 else row
         }
         share(2000)
+        if (owed) main.postDelayed({
+            if (owed && player == null && !isDestroyed) {
+                owed = false
+                guideAndNames(false, true)
+            }
+        }, 3000)
     }
 
     // The remote control, apart from what a list or the player does with it

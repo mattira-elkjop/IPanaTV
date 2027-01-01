@@ -6,7 +6,7 @@ use crate::accounts::{escape, unescape};
 use crate::rewind::Rewind;
 use crate::{data, media::minutes, net, now, place::{self, Far, View}, portal, secret, share, store, stream::{self, Stream, PACKET}};
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
@@ -58,6 +58,9 @@ pub struct Recording {
     pub length: i64,
     pub size: u64,
     pub how: How,
+    /// Made by another device of the user's, and found by its files. Its channel is known once the sync has told it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub found: bool,
 }
 
 impl Recording {
@@ -151,6 +154,11 @@ struct Inner {
     both: AtomicBool,
     /// Something in the list has changed.
     changed: AtomicBool,
+    /// Files that were deleted here, which must not be found again meanwhile.
+    deleted: Mutex<HashSet<PathBuf>>,
+    /// Folders are being looked through, or when that was done last.
+    looking: AtomicBool,
+    looked: Mutex<Option<(Vec<PathBuf>, Instant)>>,
     /// The latest that nothing came of, and why.
     nothing: Mutex<Option<(String, String)>>,
 }
@@ -170,6 +178,26 @@ pub(crate) enum Stop {
     /// It is worth another try.
     Lost(String),
     Never(String),
+}
+
+/// What the name of a file tells that `start_with` has made: the title, when it began, and which part it is.
+fn read_name(file: &str) -> Option<(String, i64, usize)> {
+    let name = file.strip_suffix(".ts")?;
+    // " (2)" was added where there was such a file already.
+    let plain = |s: &str| s.strip_suffix(')').and_then(|t| t.rsplit_once(" (")).filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).map_or(s.to_string(), |(t, _)| t.to_string());
+    let name = plain(name);
+    let (base, part) = name.rsplit_once(" part ").and_then(|(b, n)| Some((plain(b), n.parse().ok()?))).unwrap_or((name.clone(), 1));
+    let at = base.len().checked_sub(16).filter(|n| base.is_char_boundary(*n))?;
+    let start = chrono::NaiveDateTime::parse_from_str(&base[at..], "%Y-%m-%d %H.%M").ok()?;
+    let start = start.and_local_timezone(chrono::Local).earliest()?.timestamp();
+    Some((base[..at].trim().to_string(), start, part)).filter(|n| !n.0.is_empty())
+}
+
+/// The minute in which a recording began, from its key. Every device can tell this much, also from the files alone.
+pub(crate) fn minute(key: &str) -> Option<i64> {
+    let mut parts = key.split('/').skip(1);
+    let number: i64 = parts.next().filter(|p| *p == "rec").and(parts.next())?.parse().ok()?;
+    Some(number / 60 * 60)
 }
 
 /// Marks the key of a recording: "account/rec/number".
@@ -235,6 +263,11 @@ impl Recorder {
                 self.save();
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn add(&self, r: Recording) {
+        lock(&self.0.list).push(r);
     }
 
     pub fn list(&self) -> Vec<Recording> {
@@ -323,6 +356,89 @@ impl Recorder {
         self.0.both.store(true, Ordering::Relaxed);
     }
 
+    /// Looks in these folders for what the user's other devices have recorded there, in the background. What they
+    /// have deleted goes from the list. `soon`: the user is looking at the list. A sleeping drive is not woken for
+    /// nothing otherwise.
+    pub fn look_in(&self, folders: Vec<PathBuf>, account: &str, soon: bool) {
+        let good = Duration::from_secs(if soon { 20 } else { 3600 });
+        if folders.is_empty() || account.is_empty() || self.job().is_some() || lock(&self.0.looked).as_ref().is_some_and(|(f, t)| *f == folders && t.elapsed() < good) || self.0.looking.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        *lock(&self.0.looked) = Some((folders.clone(), Instant::now()));
+        let (all, account) = (self.clone(), account.to_string());
+        crate::aside::aside(move || {
+            folders.iter().for_each(|f| all.look_at(f, &account));
+            all.0.looking.store(false, Ordering::Relaxed);
+        });
+    }
+
+    pub(crate) fn look_at(&self, folder: &Path, account: &str) {
+        // One that is away says nothing about what is in it.
+        let Ok(names) = place::files(folder) else { return };
+        let mut groups: BTreeMap<(i64, String), Vec<(usize, String)>> = BTreeMap::new();
+        for name in names {
+            if let Some((title, start, part)) = read_name(&name) {
+                groups.entry((start, title)).or_default().push((part, name));
+            }
+        }
+        let mut any = false;
+        for ((start, title), mut files) in groups.clone() {
+            files.sort();
+            // Without one in the middle, only what is before it can be played.
+            let parts: Vec<String> = files.into_iter().enumerate().take_while(|(n, f)| f.0 == n + 1).map(|(_, f)| f.1).collect();
+            if parts.is_empty() || parts.iter().any(|p| lock(&self.0.deleted).contains(&folder.join(p))) {
+                continue;
+            }
+            let known = self.list().into_iter().find(|r| r.folder == folder && (r.parts.iter().any(|p| parts.contains(p)) || !r.found && r.start / 60 * 60 == start));
+            let mut r = match known {
+                // It may have been found while it was still growing.
+                Some(r) if r.found && (r.parts != parts || start > now() - 86_400 && parts.last().is_some_and(|p| place::size(&folder.join(p)).is_ok_and(|s| parts.len() > 1 || s != r.size))) => Recording { parts, ..r },
+                Some(_) => continue,
+                None => Recording { title, start, folder: folder.into(), parts, how: How::Whole, found: true, ..Default::default() },
+            };
+            let before = (r.size, r.length);
+            mend(&mut r);
+            if r.size == 0 || (r.size, r.length) == before {
+                continue;
+            }
+            let mut list = lock(&self.0.list);
+            // One of its own may have begun meanwhile.
+            if list.iter().any(|o| !o.found && o.folder == r.folder && o.start / 60 * 60 == start) {
+                continue;
+            }
+            if r.key.is_empty() {
+                let mut number = start;
+                while list.iter().any(|o| o.key.ends_with(&format!("/rec/{number}"))) {
+                    number += 1;
+                }
+                r.key = format!("{account}/rec/{number}");
+            }
+            list.retain(|o| o.key != r.key);
+            let at = list.partition_point(|o| o.start <= r.start);
+            list.insert(at, r);
+            any = true;
+        }
+        let there: HashSet<&String> = groups.values().flatten().map(|f| &f.1).collect();
+        let mut list = lock(&self.0.list);
+        let before = list.len();
+        list.retain(|r| !r.found || r.folder != folder || r.parts.first().is_some_and(|p| there.contains(p)));
+        any |= list.len() != before;
+        drop(list);
+        if any {
+            self.save();
+        }
+    }
+
+    /// What the sync tells about one that was found here. True if that is new.
+    pub(crate) fn learn(&self, key: &str, channel: &str, name: &str, title: &str, length: i64) -> bool {
+        let news = |r: &Recording| r.found && (&*r.channel, &*r.name, &*r.title, r.length) != (channel, name, title, length);
+        if !self.get(key).is_some_and(|r| news(&r)) {
+            return false;
+        }
+        self.change(key, |r| (r.channel, r.name, r.title, r.length) = (channel.into(), name.into(), title.into(), length));
+        true
+    }
+
     /// What there is to tell since the last call.
     pub fn take_news(&self) -> Option<String> {
         let mut told = lock(&self.0.told);
@@ -364,7 +480,8 @@ impl Recorder {
         }
         let start = now();
         let title = if order.title.trim().is_empty() { order.name.clone() } else { order.title.clone() };
-        let shape = format!("{title} {}", crate::when(start, "%Y-%m-%d %H.%M"));
+        // The time has to stay in the name, for it is what other devices know the recording by.
+        let shape = format!("{} {}", title.chars().take(90).collect::<String>().trim(), crate::when(start, "%Y-%m-%d %H.%M"));
         // Never over a file that is there already.
         let base = (1..).map(|n| if n == 1 { shape.clone() } else { format!("{shape} ({n})") }).find(|b| far || !order.folder.join(data::safe_file_name(b, "ts")).exists()).unwrap();
         let mut number = start;
@@ -449,10 +566,12 @@ impl Recorder {
                 return Err("The network folder isn't available now".into());
             }
             // That it is gone is seen at once, and if it could not be deleted it comes back.
+            lock(&self.0.deleted).extend(r.files());
             let all = self.clone();
             std::thread::spawn(move || {
                 if r.files().any(|f| place::remove(&f).is_err_and(|e| e.kind() != ErrorKind::NotFound)) {
                     lock(&all.0.told).push(format!("{} couldn't be deleted from the network folder", r.title));
+                    lock(&all.0.deleted).retain(|d| !r.files().any(|f| f == *d));
                     lock(&all.0.list).push(r);
                     all.save();
                 }

@@ -9,8 +9,9 @@ use crate::accounts::Account;
 use crate::data::Section;
 use crate::drive::{Earlier, Drive, SignIn, Step, Waits};
 use crate::library::Library;
+use crate::recorder::{self, How};
 use crate::store::{self, Favourite, Folder, Follow, Parts, Picks, Settings, Watched};
-use crate::{now, secret};
+use crate::{now, place, secret};
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -70,6 +71,9 @@ pub struct Bundle {
     /// The same for the keys of Samsung TVs.
     #[serde(skip_serializing_if = "is_never")]
     no_keys: i64,
+    /// And for the folder in the network.
+    #[serde(skip_serializing_if = "is_never")]
+    no_shares: i64,
     /// When the user last made everything as it was once. What was watched to the end before that
     /// may count as not watched again.
     back: i64,
@@ -179,6 +183,13 @@ const KEY: &str = "key/";
 /// with another one never takes the place of the first. Only if the user wants that, since whoever has such a key
 /// can sign apps for the TV.
 const TV_KEY: &str = "tvkey/";
+/// A folder in the network where recordings go, with its login. It goes along only if the user has ticked that.
+const SHARE: &str = "share/";
+/// What is in such a folder, by the minute it began: the channel, its name, the title and the length. Only the device
+/// that has recorded it tells that.
+const RECORDED: &str = "recorded/";
+/// How far it was watched.
+const SEEN_RECORDED: &str = "seenrec/";
 
 /// Where a category is hidden or needs the PIN, one cell for each part of the playlist, since version 1.31.0: as in
 /// `part/lock/movies/Kids`. Earlier versions know only its name, which for them holds everywhere.
@@ -371,7 +382,7 @@ impl Bundle {
         let mut back = time;
         let mut turn = |mine: &mut Cells, then: &Cells| {
             // A key for a TV isn't a thing of some day: without it nothing can be updated there.
-            for (key, cell) in mine.iter_mut().filter(|(k, _)| !k.starts_with(TV_KEY)) {
+            for (key, cell) in mine.iter_mut().filter(|(k, _)| !k.starts_with(TV_KEY) && !k.starts_with(SHARE)) {
                 let v = then.get(key).map_or("", |c| &c.v);
                 if cell.v != v {
                     // Also if the clock of the device where it was watched is ahead.
@@ -380,7 +391,7 @@ impl Bundle {
                     back = back.max(cell.t);
                 }
             }
-            for (key, c) in then.iter().filter(|(k, c)| !c.v.is_empty() && !k.starts_with(TV_KEY)) {
+            for (key, c) in then.iter().filter(|(k, c)| !c.v.is_empty() && !k.starts_with(TV_KEY) && !k.starts_with(SHARE)) {
                 mine.entry(key.clone()).or_insert_with(|| Cell { v: c.v.clone(), t: time });
             }
         };
@@ -426,8 +437,19 @@ impl Bundle {
             changed |= note_all(&mut list.later, keys.map(|(k, v)| (format!("{KEY}{k}"), json(&v.trim()))).collect(), time, |_| false);
             changed |= note_all(&mut list.cells, picks, first, |k| shared && !k.starts_with("seen/"));
             let own = format!("{id}/");
+            let recorded = lib.recorder.list().into_iter().filter(|r| !r.found && r.how != How::Running && r.size > 0 && place::far(&r.folder));
+            let recorded = recorded.filter_map(|r| Some((format!("{RECORDED}{}", recorder::minute(&r.key)?), json(&(r.channel.strip_prefix(&own)?, &r.name, &r.title, r.length)))));
+            changed |= note_all(&mut list.later, recorded.collect(), time, |_| false);
+            for e in lib.history.entries.iter().filter(|e| e.key.starts_with(&own)) {
+                let Some(at) = recorder::minute(&e.key).filter(|_| lib.recorder.get(&e.key).is_some_and(|r| place::far(&r.folder))) else { continue };
+                let (v, cell) = (json(&Watched { key: String::new(), ..e.clone() }), list.later.entry(format!("{SEEN_RECORDED}{at}")).or_default());
+                if cell.v != v {
+                    let t = if e.last > cell.t { e.last.min(time) } else { time };
+                    (*cell, changed) = (Cell { v, t: t.max(cell.t + 1) }, true);
+                }
+            }
             for e in &lib.history.entries {
-                // A recording is a file of this device, and of no use to the others.
+                // A recording is a file of this device. One in the network is among `later`.
                 let Some(key) = e.key.strip_prefix(&own).filter(|k| !k.starts_with("rec/")) else { continue };
                 let v = json(&Watched { key: String::new(), ..e.clone() });
                 let cell = list.cells.entry(format!("seen/{key}")).or_default();
@@ -435,6 +457,12 @@ impl Bundle {
                     // When it was watched counts, not when this device could tell.
                     let t = if e.last > cell.t { e.last.min(time) } else { time };
                     (*cell, changed) = (Cell { v, t: t.max(cell.t + 1) }, true);
+                }
+            }
+            for (key, at) in lib.gone.0.iter().filter(|(k, _)| k.starts_with(&own)) {
+                let Some(cell) = recorder::minute(key).and_then(|m| list.later.get_mut(&format!("{SEEN_RECORDED}{m}"))) else { continue };
+                if !cell.v.is_empty() && lib.history.get(key).is_none() {
+                    (*cell, changed) = (Cell { v: String::new(), t: (*at).max(cell.t + 1) }, true);
                 }
             }
             for (key, at) in &lib.gone.0 {
@@ -462,6 +490,34 @@ impl Bundle {
         true
     }
 
+    /// Writes down the folder in the network, with its login. True if that is new.
+    pub(crate) fn note_share(&mut self, lib: &Library) -> bool {
+        let folder = &lib.settings.share_folder;
+        let Some(list) = lib.settings.accounts.first().map(|a| self.whose(a)).filter(|_| !folder.is_empty()).and_then(|w| self.lists.get_mut(&w)) else { return false };
+        let host = crate::share::host(folder.as_ref()).unwrap_or_default();
+        let login = json(&lib.settings.shares.iter().find(|l| l.host == host).cloned().unwrap_or(crate::share::Login { host, ..Default::default() }));
+        note_all(&mut list.later, [(format!("{SHARE}{folder}"), login)].into(), now().max(self.no_shares + 1), |_| false)
+    }
+
+    /// Takes the folder in the network that another device has shared, if there is none here. Where this device
+    /// records to stays its own choice. `own`: it shares its own too, so a newer login for the same folder counts.
+    pub(crate) fn put_share(&self, lib: &mut Library, own: bool) -> bool {
+        let s = &mut lib.settings;
+        let here = &s.share_folder;
+        let best = self.lists.values().flat_map(|l| &l.later).filter(|(_, c)| !c.v.is_empty()).filter_map(|(k, c)| Some((k.strip_prefix(SHARE)?, c))).filter(|(f, _)| if here.is_empty() { !s.share_off } else { own && f == here }).max_by_key(|f| f.1.t);
+        let Some((folder, login)) = best.and_then(|(f, c)| Some((f.to_string(), read::<crate::share::Login>(&c.v)?))) else { return false };
+        // Only what would also be accepted when it is typed.
+        if s.shares.contains(&login) && *here == folder || crate::share::tidy(&folder).is_none_or(|t| t.to_str() != Some(&folder)) {
+            return false;
+        }
+        s.shares.retain(|l| l.host != login.host);
+        s.shares.push(login);
+        s.share_folder = folder;
+        s.save();
+        place::forget();
+        true
+    }
+
     /// The keys for Samsung TVs that the user's devices have shared, the newest first.
     fn tv_keys(&self) -> Vec<String> {
         let mut all: Vec<&Cell> = self.lists.values().flat_map(|l| &l.later).filter(|(k, c)| k.starts_with(TV_KEY) && !c.v.is_empty()).map(|(_, c)| c).collect();
@@ -476,6 +532,7 @@ impl Bundle {
         self.back = self.back.max(other.back);
         self.no_logins = self.no_logins.max(other.no_logins);
         self.no_keys = self.no_keys.max(other.no_keys);
+        self.no_shares = self.no_shares.max(other.no_shares);
         join_cells(&mut self.settings, &other.settings, 0);
         join_cells(&mut self.same, &other.same, 0);
         join_cells(&mut self.devices, &other.devices, 0);
@@ -496,8 +553,10 @@ impl Bundle {
         for c in keys.filter(|c| !c.v.is_empty() && c.t <= self.no_logins) {
             (*c, any) = (Cell { v: String::new(), t: self.no_logins }, true);
         }
-        for (_, c) in self.lists.values_mut().flat_map(|l| &mut l.later).filter(|(k, c)| k.starts_with(TV_KEY) && !c.v.is_empty() && c.t <= self.no_keys) {
-            (*c, any) = (Cell { v: String::new(), t: self.no_keys }, true);
+        for (kind, until) in [(TV_KEY, self.no_keys), (SHARE, self.no_shares)] {
+            for (_, c) in self.lists.values_mut().flat_map(|l| &mut l.later).filter(|(k, c)| k.starts_with(kind) && !c.v.is_empty() && c.t <= until) {
+                (*c, any) = (Cell { v: String::new(), t: until }, true);
+            }
         }
         any
     }
@@ -613,6 +672,26 @@ impl Bundle {
                 }
                 let Some(e) = read::<Watched>(&cell.v) else { continue };
                 let e = Watched { key: format!("{own}{key}"), ..e };
+                match at {
+                    Some(n) if lib.history.entries[n] == e => continue,
+                    Some(n) => lib.history.entries[n] = e,
+                    None => lib.history.entries.push(e),
+                }
+                watched = true;
+            }
+            for r in lib.recorder.list().into_iter().filter(|r| r.key.starts_with(&own) && place::far(&r.folder)) {
+                let Some(m) = recorder::minute(&r.key) else { continue };
+                let told = list.later.get(&format!("{RECORDED}{m}")).and_then(|c| read::<(String, String, String, i64)>(&c.v));
+                if let Some((channel, name, title, length)) = told.filter(|_| r.found) {
+                    picked |= lib.recorder.learn(&r.key, &format!("{own}{channel}"), &name, &title, length);
+                }
+                let Some(cell) = list.later.get(&format!("{SEEN_RECORDED}{m}")) else { continue };
+                let at = lib.history.entries.iter().position(|e| e.key == r.key);
+                let Some(e) = read::<Watched>(&cell.v).filter(|_| !cell.v.is_empty()) else {
+                    dead.extend(at.filter(|n| cell.v.is_empty() && lib.history.entries[*n].last <= cell.t));
+                    continue;
+                };
+                let e = Watched { key: r.key.clone(), ..e };
                 match at {
                     Some(n) if lib.history.entries[n] == e => continue,
                     Some(n) => lib.history.entries[n] = e,
@@ -738,6 +817,9 @@ struct State {
     /// The same for the key of Samsung TVs.
     tv_key: bool,
     tv_decided: i64,
+    /// The same for the folder in the network.
+    share: bool,
+    share_decided: i64,
     /// Logins or keys have to be taken out of the restore points still.
     clean: bool,
     /// What can be gone back to, the newest first.
@@ -800,6 +882,28 @@ impl Sync {
         if !on {
             let last = s.bundle.lists.values().map(|l| l.login.t).max().unwrap_or(0);
             s.bundle.no_logins = s.decided.max(last);
+            s.bundle.drop_logins();
+            s.clean = true;
+        }
+        s.unsent = true;
+        // An exchange on its way does not know of it yet.
+        self.running = None;
+        self.next = Some(Instant::now());
+        self.save();
+    }
+    /// Whether the folder in the network goes along, with its login.
+    pub fn shares_folder(&self) -> bool {
+        self.state.share
+    }
+    /// Once that is turned off, it is taken out of the shared file and the restore points. It stays on every device
+    /// that has it.
+    pub fn share_folder(&mut self, on: bool) {
+        let s = &mut self.state;
+        s.share = on;
+        s.share_decided = now().max(s.bundle.no_shares + 1);
+        if !on {
+            let last = s.bundle.lists.values().flat_map(|l| &l.later).filter(|(k, _)| k.starts_with(SHARE)).map(|(_, c)| c.t).max().unwrap_or(0);
+            s.bundle.no_shares = s.share_decided.max(last);
             s.bundle.drop_logins();
             s.clean = true;
         }
@@ -994,7 +1098,7 @@ impl Sync {
         // Another place may know nothing of this device yet, so that it is a new beginning there.
         if place != self.state.place {
             self.state.bundle = Bundle::default();
-            self.state.tv_decided = now();
+            (self.state.tv_decided, self.state.share_decided) = (now(), now());
         }
         let s = &mut self.state;
         (s.place, s.password, s.logins, s.last, s.unsent) = (place, password.into(), logins, 0, true);
@@ -1068,9 +1172,10 @@ impl Sync {
         s.removed.retain(|w| !here.contains(w));
         s.here = here;
         let first = s.bundle.settings.is_empty();
-        let new: Vec<String> = lib.settings.accounts.iter().filter(|a| s.bundle.lists.get(&s.bundle.whose(a)).is_none_or(|l| l.cells.is_empty() && l.later.keys().all(|k| k.starts_with(TV_KEY)))).map(|a| a.id.clone()).collect();
+        let new: Vec<String> = lib.settings.accounts.iter().filter(|a| s.bundle.lists.get(&s.bundle.whose(a)).is_none_or(|l| l.cells.is_empty() && l.later.keys().all(|k| k.starts_with(TV_KEY) || k.starts_with(SHARE)))).map(|a| a.id.clone()).collect();
         let joined = !apart.is_empty();
         s.unsent |= s.bundle.note(lib, s.logins);
+        s.unsent |= s.share && s.bundle.note_share(lib);
         s.unsent |= s.tv_key && !self.held.is_empty() && s.bundle.note_key(&self.held, lib);
         if joined {
             for (who, list) in &apart {
@@ -1214,8 +1319,12 @@ impl Sync {
                 if self.state.tv_key && self.state.tv_decided <= self.state.bundle.no_keys {
                     self.state.tv_key = false;
                 }
+                if self.state.share && self.state.share_decided <= self.state.bundle.no_shares {
+                    self.state.share = false;
+                }
                 let s = &self.state;
-                let change = s.bundle.put(lib, |who| s.logins && !s.removed.contains(who));
+                let mut change = s.bundle.put(lib, |who| s.logins && !s.removed.contains(who));
+                change.settings |= s.bundle.put_share(lib, s.share);
                 self.state.here = lib.settings.accounts.iter().map(|a| self.state.bundle.whose(a)).collect();
                 known(lib, true, |_| true);
                 self.state.last = now();
@@ -1348,7 +1457,7 @@ fn exchange(place: &Place, password: &str, access: &str, anew: bool, clean: bool
                 };
                 let kept = match Bundle::open(password, &bytes) {
                     Ok(mut b) => {
-                        (b.no_logins, b.no_keys) = (mine.no_logins, mine.no_keys);
+                        (b.no_logins, b.no_keys, b.no_shares) = (mine.no_logins, mine.no_keys, mine.no_shares);
                         if !b.drop_logins() {
                             continue;
                         }
@@ -1380,12 +1489,14 @@ fn exchange(place: &Place, password: &str, access: &str, anew: bool, clean: bool
         match (place, &drive) {
             (Place::Folder(folder), _) => store::write(&folder.join(FILE), &bytes).map_err(|_| "The synced data couldn't be saved")?,
             (_, Some(d)) => {
-                let first = names.first().filter(|_| !clean);
+                // Also with a new password: Google keeps what was in a changed file for a while, and the old
+                // password would still open that.
+                let first = names.first().filter(|_| !clean && !anew);
                 d.write(first.map(String::as_str), &bytes)?;
                 // All that they held is in that one now.
                 for id in names.iter().filter(|id| Some(*id) != first) {
                     let gone = d.delete(id);
-                    if clean {
+                    if clean || anew {
                         gone?;
                     }
                 }

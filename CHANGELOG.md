@@ -1,8 +1,16 @@
 # Changes
 
-## 1.31.1
+## 1.32.0
+
+On Windows and Android:
+- **Recordings in a shared folder show up on your other devices.** Until now each device only knew what it had recorded itself. Now it looks into the network folder, or the folder on a drive, and lists what others have recorded there. With the sync, you can also go on watching where you stopped on another device, and the channel's name is there
+- **The network folder can come along with the sync**, with its login. Turn on **Include my network folder** in Backup and sync on the device that has it. It is off at first, and encrypted like all the rest. Each device still records to the place that you have chosen on it
 
 On all devices:
+- **Text contrast** in Settings, Appearance: **Clearer** or **Strongest** make grey texts, times and lines easier to see, with whatever colours you use. Each device has its own choice, and nothing changes unless you choose it
+- Three more colour themes that are easy to see: **Black and yellow**, **Navy and yellow**, and **White and blue**
+- A playlist refresh no longer closes a menu that you have open. The newer playlist waits until you are done
+- If you ask for a new TV guide and then start to watch something, it is fetched afterwards. Before, it was forgotten
 - **What is in a locked category can't be reached in any other way** until the PIN is entered. The search never showed it, but some things still led there: the last channel, a reminder, a programme of the past in Continue, the next episode, and a lighter copy of a channel
 - **A locked or hidden category stays so if your provider renames or splits it**
 - Titles that your provider has removed wait for the PIN too, if that playlist has locked categories, because nothing tells any more where they belonged. This goes for Continue, recordings and downloads

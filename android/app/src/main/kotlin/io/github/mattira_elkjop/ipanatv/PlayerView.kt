@@ -1264,7 +1264,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             val state = listOf(e?.name ?: "", about, if (first > 0) "first picture after ${first / 100 / 10.0} s" else "", memory).filter { it.isNotEmpty() }.joinToString("  ·  ")
             val tell = say.ifEmpty { dozing }.ifEmpty { aired?.let { "${it.note}.  ◀ ▶ skip,  ▼ more" } ?: if (timed) "◀ ▶ skip,  OK pause,  ▼ more" else if (p.live) (if (steering && pauses > 0) "OK pauses it,  hold OK for more" else "Hold OK for sound, subtitles and picture") else "▼ more" }
             val said = if (tell.isEmpty()) 0f else look.text(c, side, y, width - 2 * side, tell, 16f, look.glow) + 24 * dp
-            look.text(c, side + said, y, width - 2 * side - said, state, 13f, 0xFF85868A.toInt())
+            look.text(c, side + said, y, width - 2 * side - said, state, 13f, look.soft)
         }
 
         /** After the end of an episode: what comes next. */
