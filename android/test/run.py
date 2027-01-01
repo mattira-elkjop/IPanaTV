@@ -348,7 +348,8 @@ def test_vlc_log():
 
 def test_suggested_password():
     """A backup with the logins: eight characters are not enough, and four words are suggested."""
-    keys(BACK, wait=1)
+    # From the beginning: the settings remember the line of the test before.
+    to_channels()
     keys(*[LEFT] * 4, END, OK, wait=0.6)
     see('Backup and sync')
     keys(END, wait=0.6)
@@ -523,6 +524,14 @@ def test_locked_category():
         see('PIN')
         sh("input text '2468'")
         keys(66, wait=1.5)
+    # After many quick keys there may be a line for what was watched above it.
+    for _ in range(3):
+        menu()
+        there = 'Lock with a PIN' in look()
+        keys(BACK, wait=1)
+        if there:
+            break
+        keys(DOWN, wait=1)
     # Below "Hide category".
     pick('Lock with a PIN', 1)
     pin()
@@ -532,7 +541,10 @@ def test_locked_category():
     pick('Lock now', 2)
     # Its film is nowhere any more, and the list is that of all movies.
     wait_for(lambda: 'Counting Film' not in look(), 10, 'the film is still there')
-    keys(DOWN, wait=1)
+    for _ in range(3):
+        keys(DOWN, wait=1.5)
+        if 'This category is locked' in look():
+            break
     see('This category is locked')
     picture('lock-closed')
     keys(OK, wait=1)
