@@ -4,20 +4,17 @@ Ideas for IPanaTV that are not built yet. Roughly in the suggested order within 
 Everything must keep to the rules in `CLAUDE.md`: private, light, and with nothing else to install.
 
 ## Everyday use
-- **Search within Live, Movies and Series on TVs too**, as on phones and tablets since 1.25.0. `Tv::find_here` and `Tv::side_with` in the core are ready for it. To solve: where a remote control reaches the field, and typing on the phone
 - **Reminders while the app is closed**: now they come only while it is open
 - **Recording to cloud drives, and every episode of a series**: see [the plan](#plan-for-recording). Recording at once and planned, to a folder, USB drive or network share, is built
 
 ## Samsung TV
-Built in 1.23.0: the app (`tizen/`) and its installer in the phone app. Neither has met a real TV yet. In this order:
+Built in 1.23.0: the app (`tizen/`) and its installer in the phone app. In this order:
 - **On the owner's TV**: the sign-in and the installing, then the picture, subtitles inside films and episodes (SRT, ASS, PGS, DVB), sound tracks, resuming, changing channels quickly, one connection only, and an update that keeps the history. While something plays, **Technical details** tells all of it, to be photographed
 - **Try the updating of the Samsung app on a real TV** (built in 1.26.0): whether it runs scripts that were not in the package. Settings, About says so if it doesn't. Then the phone goes on installing the updates
-- **The TV key in the encrypted sync**, so that a lost phone doesn't cost the TV its history. `Keys.give` and `Keys.take` are there for it. Until then: **Save the TV key**
 - Skipping intros with times learned on other devices, through the sync. The TV's own player doesn't tell how loud the sound is, so the TV can't learn them itself
 - **The small picture beside the guide**: on a projector from 2022 it stayed black when a channel came from the full screen, with the sound going on. 1.28.0 places it in another way, which only a real TV can prove. If it still stays black: does it also when the channel starts small? If not, open the channel again when it shrinks
 - **The key of the sync password** is worked out by the core, once for every new device that shares. On a slow TV everything stands still meanwhile, maybe for a minute. The web engine can do it beside that, as it does for a backup (`know`)
 - Not possible with the TV's own player: recording and pausing live TV without a second connection, speeds between the whole steps, moving sound or subtitles in time, a volume for each channel, and matching the refresh rate
-- The installer in the app for Windows, for those without an Android phone
 - Samsung's public certificate in `android/app/src/main/assets/samsung` ends in June 2029
 
 ## When the app is more or less finished
@@ -26,8 +23,9 @@ Built in 1.23.0: the app (`tizen/`) and its installer in the phone app. Neither 
   - Without registering, installing and **updating** need a setting that takes a restart and a day of waiting. What is installed over ADB is not checked, which is what the installer for Android TVs does
   - The owner decides: a full account costs 25 dollars and needs an ID, a free one reaches 50 devices. The project's permanent key would be registered with it. To find out first: whether the owner's name becomes public
   - The page and the README then need the steps for it
-- **Install on an Android TV from the PC**: built for phones and tablets in 1.29.0 (`adb.rs` and `installer.rs` in the core). For the Windows app the encrypted part is missing, because that one uses Windows' own encryption, which has no SPAKE2. With it the PC could also put the app on phones, which Google's check doesn't look at
-  - To try on real devices: a Google TV stick, an older TV with port 5555, and older Fire TV sticks
+- **Installing on TVs from Windows** (`src/install.rs`, built in 1.30.0), to try on real devices: a Google TV stick, an older TV with port 5555, older Fire TV sticks, and a Samsung TV
+- **One installer for Samsung TVs**: the phone app still has its own in Kotlin (`android/…/samsung/`), and the core has the one that Windows uses (`core/src/samsung/`). Both sign the same files byte for byte. Move the phone to the core's when it has proved itself on real TVs
+- **Put the app on an Android phone from the PC**: Google's check doesn't look at what is installed over ADB
 - **The project's page**, built in 1.25.0: pictures for each step of installing are still missing
 
 ## Plan for recording

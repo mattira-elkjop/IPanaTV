@@ -1,6 +1,6 @@
 //! The core for the Android app: what `Core.kt` calls, and Android's safe for the key.
 #![cfg(target_os = "android")]
-use ipanatv_core::{accounts::{Account, Kind}, data::{self, Playlist}, drive::Step, finder, installer::{self, Course, Trouble}, media::{Details, Flow, Help}, names::{self, Names}, net, phone::{Kind as Field, Phone}, portal, rates, recorder::Recorder, rewind::{self, Mode, Rewind}, schedule::Schedule, secret::{self, Closed, Keeper}, store, takeover, tv::{self, About, Deed, Offer, Place, Play, Soon, Then, Tv}, now};
+use ipanatv_core::{accounts::{Account, Kind}, data::{self, Playlist}, drive::Step, finder, installer::{self, Course, Trouble}, media::{Details, Flow, Help}, names::{self, Names}, net, phone::{Kind as Field, Phone}, portal, rates, recorder::Recorder, rewind::{self, Mode, Rewind}, schedule::Schedule, secret::{self, Closed, Keeper}, store, takeover, tv::{self, About, Deed, Offer, Place, Play, Soon, Then, Tick, Tv}, now};
 use jni::objects::{GlobalRef, JByteArray, JClass, JFloatArray, JLongArray, JObject, JObjectArray, JString, JValue};
 use jni::sys::{jboolean, jbyteArray, jfloat, jint, jintArray, jlong, jobjectArray, jstring};
 use jni::{JNIEnv, JavaVM};
@@ -441,6 +441,65 @@ export! {
         let words = text(&mut env, &words);
         let all: Vec<String> = with(|tv| tv.side_with(&words)).iter().map(usize::to_string).collect();
         give(&env, &all.join(","))
+    }
+}
+
+export! {
+    /// The name of the field that opens the search from the lists, or nothing, and whether a category is open that
+    /// it had found. While it is open also its name, the words, the heading of the titles, how many ticks it has,
+    /// those, and the categories that were found.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_seek(env) -> jobjectArray, or NOTHING, {
+        let all = with(|tv| {
+            let mut all = vec![tv.seeks(), yes(tv.is_sought()).into()];
+            if let Some(s) = tv.sought() {
+                all.extend([s.name, s.words, s.heading, s.ticks.len().to_string()]);
+                all.extend(s.ticks.iter().map(|(tick, name, on)| fields([name, yes(*on), yes(matches!(tick, Tick::Only | Tick::Wide))])));
+                all.extend(s.groups.iter().map(|g| fields([&g.name, &g.note, ""])));
+            }
+            all
+        });
+        strings(&mut env, &all)
+    }
+}
+
+export! {
+    /// Opens it from the categories or from the titles, with the title that is chosen.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_seekFrom(env, groups: jboolean, row: jint, key: JString) -> (), or (), {
+        let key = text(&mut env, &key);
+        with(|tv| tv.seek(groups != 0, row_from(row), &key));
+    }
+}
+
+export! {
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_seekWords(env, words: JString) -> (), or (), {
+        let words = text(&mut env, &words);
+        with(|tv| tv.seek_words(&words));
+    }
+}
+
+export! {
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_seekTick(_env, n: jint) -> (), or (), {
+        with(|tv| tv.seek_tick(row_from(n)));
+    }
+}
+
+export! {
+    /// Opens a category that was found. `seekAgain` leads back to what was found.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_seekOpen(_env, n: jint) -> jint, or 0, {
+        with(|tv| tv.seek_open(row_from(n)) as jint)
+    }
+}
+
+export! {
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_seekAgain(_env) -> (), or (), {
+        with(|tv| tv.seek_again());
+    }
+}
+
+export! {
+    /// Closes the search. Returns the row that was chosen before it.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_seekEnd(_env) -> jint, or 0, {
+        with(|tv| tv.seek_end() as jint)
     }
 }
 

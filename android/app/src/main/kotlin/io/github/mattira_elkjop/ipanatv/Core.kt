@@ -38,6 +38,14 @@ object Core {
     external fun findHere(words: String)
     external fun sideWith(words: String): String
     external fun side(): Array<String>
+    // The search that begins with what is open: in the categories, or in the titles of one.
+    external fun seek(): Array<String>
+    external fun seekFrom(groups: Boolean, row: Int, key: String)
+    external fun seekWords(words: String)
+    external fun seekTick(n: Int)
+    external fun seekOpen(n: Int): Int
+    external fun seekAgain()
+    external fun seekEnd(): Int
     external fun chooseSide(n: Int): Int
     external fun carry(n: Int, down: Boolean): Int
     external fun sideAt(row: Int): Int

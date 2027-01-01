@@ -35,6 +35,8 @@ class Lines(context: Context, private val height: Float, private val gap: Float 
     var edge: (Int) -> Unit = {}
     /** Called when it goes up from the first line. */
     var above: () -> Unit = {}
+    /** Called when it goes down from the last line. */
+    var below: () -> Unit = {}
     /** While this is set, up and down go to it, and every other key ends it. */
     var carry: ((Int) -> Unit)? = null
     /** What a screen reader says about an entry. */
@@ -190,7 +192,7 @@ class Lines(context: Context, private val height: Float, private val gap: Float 
         }
         when (code) {
             KeyEvent.KEYCODE_DPAD_UP -> if (at >= columns) go(-columns * fast) else if (event.repeatCount == 0) above()
-            KeyEvent.KEYCODE_DPAD_DOWN -> go(columns * fast)
+            KeyEvent.KEYCODE_DPAD_DOWN -> { val before = at; go(columns * fast); if (at == before && event.repeatCount == 0) below() }
             KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP -> go(-columns * page())
             KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> go(columns * page())
             KeyEvent.KEYCODE_DPAD_LEFT -> if (at % columns > 0) go(-1) else if (event.repeatCount == 0) edge(-1)
@@ -199,6 +201,9 @@ class Lines(context: Context, private val height: Float, private val gap: Float 
         }
         return true
     }
+
+    /** The height of so many lines. */
+    fun tall(lines: Int) = (lines * (height + gap) * dp).toInt()
 
     private fun page() = maxOf(1, (getHeight() / step).toInt() - 1)
 

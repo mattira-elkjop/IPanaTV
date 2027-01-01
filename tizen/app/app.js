@@ -151,6 +151,9 @@
     return core;
   })();
 
+  // The key that is down was already down before.
+  var repeats = false;
+
   // A list: only the rows that are on the screen exist. `o` has draw(n, on, focus) and what the keys do.
 
   function List(box, o) {
@@ -220,10 +223,11 @@
         var n;
         if (code === UP) {
           n = columns > 1 ? at - columns : from(at, -1);
-          if (n >= 0) to(n); else if (o.above) o.above();
+          // A key that is still held stops at the first line.
+          if (n >= 0) to(n); else if (o.above && !repeats) o.above();
         } else if (code === DOWN) {
           n = columns > 1 ? (Math.floor(at / columns) < Math.floor((count - 1) / columns) ? Math.min(at + columns, count - 1) : -1) : from(at, 1);
-          if (n >= 0) to(n);
+          if (n >= 0) to(n); else if (o.below && !repeats) o.below();
         } else if (code === LEFT) {
           if (columns > 1 && at % columns > 0) to(at - 1); else if (o.edge) o.edge(-1);
         } else if (code === RIGHT) {
@@ -302,27 +306,27 @@
 
   var images = {};
   // `dead`: addresses that no longer have a picture. They are looked for once more.
-  var sought = {}, dead = {}, wants = [], seeking = false;
+  var pictured = {}, dead = {}, wants = [], looking = false;
   // Covers that the playlist lacks are looked for one at a time, those on the screen first.
   function seek() {
-    if (seeking || watching()) return;
+    if (looking || watching()) return;
     var what = wants.pop();
     if (!what) return;
-    seeking = true;
+    looking = true;
     if (wants.length > 40) wants.splice(0, wants.length - 40);
     Core.ask('find', what).then(function (link) {
-      sought[what] = link || '0';
-      if (link === dead[what]) sought[what] = '0';
+      pictured[what] = link || '0';
+      if (link === dead[what]) pictured[what] = '0';
       if (/^https?:/.test(link)) redraw();
-      setTimeout(function () { seeking = false; seek(); }, 150);
+      setTimeout(function () { looking = false; seek(); }, 150);
     });
   }
   // What was found in the last month is known at once.
   function lookUp(what) {
-    sought[what] = '0';
+    pictured[what] = '0';
     Core.ask('found', what).then(function (link) {
       if (!link) { wants.push(what); setTimeout(seek, 300); return; }
-      sought[what] = link;
+      pictured[what] = link;
       if (link !== '0') redraw();
     });
   }
@@ -333,8 +337,8 @@
     var link = r.logo && images[r.logo] !== 'no' ? r.logo : '', what = '';
     if (!link && r.seek) {
       what = r.seek;
-      if (!sought[what]) lookUp(what);
-      if (sought[what] !== '0' && images[sought[what]] !== 'no') link = sought[what];
+      if (!pictured[what]) lookUp(what);
+      if (pictured[what] !== '0' && images[pictured[what]] !== 'no') link = pictured[what];
     }
     var e = el('div', 'picture'), letter = (r.title.match(/[A-Za-z0-9\u00c0-\uffff]/) || [''])[0].toUpperCase();
     e.appendChild(el('span', '', letter));
@@ -423,6 +427,7 @@
     press: function (n) { if (settings) focus(list); else chooseSide(n, true); },
     hold: function (n) { openMenu(null, settings ? -1 : n); },
     edge: function (way) { if (way < 0) focus(rail); else now(into); },
+    above: function () { if (asks) focus(askGroups); },
   });
 
   var list = List(by('list'), {
@@ -437,8 +442,10 @@
       if (!settings) return openMenu(rows[n], -1);
       if (settings[n] && settings[n].more) hint(settings[n].more, 60000); else openMenu(null, -1);
     },
-    edge: function (way) { if (way < 0) focus(side); else if (!settings) tellAll(); },
-    above: function () { if (places[0] === SEARCH && !settings && !series) focus(search); },
+    edge: function (way) { if (way < 0) { if (!seeking) focus(side); } else if (!settings) tellAll(); },
+    above: function () {
+      if (seeking) focus(groups.count ? groups : ticks); else if (asks) focus(askTitles); else if (places[0] === SEARCH && !settings && !series) focus(search);
+    },
     moved: moved,
   });
 
@@ -477,7 +484,109 @@
     hold: function (n, start) { if (rows[n]) openMenu(rows[n], -1, start); },
     moved: function () { strayed = Player.small; picked = true; moved(guide.at, true); },
     edge: function () { focus(side); },
+    above: function () { if (asks && !repeats) focus(askTitles); },
   });
+
+  // The search that begins with what is open. `seeking` is what it shows, or null, and `asks` the name of the field
+  // that opens it from the titles. `sought`: the open category was found by it, so Back leads to what it has found.
+  var seeking = null, asks = '', sought = false, asker = null, foundFor = '';
+  function ask(box, kind, keys) {
+    var a = {
+      draw: function () { box.classList.toggle('focus', focused === a); },
+      press: function () { seekFrom(kind); },
+      hold: function () { openMenu(null, -1); },
+      key: function (code) { if (code !== UP && !(code in keys)) return false; if (!repeats && keys[code]) keys[code](); return true; },
+    };
+    return a;
+  }
+  var keysOfGroups = {}, keysOfTitles = {};
+  keysOfGroups[DOWN] = function () { focus(side); };
+  keysOfGroups[LEFT] = function () { focus(rail); };
+  keysOfGroups[RIGHT] = function () { now(function () { if (asks) focus(askTitles); }); };
+  keysOfTitles[DOWN] = function () { into(); };
+  keysOfTitles[LEFT] = function () { focus(askGroups); };
+  keysOfTitles[RIGHT] = function () { if (many) tellAll(); };
+  var askGroups = ask(by('askGroups'), true, keysOfGroups), askTitles = ask(by('askTitles'), false, keysOfTitles);
+
+  var ticks = {
+    at: 0,
+    draw: function () {
+      var e = empty(by('ticks')), where = false;
+      if (!seeking) return;
+      seeking.ticks.forEach(function (t, n) {
+        if (!n) e.appendChild(el('i', '', 'Look for'));
+        if (t.place && !where) { where = true; e.appendChild(el('i', '', 'Where')); }
+        var box = el('div', 'box');
+        if (t.on) box.appendChild(icon('tick'));
+        e.appendChild(el('div', 'tick' + (t.on ? ' ticked' : '') + (focused === ticks && n === ticks.at ? ' focus' : ''), '', box, el('span', 'one', t.name)));
+      });
+    },
+    key: function (code) {
+      if (code === LEFT) ticks.at = Math.max(0, ticks.at - 1);
+      else if (code === RIGHT) ticks.at = Math.min(seeking.ticks.length - 1, ticks.at + 1);
+      else if (code === UP) { if (!repeats) focus(search); } else if (code === DOWN) { if (!repeats) now(toFound); } else return false;
+      if (focused === ticks) ticks.draw();
+      return true;
+    },
+    press: function () { var n = ticks.at; now(function () { update(function () { return Core.ask('seekTick', n).then(function () { return 0; }); }); }); },
+  };
+  var groups = List(by('groups'), {
+    draw: function (n) {
+      var g = seeking && seeking.groups[n], e = el('div', 'entry', '', el('span', 'one', g ? g.name : ''));
+      if (g && g.note) e.appendChild(el('small', '', g.note));
+      return e;
+    },
+    press: function (n) { update(function () { return Core.ask('seekOpen', n); }, into); },
+    above: function () { focus(ticks); },
+    below: function () { if (list.count) focus(list); },
+  });
+  function toFound() { focus(groups.count ? groups : list.count ? list : ticks); }
+
+  // Opens it, from the categories or from the titles.
+  function seekFrom(kind) {
+    asker = focused;
+    now(function () {
+      rest();
+      if (Player.isOpen && places[0] !== LIVE) Player.close();
+      var at = here(), key = keyHere();
+      update(function () { return Core.ask('seekFrom', kind, at, key).then(function () { return at; }); }, function () { ticks.at = 0; if (seeking) focus(search); });
+    });
+  }
+  function endSeek() {
+    drop();
+    var to = asker === askGroups || asker === askTitles || asker === side ? asker : null;
+    update(function () { return Core.ask('seekEnd'); }, function () { if (to) focus(to); else if (many) focus(shown()); else focus(side); });
+  }
+  function seekInfo(s) {
+    var all = entries(s), f = fields(all[0] || ''), n = +f[5];
+    asks = f[0];
+    sought = !!f[1];
+    var was = seeking;
+    seeking = f.length < 3 ? null : {
+      name: f[2], words: f[3], heading: f[4],
+      ticks: all.slice(1, 1 + n).map(function (t) { var p = fields(t); return { name: p[0], on: !!p[1], place: !!p[2] }; }),
+      groups: all.slice(1 + n).map(aside),
+    };
+    // What is being typed right now is newer than what the core has looked for.
+    if (seeking && !was) search.input.value = seeking.words;
+  }
+  function showSeek() {
+    var c = by('lists').classList, s = seeking, one = by('askTitles');
+    c.toggle('asks', !!asks);
+    c.toggle('seeks', !!s);
+    c.toggle('founds', !!s && s.groups.length > 0);
+    c.toggle('heads', !!s && !!s.heading);
+    if (asks && !one.firstChild) { one.appendChild(icon('search')); one.appendChild(el('span', 'one')); by('askGroups').appendChild(icon('search')); by('askGroups').appendChild(el('span', 'one', 'Search categories')); }
+    if (asks) one.lastChild.textContent = asks;
+    search.input.placeholder = s ? 'Press OK to type or speak' : 'Search channels, movies and series';
+    if (!s) return groups.fill(0, 0);
+    by('title').textContent = '‹  ' + s.name;
+    by('titlesHead').textContent = s.heading;
+    ticks.draw();
+    by('groups').style.height = Math.min(Math.ceil(s.groups.length / 4), s.heading ? 2 : 6) * 84 + 'px';
+    groups.fill(s.groups.length, foundFor === s.words ? groups.at : 0, 4, 76, 8);
+    foundFor = s.words;
+  }
 
   // A field to type in. The TV's own keyboard opens with it.
   function field(input, o) {
@@ -506,13 +615,14 @@
   var finding = null;
   var search = field(by('search'), {
     typed: function (text) { clearTimeout(finding); finding = setTimeout(function () { find(text); }, 300); },
-    done: function () { if (list.count) focus(list); },
+    // What was typed last is looked for before it goes on.
+    done: function () { if (seeking) { clearTimeout(finding); update(function () { return Core.ask('seekWords', search.input.value).then(function () { return 0; }); }, toFound); } else if (list.count) focus(list); },
     key: function (code) {
-      if (code === DOWN) { if (list.count) focus(list); } else if (code === LEFT) focus(side.count ? side : rail); else return false;
+      if (code === DOWN) { if (seeking) focus(ticks); else if (list.count) focus(list); } else if (code === LEFT) { if (!seeking) focus(side.count ? side : rail); } else return false;
       return true;
     },
   });
-  function find(text) { Core.ask('search', text).then(function () { update(function () { return 0; }); }); }
+  function find(text) { if (places[0] !== SEARCH && !seeking) return; Core.ask(seeking ? 'seekWords' : 'search', text).then(function () { update(function () { return 0; }); }); }
 
   function hinted() {
     var s = focused === list && settings && settings[list.at];
@@ -552,11 +662,11 @@
   function tellAll() { var n = here(), r = rows[n]; if (r && !heads[n]) openAbout(series && !picked ? -1 : n, r.key, 0, null, guiding() ? guide.start : 0); }
   function about(times) {
     var n = here(), r = rows[n], mine = ++told, start = guiding() ? guide.start : 0;
-    if (settings || !built || !r || said[2] === undefined || watching()) { if (!r || settings) empty(by('about')); return; }
+    if (settings || seeking || !built || !r || said[2] === undefined || watching()) { if (!r || settings || seeking) empty(by('about')); return; }
     setTimeout(function () {
       if (mine !== told) return;
       (start ? Core.ask('programme', n, start) : Core.ask('about', series && !picked ? -1 : n, r.key)).then(function (s) {
-        if (mine !== told || settings) return;
+        if (mine !== told || settings || seeking) return;
         var a = fields(s), e = empty(by('about'));
         // The right arrow leads to all of it.
         e.appendChild(el('h1', '', '', a[2] ? el('small', '', 'More  ›') : null, el('span', '', a[0])));
@@ -575,7 +685,7 @@
   function update(job, then) {
     return Promise.resolve(job()).then(function (at) {
       at = Math.max(0, +at || 0);
-      return Promise.all([Core.ask('places'), Core.ask('side'), Core.ask('list', at), Core.ask('status')]).then(function (all) {
+      return Promise.all([Core.ask('places'), Core.ask('side'), Core.ask('list', at), Core.ask('status'), Core.ask('seek')]).then(function (all) {
         if (!built) return;
         places = fields(all[0]).map(Number);
         said = fields(all[3]);
@@ -592,6 +702,7 @@
         heads = {};
         if (l[4]) l[4].split(',').forEach(function (n) { heads[n] = true; });
         timed = !!l[5];
+        seekInfo(all[4]);
         show(+l[0], at, +l[2]);
         if (then) then();
       });
@@ -602,18 +713,20 @@
   function show(count, at, beside) {
     var finds = places[0] === SEARCH && !series;
     by('lists').classList.toggle('finds', finds);
-    if (places[0] !== SEARCH) search.input.value = '';
+    if (places[0] !== SEARCH && !seeking) search.input.value = '';
     by('heading').textContent = series ? 'Seasons' : '‹  ' + (places[0] === LIVE ? 'Live TV' : PLACES[places[0]][1]);
     by('title').textContent = series;
+    showSeek();
     var name = (sides[beside] || {}).name, blank = !search.input.value.trim();
     by('empty').textContent = count ? '' :
+      seeking ? (blank || seeking.groups.length ? '' : 'Nothing found. Tick more above to look further.') :
       shut() ? 'This category is locked. Press OK on its name and enter the PIN.' :
       finds ? (blank ? 'Press OK to type or speak.' : 'Nothing found.') :
       places[0] === LIVE ? (name === 'Favourites' ? 'No favourites yet. Hold OK on a channel to add it.' : 'No channels here.') :
       name === 'Favourites' ? 'No favourites yet. Hold OK on a title to add it.' :
       name === 'Continue' ? 'What you watch appears here.' :
       name === 'Watch next' ? 'Nothing here yet. Hold OK on a movie or an episode to add it.' : 'Nothing here.';
-    if (!count) empty(by('about')); else if (!by('about').firstChild) by('about').appendChild(el('h1', '', '\u00a0'));
+    if (!count || seeking) empty(by('about')); else if (!by('about').firstChild) by('about').appendChild(el('h1', '', '\u00a0'));
     by('purpose').textContent = '';
     // Whoever is on the way to another place or category goes on from there.
     rail.fill(PLACES.length, focused === rail && (waiting || rail.at === SETTINGS) ? rail.at : places[0], 1, 106 + 8, 8);
@@ -648,6 +761,7 @@
     if (guiding() && !shut() && guide.count) return focus(guide);
     if (settings) return focus(list);
     if (shut()) return Core.ask('askPin').then(function () { question(here()); });
+    if (seeking) return toFound();
     if (list.count) focus(list); else if (places[0] === SEARCH) focus(search);
   }
 
@@ -801,6 +915,7 @@
         if (!rail.off(n)) ways.push({ name: p[1], icon: p[0], on: settings ? n === SETTINGS : n === places[0], press: function () { if (playing() && (n || p)) Player.close(); rail.choose(n); go(n, true); } });
       });
       var also = none ? [] : [{ name: start ? 'About this programme' : 'About this title', press: function () { openAbout(at, r.key, 0, null, start); } }];
+      if (!p && asks && !settings && (r || sideRow >= 0)) also.push({ name: 'Search here', press: function () { seekFrom(!r); } });
       if (playing()) also.push({ name: 'Stop playing', press: function () { Player.close(); } });
       if (p && Player.play !== p) return;
       showMenu(r ? r.title : (sides[sideRow] || {}).name || 'Menu', (p ? Player.entries() : []).concat(offerEntries(s, at), also), ways, line, function (n) { openMenu(r, sideRow, start, p, n); });
@@ -1092,8 +1207,8 @@
         'About': [
           { name: 'Open source licences', press: licences },
           ready ? { name: 'Update to IPanaTV ' + ready, help: 'Closes the app and opens the new version. Without this you get it the next time.', press: useUpdate } : null,
-          newer ? { name: 'IPanaTV ' + newer + ' is here', help: 'Install it with IPanaTV on your phone: Settings, Samsung TV.', press: function () {} } : null,
-          until ? { name: '', value: 'This installation works until ' + new Date(until * 1000).toLocaleDateString() + (ending() ? '. Renew it with IPanaTV on your phone: Settings, Samsung TV.' : '') } : null,
+          newer ? { name: 'IPanaTV ' + newer + ' is here', help: 'Install it with IPanaTV on your phone or computer, as the first time.', press: function () {} } : null,
+          until ? { name: '', value: 'This installation works until ' + new Date(until * 1000).toLocaleDateString() + (ending() ? '. Renew it with IPanaTV on your phone or computer.' : '') } : null,
           Starter.refused ? { name: '', value: 'IPanaTV ' + Starter.refused.version + ' did not start on this TV (' + Starter.refused.why + '), so ' + version + ' goes on. Nothing is lost.' } : null,
           unable ? { name: '', value: 'This TV can\'t update IPanaTV by itself (' + unable + '). Your phone does it.' } : null,
           { name: '', value: ['IPanaTV ' + version + (version !== Starter.installed ? ', installed as ' + Starter.installed : ''), model(), 'engine ' + (navigator.userAgent.match(/Chrom\w*\/(\d+)/) || ['', '?'])[1] + ' ' + Core.where(), opening, unsaved, Safe.trouble()].filter(Boolean).join('  ·  ') },
@@ -1108,7 +1223,9 @@
       pages = found.map(function (p) { p.lines = p.lines.concat((extra[p.name] || []).filter(Boolean)); return p; }).filter(function (p) { return p.lines.length; });
       sides = pages.map(function (p) { return { name: p.name, note: '', news: p.name === 'About' && (!!newer || !!ready || ending()) }; });
       by('lists').classList.remove('finds');
-      by('lists').classList.remove('guiding');
+      ['guiding', 'asks', 'seeks', 'founds', 'heads'].forEach(function (c) { by('lists').classList.remove(c); });
+      seeking = null;
+      asks = '';
       if (focused === guide) focused = list;
       empty(by('about'));
       by('empty').textContent = '';
@@ -1259,7 +1376,7 @@
     if (newer === v) return;
     newer = v;
     newsHere();
-    if (!playing()) hint('IPanaTV ' + v + ' is here. Install it with IPanaTV on your phone: Settings, Samsung TV.', 10000);
+    if (!playing()) hint('IPanaTV ' + v + ' is here. Install it with IPanaTV on your phone or computer, as the first time.', 10000);
   }
   function isReady(v) {
     ready = v;
@@ -1580,6 +1697,7 @@
   }
   document.addEventListener('keydown', function (e) {
     var code = e.keyCode;
+    repeats = e.repeat;
     if (!e.repeat && digit(code)) { e.preventDefault(); return; }
     // OK goes there without waiting for another digit.
     if (digits && code === OK) { e.preventDefault(); gone = true; toNumber(); return; }
@@ -1611,6 +1729,10 @@
     if (side.carry) return side.carry(0);
     if (settings) return focused === rail ? leave() : focus(focused === side ? rail : side);
     if (series) return update(function () { return Core.ask('leave').then(function (n) { return Math.max(0, +n); }); }, function () { focus(list); });
+    if (seeking) return endSeek();
+    if (sought && (focused === list || focused === guide && !(strayed && Player.small))) return update(function () { return Core.ask('seekAgain').then(function () { return 0; }); }, toFound);
+    if (focused === askTitles) return into();
+    if (focused === askGroups) return focus(side);
     // Back to what plays after looking around. Once more leads on, as ever.
     if (focused === guide) return strayed && Player.small ? toFront() : guide.toNow() || focus(side);
     if (focused === list) return focus(places[0] === SEARCH ? search : side);
@@ -1634,7 +1756,7 @@
     try { x.send(); } catch (e) { then(null); }
   }
   // Written by whoever installs the app: when the certificate ends.
-  read('signed.json', function (j) { until = j && +j.until || 0; if (ending()) setTimeout(function () { hint('IPanaTV stops working on this TV on ' + new Date(until * 1000).toLocaleDateString() + '. Renew it with IPanaTV on your phone: Settings, Samsung TV.', 15000); }, 12000); });
+  read('signed.json', function (j) { until = j && +j.until || 0; if (ending()) setTimeout(function () { hint('IPanaTV stops working on this TV on ' + new Date(until * 1000).toLocaleDateString() + '. Renew it with IPanaTV on your phone or computer.', 15000); }, 12000); });
   try { ['MediaPlay', 'MediaPause', 'MediaPlayPause', 'MediaStop', 'MediaRewind', 'MediaFastForward', 'ChannelUp', 'ChannelDown', 'Info', 'Guide', 'ColorF0Red', 'ColorF1Green', 'ColorF2Yellow', 'ColorF3Blue', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9'].forEach(function (k) { try { tizen.tvinputdevice.registerKey(k); } catch (e) { /* this remote lacks it */ } }); } catch (e) { /* a browser */ }
 
   colours = '';

@@ -282,7 +282,8 @@ pub struct Done {
 fn door(ip: IpAddr, hint: u16, saved: u16, course: &Course) -> Option<SocketAddr> {
     let quick = [hint, saved, OLDER].into_iter().filter(|p| *p > 0).map(|p| SocketAddr::new(ip, p)).find(|at| adb::is_one(*at));
     quick.or_else(|| {
-        course.tell("Looking for the way into the TV…");
+        // Windows asks three times at every closed door.
+        course.tell(if cfg!(windows) { "Looking for the way into the TV… This can take a few minutes." } else { "Looking for the way into the TV…" });
         let ports: Vec<u16> = NEWER.collect();
         let found = AtomicBool::new(false);
         beside(&ports, 96, |p| {

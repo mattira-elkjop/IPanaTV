@@ -1,7 +1,7 @@
 //! The core for Samsung TVs: what `core.js` calls. Every question and answer is text: the name of what is
 //! wanted and what goes with it. The same as `android/native`, for the parts that this app has so far.
 #![cfg(target_family = "wasm")]
-use ipanatv_core::{accounts::{Account, Kind}, aside, data::Playlist, drive::Step, media::{Flow, Help}, names, net, now, portal, secret::{self, Closed, Keeper}, store, tv::{About, Deed, Offer, Place, Play, Then, Tv}};
+use ipanatv_core::{accounts::{Account, Kind}, aside, data::Playlist, drive::Step, media::{Flow, Help}, names, net, now, portal, secret::{self, Closed, Keeper}, store, tv::{About, Deed, Offer, Place, Play, Then, Tick, Tv}};
 use std::cell::RefCell;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
@@ -234,6 +234,22 @@ fn answer(app: &mut App, what: &str, with: &[&str]) -> String {
         "rest" => { tv.rest(row(0), word(1)); String::new() }
         "resume" => tv.resume().to_string(),
         "search" => { tv.search(word(0)); String::new() }
+        // The name of the field that opens the search from the lists, or nothing, and whether a category is open that
+        // it had found. While it is open also its name, the words, the heading of the titles and how many ticks
+        // it has. Then those, and the categories that were found.
+        "seek" => {
+            let first = [tv.seeks(), yes(tv.is_sought()).into()];
+            let Some(s) = tv.sought() else { return fields([&first[0], &first[1]]) };
+            let head = fields([&first[0], &first[1], &s.name, &s.words, &s.heading, &s.ticks.len().to_string()]);
+            let ticks = s.ticks.iter().map(|(tick, name, on)| fields([name, yes(*on), yes(matches!(tick, Tick::Only | Tick::Wide))]));
+            std::iter::once(head).chain(ticks).chain(s.groups.iter().map(|g| fields([&g.name, &g.note, ""]))).collect::<Vec<_>>().join(NEXT)
+        }
+        "seekFrom" => { tv.seek(word(0) == "1", row(1), word(2)); String::new() }
+        "seekWords" => { tv.seek_words(word(0)); String::new() }
+        "seekTick" => { tv.seek_tick(row(0)); String::new() }
+        "seekOpen" => tv.seek_open(row(0)).to_string(),
+        "seekAgain" => { tv.seek_again(); String::new() }
+        "seekEnd" => tv.seek_end().to_string(),
         "side" => tv.side().iter().map(|s| fields([&s.name, &s.note, yes(s.news)])).collect::<Vec<_>>().join(NEXT),
         "chooseSide" => tv.choose_side(row(0)).to_string(),
         "carry" => tv.carry(row(0), word(1) == "1").to_string(),

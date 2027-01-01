@@ -7,7 +7,7 @@ import hashlib, os, re, subprocess, sys, time, traceback
 import provider
 
 APP = 'io.github.mattira_elkjop.ipanatv'
-UP, DOWN, LEFT, RIGHT, OK, BACK, TAB = 19, 20, 21, 22, 23, 4, 61
+UP, DOWN, LEFT, RIGHT, OK, BACK, TAB, DEL = 19, 20, 21, 22, 23, 4, 61, 67
 apk, folder = sys.argv[1:3]
 begun = time.monotonic()
 pictures = 0
@@ -362,6 +362,45 @@ def test_film_resumes():
     say(f'left at second {left}, back at {back} after {took:.0f} s')
     # It has played on while the test looked.
     assert left - 25 <= back <= left + took + 5, f'left at second {left}, but back at {back}'
+
+
+def test_search_here():
+    """From the titles up to the field that searches them, with the ticks, and back to where it was."""
+    keys(BACK, wait=1)
+    for _ in range(4):
+        keys(LEFT)
+    for _ in range(5):
+        keys(UP)
+    keys(DOWN, DOWN, OK)
+    see('Counting Film')
+    see('Search all movies')
+    see('Search categories')
+    keys(UP, OK, wait=1)
+    see('Search in Movies')
+    see('Live TV and series too')
+    picture('search-empty')
+    # OK opens the keyboard, which a test does not need.
+    sh("input text 'count'")
+    see('Titles in')
+    see('Counting Film')
+    keys(DOWN, wait=0.6)
+    # The categories too, and live TV and series.
+    keys(RIGHT, OK, RIGHT, RIGHT, RIGHT, OK, UP)
+    for _ in range(6):
+        sh(f'input keyevent {DEL}')
+    sh("input text 'te'")
+    see('Tests')
+    picture('search-all')
+    keys(DOWN, wait=0.6)
+    keys(DOWN, OK, wait=1)
+    see('Steady One')
+    keys(BACK, wait=1)
+    see('Search in Movies')
+    keys(BACK, wait=1)
+    see('Counting Film')
+    see('All movies')
+    assert 'Search in Movies' not in look()
+    picture('search-closed')
 
 
 def test_update_keeps_the_place():
@@ -915,7 +954,7 @@ TOUCH = [test_touch_real_android, test_touch_playlist, test_touch_channel, test_
 
 TESTS = [
     test_playlist, test_channel, test_other_channel, test_broken_connection, test_silent_provider,
-    test_larger_buffer_picture, test_larger_buffer_sound, test_lighter_version, test_held_ok, test_vlc_log, test_film_resumes, test_update_keeps_the_place,
+    test_larger_buffer_picture, test_larger_buffer_sound, test_lighter_version, test_held_ok, test_vlc_log, test_film_resumes, test_search_here, test_update_keeps_the_place,
 ]
 # These play for the longest.
 PAUSE = [test_pause_and_rewind, test_pause_only]

@@ -262,7 +262,7 @@ impl App {
         if i.work.is_some() {
             let now = i.course.text();
             i.signs |= now.starts_with("Sign in");
-            egui::Frame::new().fill(look.raised).corner_radius(8).inner_margin(12).show(ui, |ui| {
+            egui::Frame::new().fill(look.panel).stroke(egui::Stroke::new(1.0, look.line)).corner_radius(8).inner_margin(12).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.add(Label::new(RichText::new(&now).color(look.text)).wrap());
                 ui.horizontal(|ui| {
@@ -276,7 +276,7 @@ impl App {
             });
             ui.ctx().request_repaint_after(Duration::from_millis(200));
         } else if !i.said.is_empty() {
-            egui::Frame::new().fill(look.raised).corner_radius(8).inner_margin(12).show(ui, |ui| {
+            egui::Frame::new().fill(look.panel).stroke(egui::Stroke::new(1.0, look.line)).corner_radius(8).inner_margin(12).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.add(Label::new(RichText::new(&i.said).color(look.accent_line)).wrap());
             });
@@ -322,7 +322,7 @@ impl App {
             egui::CollapsingHeader::new("Type the TV's address").id_salt("android address").show(ui, |ui| {
                 note(ui, "The TV shows both on the page with the code. An older TV has no code: leave that empty, and take the address from the TV's network settings.");
                 ui.horizontal(|ui| {
-                    text(ui, &mut self.install.address, "For example 192.168.1.20:37123", false, 220.0);
+                    text(ui, &mut self.install.address, "For example 192.168.1.20:37123", false, 270.0);
                     text(ui, &mut self.install.code, "Code", false, 80.0);
                     if look::small_button(ui, &look, "Use this TV").clicked() {
                         let typed = self.install.address.trim().to_string();

@@ -179,7 +179,7 @@ function Timeline(box, o) {
       return true;
     },
     key: function (code) {
-      if (code === 38) up(-1);
+      if (code === 38) { if (at > 0) up(-1); else if (o.above) o.above(); }
       else if (code === 40) up(1);
       else if (code === 37) side(-1);
       else if (code === 39) side(1);

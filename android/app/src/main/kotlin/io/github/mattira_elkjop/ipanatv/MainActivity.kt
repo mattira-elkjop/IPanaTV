@@ -625,6 +625,19 @@ class MainActivity : Activity(), Around {
     /** That field is open. */
     private var finding = false
     private var headings = setOf<Int>()
+
+    // On a TV, the search that begins with what is open. It takes the place of the lists while it is there.
+    private var seek: Seek? = null
+    /** An open category was found by it, so Back leads to what it has found. */
+    private var sought = false
+    /** What looks like a field above the categories and above the titles, and what had the focus when it was opened. */
+    private lateinit var askGroups: Pill
+    private lateinit var askTitles: Pill
+    private var asker: View? = null
+    private lateinit var ticks: Ticks
+    private lateinit var groups: Lines
+    private lateinit var groupsHead: TextView
+    private lateinit var titlesHead: TextView
     private var covers = false
     private var series = ""
     private var said = listOf("", "", "", "", "2000", "", "", "", "", "")
@@ -703,6 +716,7 @@ class MainActivity : Activity(), Around {
                     if (touch && !narrow) addView(lens, LinearLayout.LayoutParams(px(46), MATCH_PARENT))
                 }, LinearLayout.LayoutParams(MATCH_PARENT, if (narrow) 0 else px(38)))
                 addView(sideSearch, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = px(8) })
+                addView(askGroups, LinearLayout.LayoutParams(MATCH_PARENT, px(36)).apply { bottomMargin = px(6) })
                 addView(side, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
             }
             title = label("", 22f).apply { setPadding(px(8), 0, px(STAR + 10), 0); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END }
@@ -720,14 +734,41 @@ class MainActivity : Activity(), Around {
             purpose = label("", 16f, look.muted).apply { setPadding(px(14), px(6), px(14), px(2)); setLines(2); ellipsize = android.text.TextUtils.TruncateAt.END; visibility = View.GONE }
             star = starButton()
             info = infoButton()
+            askGroups = Pill(context, look) { way ->
+                when (way) {
+                    KeyEvent.KEYCODE_DPAD_DOWN -> side.requestFocus()
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> now { if (askTitles.visibility == View.VISIBLE) askTitles.requestFocus() else into() }
+                    KeyEvent.KEYCODE_DPAD_LEFT -> rail.requestFocus()
+                }
+                true
+            }.apply { text = "Search categories"; setOnClickListener { seekFrom(true) } }
+            askTitles = Pill(context, look) { way ->
+                when (way) {
+                    KeyEvent.KEYCODE_DPAD_DOWN -> into()
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> toStar()
+                    KeyEvent.KEYCODE_DPAD_LEFT -> if (askGroups.visibility == View.VISIBLE) askGroups.requestFocus() else side.requestFocus()
+                }
+                true
+            }.apply { setOnClickListener { seekFrom(false) } }
+            ticks = Ticks(context, look) { way -> if (way == KeyEvent.KEYCODE_DPAD_UP) search.requestFocus() else now { toFound() } }.apply {
+                setOnClickListener { val n = at; now { update { Core.seekTick(n); 0 } } }
+            }
+            groupsHead = label("Categories", 15f, look.accentLine).apply { setPadding(px(8), px(8), 0, px(4)); visibility = View.GONE }
+            titlesHead = label("", 15f, look.accentLine).apply { setPadding(px(8), px(8), 0, px(6)); setSingleLine(); visibility = View.GONE }
+            groups = Lines(context, 40f, 4f, ::drawGroup).apply { visibility = View.GONE }
             offer = LinearLayout(context).apply { setPadding(px(8), px(4), px(8), px(8)); visibility = View.GONE }
             head = label("", 21f).apply { setPadding(px(10), px(10), px(10), px(10)); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.MIDDLE; setOnClickListener { headed() } }
             stage = View(context)
             body = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 addView(title, LinearLayout.LayoutParams(MATCH_PARENT, px(38)))
+                addView(askTitles, LinearLayout.LayoutParams(px(320), px(36)).apply { bottomMargin = px(6) })
                 addView(search, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = px(8) })
                 addView(details, LinearLayout.LayoutParams(MATCH_PARENT, px(DETAILS)))
+                addView(ticks, LinearLayout.LayoutParams(MATCH_PARENT, px(34)))
+                addView(groupsHead, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                addView(groups, LinearLayout.LayoutParams(MATCH_PARENT, 0))
+                addView(titlesHead, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
                 addView(offer, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
                 addView(empty, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
                 addView(phoneSlot, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = px(18); leftMargin = px(8) })
@@ -769,7 +810,7 @@ class MainActivity : Activity(), Around {
         lists = root.getChildAt(0)
         railed(false)
         rail.setOnFocusChangeListener { _, on -> if (on) railed(true) }
-        for (v in listOf(side, list, guide, search, star, info)) {
+        for (v in listOf(side, list, guide, search, star, info, askGroups, askTitles)) {
             val before = v.onFocusChangeListener
             v.setOnFocusChangeListener { of, on ->
                 before?.onFocusChange(of, on)
@@ -795,7 +836,20 @@ class MainActivity : Activity(), Around {
         rail.hold = { openMenu(null, -1) }
         rail.edge = { if (it > 0) if (rail.at == SETTINGS && settings == null) go(SETTINGS, true) else now { when { settings != null -> side.requestFocus(); places[0] == SEARCH && list.count == 0 -> search.requestFocus(); else -> side.requestFocus() } } }
         side.say = { sides.getOrNull(it)?.run { "$name $note" } ?: "" }
-        list.above = { if (search.visibility == View.VISIBLE) search.requestFocus() else if (settings == null) toStar() }
+        list.above = {
+            when {
+                seek != null -> if (groups.visibility == View.VISIBLE) groups.requestFocus() else ticks.requestFocus()
+                search.visibility == View.VISIBLE -> search.requestFocus()
+                askTitles.visibility == View.VISIBLE -> askTitles.requestFocus()
+                settings == null -> toStar()
+            }
+        }
+        guide.above = { if (askTitles.visibility == View.VISIBLE) askTitles.requestFocus() }
+        side.above = { if (askGroups.visibility == View.VISIBLE) askGroups.requestFocus() }
+        groups.above = { ticks.requestFocus() }
+        groups.below = { if (list.count > 0) list.requestFocus() }
+        groups.say = { n -> seek?.groups?.getOrNull(n)?.let(::Side)?.run { "$name $note" } ?: "" }
+        groups.press = { n -> update({ into() }) { Core.seekOpen(n) } }
         side.moved = { n -> if (settings != null) openPage(n) else soon(if (series.isEmpty()) 250 else 0) { chooseSide(real(n), false) } }
         side.press = {
             if (settings == null) { val n = real(it); hush(); sideSearch.setText(""); chooseSide(n, true) } else { if (touch) openPage(it); list.requestFocus() }
@@ -823,7 +877,7 @@ class MainActivity : Activity(), Around {
             moved(n)
             true
         }
-        list.edge = { if (it < 0) side.requestFocus() else if (settings == null) toStar() }
+        list.edge = { if (seek != null) Unit else if (it < 0) side.requestFocus() else if (settings == null) toStar() }
         list.moved = ::moved
         empty.text = "Opening…"
         empty.visibility = View.VISIBLE
@@ -945,11 +999,76 @@ class MainActivity : Activity(), Around {
         when {
             settings != null -> list.requestFocus()
             shut -> askFor(ASK_PIN)
+            seek != null -> toFound()
             guiding -> guide.requestFocus()
             list.count > 0 -> list.requestFocus()
             places[0] == SEARCH -> search.requestFocus()
         }
     }
+
+    /** Opens the search, with what was open as its beginning. */
+    private fun seekFrom(groups: Boolean) {
+        asker = currentFocus
+        now {
+            rest()
+            val (at, key) = here to (row(here)?.key ?: "")
+            if (player != null && places[0] != LIVE) closePlayer(false, false)
+            update({ if (seek != null) { ticks.fill(seek!!.ticks, 0); search.requestFocus() } }) { Core.seekFrom(groups, at, key); at }
+        }
+    }
+
+    private fun endSeek() {
+        waiting = null
+        hush()
+        val back = asker
+        update({ if (back?.isAttachedToWindow == true && back.visibility == View.VISIBLE) back.requestFocus() else into() }) { Core.seekEnd() }
+    }
+
+    /** From the field or the ticks to what was found. */
+    private fun toFound() {
+        when {
+            groups.visibility == View.VISIBLE -> groups.requestFocus()
+            list.count > 0 -> list.requestFocus()
+            else -> ticks.requestFocus()
+        }
+    }
+
+    private fun drawGroup(c: Canvas, r: RectF, n: Int, on: Boolean) {
+        val s = Side(seek?.groups?.getOrNull(n) ?: return)
+        look.fill(c, r, if (on && groups.isFocused) look.raised else look.panel, 8f)
+        if (on && groups.isFocused) look.frame(c, r, look.accentLine, 2f, 8f)
+        val taken = look.textEnd(c, r.right - 10 * dp, r.centerY(), s.note, 13.5f, look.muted)
+        look.text(c, r.left + 12 * dp, r.centerY(), r.width() - 32 * dp - taken, s.name, 15.5f, look.text, on && groups.isFocused)
+    }
+
+    /** Shows the search, or what opens it. `was` is how it was before. */
+    private fun sought(was: Seek?) {
+        val s = seek
+        for (v in listOf(ticks, groupsHead, groups, titlesHead)) v.visibility = View.GONE
+        askTitles.visibility = if (!touch && s == null && askTitles.text.isNotEmpty()) View.VISIBLE else View.GONE
+        askGroups.visibility = askTitles.visibility
+        if (s == null) return
+        sideColumn.visibility = View.GONE
+        title.text = "‹  ${s.name}"
+        title.visibility = View.VISIBLE
+        // What is being typed right now is newer than what the core has looked for.
+        if (was == null && search.text.toString() != s.words) { search.setText(s.words); search.setSelection(s.words.length) }
+        ticks.visibility = View.VISIBLE
+        ticks.fill(s.ticks)
+        // The small picture of a channel stays where it is.
+        for (v in listOf(search, ticks)) (v.layoutParams as LinearLayout.LayoutParams).let { val room = if (player != null) px(BOX_WIDTH + 14) else 0; if (it.rightMargin != room) { it.rightMargin = room; v.layoutParams = it } }
+        if (s.groups.isNotEmpty()) {
+            val lines = ((s.groups.size + 3) / 4).coerceAtMost(if (list.count > 0 || s.heading.isNotEmpty()) 2 else 6)
+            groupsHead.visibility = View.VISIBLE
+            groups.visibility = View.VISIBLE
+            groups.layoutParams = groups.layoutParams.apply { height = groups.tall(lines) }
+        }
+        groups.fill(s.groups.size, if (found == s.words) groups.at else 0, 4)
+        found = s.words
+        titlesHead.text = s.heading
+        titlesHead.visibility = if (s.heading.isEmpty()) View.GONE else View.VISIBLE
+    }
+    private var found = ""
 
     // The star at the top right. The arrows reach it from the end of a line, and from the first one.
 
@@ -965,6 +1084,7 @@ class MainActivity : Activity(), Around {
         }
         override fun onKeyDown(code: Int, event: KeyEvent): Boolean {
             if (code == KeyEvent.KEYCODE_DPAD_RIGHT && info.visibility == View.VISIBLE) return true.also { info.requestFocus() }
+            if (code == KeyEvent.KEYCODE_DPAD_LEFT && askTitles.visibility == View.VISIBLE) return true.also { askTitles.requestFocus() }
             if (code != KeyEvent.KEYCODE_DPAD_LEFT && code != KeyEvent.KEYCODE_DPAD_DOWN) return code == KeyEvent.KEYCODE_DPAD_RIGHT || code == KeyEvent.KEYCODE_DPAD_UP || super.onKeyDown(code, event)
             if (event.repeatCount == 0) into()
             return true
@@ -1010,6 +1130,7 @@ class MainActivity : Activity(), Around {
         }
         override fun onKeyDown(code: Int, event: KeyEvent): Boolean {
             if (code == KeyEvent.KEYCODE_DPAD_LEFT && star.visibility == View.VISIBLE) return true.also { star.requestFocus() }
+            if (code == KeyEvent.KEYCODE_DPAD_LEFT && askTitles.visibility == View.VISIBLE) return true.also { askTitles.requestFocus() }
             if (code != KeyEvent.KEYCODE_DPAD_LEFT && code != KeyEvent.KEYCODE_DPAD_DOWN) return code == KeyEvent.KEYCODE_DPAD_RIGHT || code == KeyEvent.KEYCODE_DPAD_UP || super.onKeyDown(code, event)
             if (event.repeatCount == 0) into()
             return true
@@ -1028,7 +1149,7 @@ class MainActivity : Activity(), Around {
     private fun starred(now: Int) {
         loved = now
         star.contentDescription = if (series.isEmpty()) "Favourite" else "Favourite series"
-        star.visibility = if (now >= 0 && settings == null && !guiding && player == null && places[0] != SEARCH && !(finding && series.isEmpty()) && (series.isNotEmpty() || details.visibility == View.VISIBLE)) View.VISIBLE else View.GONE
+        star.visibility = if (now >= 0 && settings == null && !guiding && player == null && places[0] != SEARCH && seek == null && !(finding && series.isEmpty()) && (series.isNotEmpty() || details.visibility == View.VISIBLE)) View.VISIBLE else View.GONE
         star.invalidate()
         info.visibility = if (!touch && settings == null && !guiding && player == null && list.count > 0 && details.visibility == View.VISIBLE) View.VISIBLE else View.GONE
         // A series keeps its star in the corner where there is nothing else.
@@ -1057,7 +1178,7 @@ class MainActivity : Activity(), Around {
     })
 
     private fun searchField() = field("").apply {
-        changed { if (places[0] == SEARCH) soon(400) { find() } else if (finding && settings == null) soon(400) { val words = text.toString(); update { Core.findHere(words); 0 } } }
+        changed { if (places[0] == SEARCH) soon(400) { find() } else if (seek != null) { if (text.toString() != seek?.words && settings == null) soon(400) { val words = text.toString(); update { Core.seekWords(words); 0 } } } else if (finding && settings == null) soon(400) { val words = text.toString(); update { Core.findHere(words); 0 } } }
         setOnEditorActionListener { _, _, _ ->
             hush()
             now { into() }
@@ -1065,8 +1186,8 @@ class MainActivity : Activity(), Around {
         }
         setOnKeyListener { _, code, event ->
             val way = when (code) {
-                KeyEvent.KEYCODE_DPAD_DOWN -> { { if (list.count > 0) list.requestFocus() } }
-                KeyEvent.KEYCODE_DPAD_LEFT -> if (selectionStart > 0) null else ({ side.requestFocus(); Unit })
+                KeyEvent.KEYCODE_DPAD_DOWN -> { { if (seek != null) ticks.requestFocus() else if (list.count > 0) list.requestFocus() } }
+                KeyEvent.KEYCODE_DPAD_LEFT -> if (selectionStart > 0) null else ({ if (seek == null) side.requestFocus(); Unit })
                 KeyEvent.KEYCODE_DPAD_UP -> ({ })
                 else -> null
             }
@@ -1500,12 +1621,12 @@ class MainActivity : Activity(), Around {
         if (what == null) then() else later({}) { if (built) then() }
     }
 
-    private class Lists(val row: Int, val places: IntArray, val sides: List<Side>, val list: IntArray, val series: String, val status: Array<String>, val loved: Int)
+    private class Lists(val row: Int, val places: IntArray, val sides: List<Side>, val list: IntArray, val series: String, val status: Array<String>, val loved: Int, val seek: Array<String>)
 
     /** Has the core do something, and shows the lists as they are then. `job` returns the chosen row. */
     private fun update(then: () -> Unit = {}, job: () -> Int) = later({
         val row = job()
-        Lists(row, Core.places(), Core.side().map(::Side), Core.list(row), Core.series(), Core.status(), Core.starred(row))
+        Lists(row, Core.places(), Core.side().map(::Side), Core.list(row), Core.series(), Core.status(), Core.starred(row), Core.seek())
     }) {
         if (built) {
             show(it)
@@ -1523,6 +1644,9 @@ class MainActivity : Activity(), Around {
         timed = l.list[1] == 2
         headings = l.list.drop(3).toSet()
         series = l.series
+        val was = seek
+        seek = if (l.seek.size > 2) Seek(l.seek.drop(2)) else null
+        sought = l.seek[1].isNotEmpty()
         // Locked again just now.
         if (said[8].isNotEmpty()) return locked { build() }
         if (settings != null) return status.invalidate()
@@ -1530,29 +1654,33 @@ class MainActivity : Activity(), Around {
         if (!narrow) sideColumn.visibility = View.VISIBLE
         val searching = places[0] == SEARCH && series.isEmpty()
         if (places[0] == SEARCH) finding = false
-        search.visibility = if (searching || finding && series.isEmpty()) View.VISIBLE else View.GONE
+        search.visibility = if (searching || seek != null || finding && series.isEmpty()) View.VISIBLE else View.GONE
         if (searching) search.hint = "Search for channels, movies and series"
-        if (places[0] != SEARCH && !finding && search.text.isNotEmpty()) search.setText("")
+        if (seek != null) search.hint = "Press OK to type or speak"
+        if (places[0] != SEARCH && !finding && seek == null && search.text.isNotEmpty()) search.setText("")
         lens.visibility = if (touch && series.isEmpty() && places[0] in LIVE..LIVE + 2) View.VISIBLE else View.GONE
         lens.invalidate()
         // A few are found at a glance.
         sideSearch.visibility = if (touch && series.isEmpty() && places[0] in LIVE..LIVE + 2 && l.sides.size > 4) View.VISIBLE else View.GONE
-        if (!searching || touch) phoneSlot.removeAllViews()
+        if (!searching && seek == null || touch) phoneSlot.removeAllViews()
         else if (phoneSlot.childCount == 0) phoneSlot.addView(phoneCard("Search on the TV", "Searches your channels, movies and series on the TV.", listOf("tTitle")) { all ->
             search.setText(all[0].trim())
             search.setSelection(search.text.length)
         })
-        phoneSlot.visibility = if (searching && search.text.isBlank()) View.VISIBLE else View.GONE
+        phoneSlot.visibility = if (searching && search.text.isBlank() || seek?.words?.isBlank() == true) View.VISIBLE else View.GONE
         // The small picture needs its room, whatever the list has to tell.
-        val high = if (guiding || player != null) BOX_HEIGHT + 8 else DETAILS
+        // The field above it takes some of that room.
+        askTitles.text = if (touch) "" else l.seek[0]
+        val high = if (guiding || player != null) BOX_HEIGHT + 8 - (if (askTitles.text.isEmpty()) 0 else 42) else DETAILS
         tall(high)
         val name = if (series.isEmpty()) "${places[0]} ${l.list[2]}" else series
         if (name != shownList) picked = false
         shownList = name
-        details.visibility = if (narrow) View.GONE else if (said[5].isNotEmpty() && !searching && l.list[0] > 0) View.VISIBLE else if (player != null) View.INVISIBLE else View.GONE
+        details.visibility = if (narrow || seek != null) View.GONE else if (said[5].isNotEmpty() && !searching && l.list[0] > 0) View.VISIBLE else if (player != null) View.INVISIBLE else View.GONE
         heading.text = if (series.isEmpty()) "‹  " + PLACES[places[0]].second.let { if (it == "Live") "Live TV" else it } else "Seasons"
         title.text = series
         title.visibility = if (title.text.isEmpty() || narrow) View.GONE else View.VISIBLE
+        sought(was)
         sided(l.sides, l.list[2])
         named()
         list.visibility = if (guiding) View.GONE else View.VISIBLE
@@ -1563,6 +1691,7 @@ class MainActivity : Activity(), Around {
         empty.text = worded(when {
             shut -> "This category is locked. Press OK on its name and enter the PIN."
             finding && search.text.isNotBlank() -> "Nothing found."
+            seek != null -> if (seek!!.words.isBlank() || seek!!.groups.isNotEmpty()) "" else "Nothing found. Tick more above to look further."
             searching -> if (search.text.isBlank()) if (touch) "" else "Press OK to type or speak." else "Nothing found."
             places[0] == LIVE && allSides.getOrNull(l.list[2])?.name == "Favourites" -> "No favourites yet. Hold OK on a channel to add it."
             places[0] == RECORDINGS -> "No recordings yet. Hold OK on a channel and choose Record."
@@ -1668,6 +1797,7 @@ class MainActivity : Activity(), Around {
         rest()
         // Only the channels have the picture beside them.
         if (player != null && place != LIVE) closePlayer(false, false)
+        asker = null
         if (place == SETTINGS) return openSettings()
         settings = null
         finding = false
@@ -1957,6 +2087,7 @@ class MainActivity : Activity(), Around {
             }
             val more = listOfNotNull(
                 if (none) null else Entry(if (start > 0) "About this programme" else "About this title") { openAbout(at, key, start) },
+                if (!touch && playing == null && settings == null && askTitles.visibility == View.VISIBLE && (row != null || sideRow >= 0)) Entry("Search here") { seekFrom(row == null) } else null,
                 if (player != null) Entry("Stop playing") { closePlayer(false) } else null,
             )
             val new = updates.found?.takeIf { playing == null }?.let { listOf(Entry("Install IPanaTV ${it.name}") { updates.install() }) } ?: listOf()
@@ -2091,7 +2222,7 @@ class MainActivity : Activity(), Around {
             some = null
             sides = pages.map { Side("${it.first}\u001f\u001f${if (it.first == "About" && new != null) "1" else ""}") }
             val first = settings == null
-            for (v in listOf(details, search, guide, empty, lens, sideSearch)) v.visibility = View.GONE
+            for (v in listOf(details, search, guide, empty, lens, sideSearch, askGroups, askTitles, ticks, groupsHead, groups, titlesHead, phoneSlot)) v.visibility = View.GONE
             for (v in if (narrow) listOf(list) else listOf(sideColumn, list, title)) v.visibility = View.VISIBLE
             heading.text = "‹  Settings"
             starred(-1)
@@ -2468,11 +2599,14 @@ class MainActivity : Activity(), Around {
             !built -> back?.invoke() ?: leave()
             touch -> goBack()
             settings != null -> if (rail.isFocused) leave() else if (side.isFocused) rail.requestFocus() else side.requestFocus()
+            seek == null && series.isEmpty() && sought && (list.isFocused || guide.isFocused && !(strayed && player != null)) -> update({ toFound() }) { Core.seekAgain(); 0 }
             // Back to what plays after looking around. Once more leads on, as ever.
             guide.isFocused && strayed && player != null -> toFront()
             guide.isFocused -> if (!guide.toNow()) side.requestFocus()
             series.isNotEmpty() -> update({ list.requestFocus() }) { Core.leave().coerceAtLeast(0) }
-            star.isFocused || info.isFocused -> into()
+            seek != null -> endSeek()
+            star.isFocused || info.isFocused || askTitles.isFocused -> into()
+            askGroups.isFocused -> side.requestFocus()
             list.isFocused -> if (places[0] == SEARCH) search.requestFocus() else side.requestFocus()
             search.isFocused -> rail.requestFocus()
             side.isFocused -> rail.requestFocus()
@@ -2620,7 +2754,7 @@ class MainActivity : Activity(), Around {
         if (up > 0) c.translate(0f, -up * dp) else look.text(c, x, 15 * dp, w - 2 * x, a.title, 20f, look.text, true)
         look.text(c, x, 39 * dp, w - 2 * x, a.facts, 14.5f, look.muted)
         if (a.part >= 0) look.progress(c, x, 52 * dp, w - x, a.part, look.accentLine)
-        look.lines(c, x, (if (a.part >= 0) 60 else 52) * dp, w - 2 * x, a.text, 14.5f, look.text, if (guiding) 4 else if (up > 0) 3 else 2)
+        look.lines(c, x, (if (a.part >= 0) 60 else 52) * dp, w - 2 * x, a.text, 14.5f, look.text, if (guiding) (if (askTitles.visibility == View.VISIBLE) 3 else 4) else if (up > 0) 3 else 2)
     }
 
     private fun drawRow(c: Canvas, r: RectF, n: Int, on: Boolean) = drawRow(c, r, n, on, false)

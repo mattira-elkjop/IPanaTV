@@ -34,6 +34,8 @@ class Timeline(context: Context, private val look: Look, private val name: (Canv
     var hold: (Int) -> Unit = {}
     var moved: () -> Unit = {}
     var edge: () -> Unit = {}
+    /** Called when it goes up from the first channel. */
+    var above: () -> Unit = {}
 
     /** The time at the left edge, or 0 for now. */
     private var from = 0L
@@ -148,7 +150,7 @@ class Timeline(context: Context, private val look: Look, private val name: (Canv
         dragged = false
         val fast = if (event.repeatCount > 15) 3 else 1
         when (code) {
-            KeyEvent.KEYCODE_DPAD_UP -> up(-fast)
+            KeyEvent.KEYCODE_DPAD_UP -> if (at > 0) up(-fast) else if (event.repeatCount == 0) above()
             KeyEvent.KEYCODE_DPAD_DOWN -> up(fast)
             KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP -> up(-page())
             KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> up(page())

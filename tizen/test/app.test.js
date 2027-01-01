@@ -158,6 +158,8 @@ async function key(code, hold) {
   await page.run('(function(){function k(t){var e=new Event(t,{bubbles:true,cancelable:true});e.keyCode=' + code + ';(document.activeElement||document.body).dispatchEvent(e)}k("keydown");setTimeout(function(){k("keyup")},' + (hold || 0) + ')})();0');
   await sleep((hold || 0) + 120);
 }
+// Up to the first line of a list. Once more would lead to the field above it.
+async function top(name) { for (let n = 0; n < 12 && !(await chosen()).includes(name); n++) await key(UP); await on(name); }
 async function keys(...all) { for (const k of all) await key(k); }
 // In the guide that is the channel and the programme.
 const chosen = () => page.run('(function(){var e=document.querySelector(".row.on.focus,.cell.on.focus"),c=e&&e.classList.contains("cell")&&document.querySelector("#guide .channel.on");return e?((c?c.innerText+" ":"")+e.innerText).replace(/\\s+/g," ").trim():""})()');
@@ -290,8 +292,7 @@ test('holding OK opens the menu, and makes a favourite', async () => {
   await keys(OK);
   await sleep(500);
   await key(LEFT);
-  await keys(UP, UP, UP, UP, UP);
-  await on('Favourites');
+  await top('Favourites');
   await see('Channel 3');
   await keys(RIGHT);
   await on('Channel 3');
@@ -337,6 +338,77 @@ test('films have covers, and resume where they stopped', async () => {
 });
 
 half = 'app';
+test('up from the titles and the categories leads to a search that begins there', async () => {
+  const box = () => page.run('(function(){var e=document.querySelector(".ask.focus,.tick.focus,input.focus");return e?e.innerText||e.id:""})()');
+  const at = async (what) => { const end = Date.now() + 8000; while (!(await box()).includes(what)) { if (Date.now() > end) throw new Error('at "' + await box() + '" and not "' + what + '"'); await sleep(100); } };
+  const write = (words) => page.run('(function(){var i=document.getElementById("search");i.value=' + JSON.stringify(words) + ';i.dispatchEvent(new Event("input"))})();0');
+  // From the chosen film to the category of all films.
+  for (let n = 0; n < 9 && !(await chosen()).includes('All movies'); n++) await key(LEFT);
+  await keys(DOWN);
+  await on('Films');
+  await key(RIGHT);
+  await on('Film');
+  await key(RIGHT);
+  const film = await chosen();
+  // A key that is held stops at the first line.
+  await page.run('(function(){var e=new Event("keydown",{bubbles:true,cancelable:true});e.keyCode=38;e.repeat=true;document.body.dispatchEvent(e)})();0');
+  await on(film);
+  await key(UP);
+  await at('Search Films');
+  await shot('search-field');
+  await key(OK);
+  await see('Search in Movies');
+  await see('Only in Films');
+  await at('search');
+  await shot('search-empty');
+  await write('film 30');
+  await see('1 movie');
+  await keys(DOWN);
+  await at('Titles');
+  await keys(DOWN);
+  await on('Film 30');
+  await shot('search-titles');
+  // Everywhere, and the categories too.
+  await write('s');
+  await key(UP);
+  await keys(RIGHT, OK);
+  await see(/Films\s+30/);
+  await keys(RIGHT, RIGHT);
+  await at('Live TV and series too');
+  await key(OK);
+  await see('Sport');
+  await keys(DOWN);
+  await shot('search-all');
+  await write('sport');
+  await sleep(800);
+  await on('Sport');
+  await key(OK);
+  await see('Live TV');
+  await on('Channel 2');
+  await key(BACK);
+  await see('Search in Movies');
+  await on('Sport');
+  // Everything is as it was.
+  await key(BACK);
+  await at('Search Films');
+  await key(DOWN);
+  await on(film);
+  // And from the categories.
+  await key(LEFT);
+  await on('Film');
+  await key(LEFT);
+  await on('Films');
+  await keys(UP, UP, UP, UP, UP, UP);
+  await at('Search categories');
+  await key(OK);
+  await see('Search in Movies');
+  await write('lon');
+  await see('Lone');
+  await key(BACK);
+  await at('Search categories');
+  await key(DOWN);
+});
+
 test('a series without a name gets it from the provider, also if something played meanwhile', async () => {
   await key(LEFT);
   await key(LEFT);

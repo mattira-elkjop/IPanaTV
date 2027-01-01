@@ -1,5 +1,19 @@
 # Changes
 
+## 1.30.0
+
+On Windows:
+- **Put IPanaTV on a TV from the computer**: **Settings**, **Install on a TV**. For Android TV, Google TV, and Samsung TVs from 2020 or newer. An Android phone isn't needed for it any more
+- The page shows the steps, finds the TVs in your home network and gets the newest version for them. It tells you a month before the certificate of a Samsung TV ends, and renews it
+
+On Android TVs and Samsung TVs:
+- **Search where you are.** Go up from the titles to search what is open, or up from the categories to search those. Live TV, movies and series each have it
+- Ticks below the field widen it: titles or categories, only what was open or everything of that kind, or live TV, movies and series at once
+- Back leads to where you were, and from a category that you found back to the results
+
+On Windows, Android phones and tablets:
+- **The key for your Samsung TVs can be in your encrypted sync**, if you tick it. A lost phone then doesn't cost the TV its watch history, and your other devices can update the TV too
+
 ## 1.29.0
 
 On Android phones and tablets:

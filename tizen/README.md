@@ -1,6 +1,6 @@
 # IPanaTV for Samsung TVs
 
-A web app for Samsung TVs from 2020 (Tizen 5.5) or newer. People install it from the phone app: Settings, **Samsung TV**. Samsung's store is not used.
+A web app for Samsung TVs from 2020 (Tizen 5.5) or newer. People install it from the phone app (Settings, **Samsung TV**) or the app for Windows (Settings, **Install on a TV**). Samsung's store is not used.
 
 - `native/` is the bridge to the shared core (`../core`), which decides everything, as in the other apps. It becomes WebAssembly. TVs of 2020 have the web engine of Chromium 69, so `build.sh` rewrites it with [Binaryen](https://github.com/WebAssembly/binaryen) to what that one knows
 - `app/core.js` runs the core beside the screen (or on it, if a TV allows no workers), and gives it files, time and the network. `app/safe.js` keeps what is saved: a database, and a second copy of what must not be lost in two files that take turns, each with a checksum. The key is in the TV's own key store

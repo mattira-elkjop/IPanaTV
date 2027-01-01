@@ -1005,6 +1005,11 @@ impl Tv {
         true
     }
 
+    /// A category is open that the search had found.
+    pub fn is_sought(&self) -> bool {
+        self.sought.is_some() && self.seek.is_none() && !matches!(self.lib.view, View::Show(_))
+    }
+
     /// Closes the search. Everything is as it was before it. Returns the row to choose.
     pub fn seek_end(&mut self) -> usize {
         let Some(s) = self.seek.take() else { return 0 };
@@ -3338,7 +3343,9 @@ impl Tv {
         let end = self.lib.account.expires.map(|e| subscription(e, now()).0);
         let private = self.lib.private.then(|| "Private mode".to_string());
         let state = [private, updated, end].into_iter().flatten().collect::<Vec<_>>().join("   ");
-        [format!("{} {one}{s}", count(n)), self.note.clone(), state]
+        // A search that finds only categories has no titles to count.
+        let many = if n == 0 && self.seek.is_some() { String::new() } else { format!("{} {one}{s}", count(n)) };
+        [many, self.note.clone(), state]
     }
 
     /// When the subscription ends, as the provider tells.

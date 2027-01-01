@@ -13,8 +13,8 @@ A light, free and open IPTV player for Windows, Android TV, Android phones and t
 |---|---|
 | Windows 10 or 11, 64-bit | **[Download](https://github.com/mattira-elkjop/IPanaTV/releases/latest/download/IPanaTV-Windows.zip)**, then [the steps](#windows) |
 | Android phone or tablet, Android 8 or newer | **[Download](https://github.com/mattira-elkjop/IPanaTV/releases/latest/download/IPanaTV-Android.apk)**, then [the steps](#android-phones-and-tablets) |
-| Android TV or Google TV, Android 8 or newer | With the app on an Android phone, or with an address to type on the TV, see [the steps](#android-tv-and-google-tv) |
-| Samsung TV from 2020 or newer | With the app on an Android phone, see [the steps](#samsung-tv) |
+| Android TV or Google TV, Android 8 or newer | With the app on Windows or an Android phone, or with an address to type on the TV, see [the steps](#android-tv-and-google-tv) |
+| Samsung TV from 2020 or newer | With the app on Windows or an Android phone, see [the steps](#samsung-tv) |
 
 These links always lead to the newest version. The same with pictures, made for phones too: **[mattira-elkjop.github.io/IPanaTV](https://mattira-elkjop.github.io/IPanaTV/)**
 
@@ -34,13 +34,13 @@ These links always lead to the newest version. The same with pictures, made for 
 ### Android TV and Google TV
 There are three ways, the easiest first. All three give the same app, and it updates itself afterwards.
 
-**From an Android phone or tablet, with IPanaTV on it**
+**From Windows, or an Android phone or tablet, with IPanaTV on it**
 
-The phone sends its own copy over your home network, so nothing is typed or downloaded on the TV. Both have to be in the same network. One phone can do that for several TVs.
+It sends the app over your home network, so nothing is typed or downloaded on the TV. Both have to be in the same network. One device can do that for several TVs.
 1. On the TV, open **Settings**, **System**, **About** and press OK seven times on **Android TV OS build**.
 2. Go back to **System**, open **Developer options** and turn on **Wireless debugging**. Press OK on it and choose **Pair device with pairing code**. Leave the code on the screen. Older TVs have **USB debugging** or **Network debugging** instead, and show no code.
-3. In IPanaTV on the phone, open **Settings**, **Android TV**, tap **Find my TV** and type the code. An older TV asks on its screen instead: choose **Allow** there.
-4. The phone installs IPanaTV and opens it on the TV. If it only says that the TV is chosen, tap **Install on the TV**.
+3. In IPanaTV, open **Settings**, **Install on a TV** on Windows, or **Settings**, **Android TV** on the phone. Choose **Find my TV** and type the code. An older TV asks on its screen instead: choose **Allow** there.
+4. IPanaTV is installed and opens on the TV. If it only says that the TV is chosen, press **Install** as well.
 5. Turn debugging off again on the TV. IPanaTV works without it.
 
 **With an address, on the TV itself**
@@ -56,18 +56,18 @@ Amazon's newest sticks (Fire TV Stick 4K Select, and Fire TV Stick HD from 2026)
 Your playlist needs no typing on the TV: scan the QR code that the app shows with any phone.
 
 ### Samsung TV
-An Android phone or tablet puts the app on the TV. You need a free Samsung account, and both have to be in the same network. In IPanaTV on the phone, open **Settings**, **Samsung TV** and follow the three steps. One phone can do that for several TVs.
+IPanaTV on Windows, or on an Android phone or tablet, puts the app on the TV. You need a free Samsung account, and both have to be in the same network. On Windows open **Settings**, **Install on a TV**. On the phone open **Settings**, **Samsung TV**. Then follow the three steps. One device can do that for several TVs.
 
 The first step is the TV's developer mode, which is well hidden:
 1. Open **Apps** on the TV. On newer TVs, where Apps is a tab of the home screen, scroll all the way down and open **App Settings**. On older ones stay in Apps.
 2. Type **12345** with the remote. If it has no number keys, its **123** button shows numbers on the screen.
-3. In the window that opens, turn on **Developer mode** and type the phone's address, which the app shows.
+3. In the window that opens, turn on **Developer mode** and type the address of your phone or computer, which the app shows.
 4. Hold the remote's power button until the TV restarts. Leave developer mode on: turning it off can remove the app.
 
-Samsung's certificate for your TV lasts about a year. The phone reminds you before it ends, and renewing keeps the watch history. It has nearly everything that the others have. The TV's own player leaves no way for recording, pausing live TV and skipping intros.
+Samsung's certificate for your TV lasts about a year. The device that installed it reminds you before it ends, and renewing keeps the watch history. Keep the TV key, as the app asks you to: save it to a file, or tick it for your encrypted sync. Without that key, updates delete the TV's watch history. It has nearly everything that the others have. The TV's own player leaves no way for recording, pausing live TV and skipping intros.
 
 ### Updates
-On Windows and Android the app tells you about a new version and installs it if you want. On a Samsung TV the app fetches it in the background and uses it the next time you open the app. If a new version doesn't start there, the one before it comes back. The TV needs the phone again only to renew the certificate, or when the app says so.
+On Windows and Android the app tells you about a new version and installs it if you want. On a Samsung TV the app fetches it in the background and uses it the next time you open the app. If a new version doesn't start there, the one before it comes back. The TV needs the phone or computer again only to renew the certificate, or when the app says so.
 
 You can check that a file is the one published here: its SHA-256 checksum is shown next to it on the [release page](https://github.com/mattira-elkjop/IPanaTV/releases/latest). In PowerShell, `Get-FileHash` gives the one of your copy.
 
@@ -97,6 +97,7 @@ You can check that a file is the one published here: its SHA-256 checksum is sho
 - Pause live channels and go back in them, if you turn it on, within the time and room that you allow
 - Plan recordings from the TV guide or by time. The device may sleep: it is woken for them
 - Missing covers and descriptions, and age ratings, found without any account, if you turn them on
+- On a TV: search what is open, by going up from the titles or the categories
 - On a TV: type long links, logins and passwords on your phone, through a QR code
 - Age ratings for your country, and scores from IMDb and Rotten Tomatoes, if you turn them on
 - Text and buttons in the size you want
