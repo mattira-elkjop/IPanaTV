@@ -20,6 +20,8 @@ impl Section {
     pub fn name(self) -> &'static str {
         ["Live TV", "Movies", "Series", "All"][self as usize]
     }
+    /// The parts of a playlist.
+    pub const PARTS: [Section; 3] = [Section::Live, Section::Movies, Section::Series];
     pub fn has(self, other: Section) -> bool {
         self == Section::All || self == other
     }
@@ -687,11 +689,11 @@ pub fn old_show_keys(account: &str, group: &str, name: &str) -> [String; 2] {
 }
 
 /// The titles of a section in the groups that `group` accepts, and that contain all words of the search.
-pub fn filter(list: &Playlist, section: Section, group: impl Fn(usize) -> bool, search: &str) -> Vec<usize> {
+pub fn filter(list: &Playlist, section: Section, group: impl Fn(usize, Section) -> bool, search: &str) -> Vec<usize> {
     let words = words(search);
     // A series may have another name than its episodes tell.
     let named: Vec<bool> = if words.is_empty() { vec![] } else { list.shows.iter().map(|s| s.name != s.base && has_words(&s.name.to_lowercase(), &words)).collect() };
-    let hit = |n: usize, i: &Item| section.has(i.section) && group(i.group) && (words.is_empty() || has_words(&i.title.to_lowercase(), &words) || list.show_of(n).is_some_and(|s| named[s]));
+    let hit = |n: usize, i: &Item| section.has(i.section) && group(i.group, i.section) && (words.is_empty() || has_words(&i.title.to_lowercase(), &words) || list.show_of(n).is_some_and(|s| named[s]));
     list.items().enumerate().filter(|(n, i)| hit(*n, i)).map(|(n, _)| n).collect()
 }
 

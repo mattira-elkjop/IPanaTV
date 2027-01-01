@@ -8,7 +8,7 @@ use crate::order::{Only, Sort};
 use crate::player_page::Start;
 use crate::settings::Page;
 use crate::{Act, App, Change, Row, View, data, media, net, now, order, opened, shows, subscription, vlc, when};
-use crate::library::Line;
+use crate::library::{Line, Lock};
 pub use crate::library::{left, length};
 use data::Section;
 use eframe::egui::{self, Align, Key, Layout, Margin, Panel, Rect, Sense, Stroke, StrokeKind, TextEdit, Ui, pos2, vec2};
@@ -322,7 +322,7 @@ impl App {
         let edit = self.edit_groups;
         let mut toggle = false;
         self.heading(ui, section.name(), |ui| {
-            let hidden = self.hidden.iter().filter(|h| **h).count();
+            let hidden = (0..self.playlist.groups.len()).filter(|g| self.playlist.groups[*g].count(section) > 0 && self.hides(*g, section)).count();
             let tip = format!("Hide, show and reorder categories ({hidden} hidden)");
             toggle = look::small_button(ui, &look, if edit { "Done" } else { "Edit" }).on_hover_text(tip).clicked();
         });
@@ -387,6 +387,9 @@ impl App {
         let locked = self.is_locked(name);
         if ui.button(if locked { "Remove PIN lock" } else { "Lock with a PIN…" }).clicked() {
             acts.push(Act::Lock(name.into()));
+        }
+        if locked && self.has_pin() && self.unlocked && ui.button("Lock now").clicked() {
+            acts.push(Act::LockNow);
         }
         if matches!(section, Section::Live | Section::All) {
             ui.menu_button("Fix wrong guide times", |ui| {
@@ -482,9 +485,14 @@ impl App {
         }
     }
 
+    /// How many titles of a category can be seen. Nothing while it waits for the PIN.
+    fn note_of(&self, group: usize, section: Section) -> String {
+        Some(self.count_in(group, section)).filter(|n| *n > 0).map_or(String::new(), look::count)
+    }
+
     fn categories(&mut self, ui: &mut Ui, section: Section, here: &View, height: f32, acts: &mut Vec<Act>) {
         let look = self.look;
-        let every = self.playlist.groups.iter().zip(&self.hidden).filter(|(g, hidden)| g.count(section) > 0 && (self.edit_groups || !**hidden)).count();
+        let every = (0..self.playlist.groups.len()).filter(|g| self.playlist.groups[*g].count(section) > 0 && (self.edit_groups || !self.hides(*g, section))).count();
         // A few are found by eye.
         if every > 15 {
             ui.add_space(2.0);
@@ -495,7 +503,7 @@ impl App {
         }
         let words = data::words(&self.group_search);
         // Each with its place among all categories.
-        let fits = |g: usize| self.playlist.groups[g].count(section) > 0 && (self.edit_groups || !self.hidden[g]) && data::has_words(&self.playlist.groups[g].search, &words);
+        let fits = |g: usize| self.playlist.groups[g].count(section) > 0 && (self.edit_groups || !self.hides(g, section)) && data::has_words(&self.playlist.groups[g].search, &words);
         let shown: Vec<(usize, usize)> = self.groups.iter().copied().enumerate().filter(|(_, g)| fits(*g)).collect();
         if self.edit_groups {
             ui.horizontal(|ui| {
@@ -512,8 +520,7 @@ impl App {
                 let g = &self.playlist.groups[n];
                 if !self.edit_groups {
                     let on = matches!(here, View::Group(name) if *name == g.name);
-                    let note = if self.shut[n] { "PIN".into() } else { look::count(g.count(section)) };
-                    let button = look::entry(ui, &look, &g.name, &note, on, height);
+                    let button = look::category(ui, &look, &g.name, &self.note_of(n, section), self.lock_of(n, section), on, height);
                     if button.clicked() {
                         acts.push(Act::Show(View::Group(g.name.clone())));
                     }
@@ -540,7 +547,7 @@ impl App {
                     go(ui, at + 1 < shown.len(), Icon::Down, "Move down", beside(at + 1));
                     go(ui, at > 0, Icon::Up, "Move up", beside(at.wrapping_sub(1)));
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        let mut on = !self.hidden[n];
+                        let mut on = !self.hides(n, section);
                         let r = ui.add(egui::Checkbox::new(&mut on, &g.name)).on_hover_text("Show this category. Right-click to move it to the top");
                         if r.changed() {
                             acts.push(Act::Categories(Change::Hide(vec![place], !on)));
@@ -569,26 +576,27 @@ impl App {
         let button = look::button(ui, &look, Some(Icon::Down), &text, false);
         egui::Popup::menu(&button).width(250.0).close_behavior(egui::PopupCloseBehavior::CloseOnClick).show(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            let shown: Vec<usize> = self.groups.iter().copied().filter(|g| self.playlist.groups[*g].count(Section::Live) > 0 && !self.hidden[*g]).collect();
+            let shown: Vec<usize> = self.groups.iter().copied().filter(|g| self.playlist.groups[*g].count(Section::Live) > 0 && !self.hides(*g, Section::Live)).collect();
             if self.settings.recent && look::entry(ui, &look, "Recent channels", "", self.view == View::Continue, 32.0).clicked() {
                 acts.push(Act::Show(View::Continue));
             }
             let own = self.folders_in(Section::Live);
             egui::ScrollArea::vertical().max_height(420.0).show_rows(ui, 32.0, shown.len() + 2 + own.len(), |ui, range| {
                 for n in range {
-                    let (name, count, view) = match n {
-                        0 => ("All channels", look::count(self.titles(Section::Live)), View::All),
-                        1 => ("Favourite channels", look::count(self.favourites_in(Section::Live)), View::Favourites),
+                    let (name, count, view, lock) = match n {
+                        0 => ("All channels", look::count(self.titles(Section::Live)), View::All, Lock::None),
+                        1 => ("Favourite channels", look::count(self.favourites_in(Section::Live)), View::Favourites, Lock::None),
                         n if n - 2 < own.len() => {
                             let f = own[n - 2];
-                            (f.name.as_str(), "Yours".into(), View::Own(f.name.clone()))
+                            (f.name.as_str(), "Yours".into(), View::Own(f.name.clone()), Lock::None)
                         }
                         n => {
-                            let g = &self.playlist.groups[shown[n - 2 - own.len()]];
-                            (g.name.as_str(), if self.is_shut(&g.name) { "PIN".into() } else { look::count(g.count(Section::Live)) }, View::Group(g.name.clone()))
+                            let at = shown[n - 2 - own.len()];
+                            let g = &self.playlist.groups[at];
+                            (g.name.as_str(), self.note_of(at, Section::Live), View::Group(g.name.clone()), self.lock_of(at, Section::Live))
                         }
                     };
-                    if look::entry(ui, &look, name, &count, self.view == view, 32.0).clicked() {
+                    if look::category(ui, &look, name, &count, lock, self.view == view, 32.0).clicked() {
                         acts.push(Act::Show(view));
                     }
                 }

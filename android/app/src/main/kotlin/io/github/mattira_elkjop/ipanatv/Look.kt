@@ -124,6 +124,13 @@ class Look(c: IntArray, private val dp: Float) {
         c.drawCircle(x, y, 4 * dp, fill)
     }
 
+    /** What stands at the right end of a category: its number, and its lock if it has one. Returns how wide that is. */
+    fun sideEnd(c: Canvas, x: Float, y: Float, s: Side): Float {
+        val lock = s.lock ?: return textEnd(c, x, y, s.note, 13.5f, muted)
+        icon(c, lock, x - 8 * dp, y, 19f, if (lock == Icon.LOCK) muted else accentLine)
+        return 26 * dp + textEnd(c, x - 26 * dp, y, s.note, 13.5f, muted)
+    }
+
     /** Watched to the end. */
     fun tick(c: Canvas, x: Float, y: Float, r: Float) {
         fill.color = GREEN
@@ -198,6 +205,9 @@ enum class Icon(shape: String) {
     MORE("O 12 5 0.8; O 12 12 0.8; O 12 19 0.8"),
     PREVIOUS("L 18 6 9 12 18 18 18 6; L 6 6 6 18"),
     NEXT("L 6 6 15 12 6 18 6 6; L 18 6 18 18"),
+    LOCK("B 5 11 14 9.5 2; L 8 11 8 8 8.5 6 10 4.5 12 4 14 4.5 15.5 6 16 8 16 11"),
+    /** The shackle stands beside the lock: that can be told apart also when it is small. */
+    LOCK_OPEN("B 2 11 14 9.5 2; L 13 11 13 8 13.5 6 15 4.5 17 4 19 4.5 20.5 6 21 8 21 10"),
     /** The picture in a small window over other apps. */
     WINDOW("B 3 5 18 14 2; B 12 11.5 6.5 5 1");
 

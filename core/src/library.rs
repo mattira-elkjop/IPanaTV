@@ -13,7 +13,7 @@ use crate::past::{self, Kept};
 use crate::rewind::{self, Mode, Rewind, Want};
 use crate::recorder::{self, How, Order, Recorder, Recording};
 use crate::schedule::{Plan, Schedule, State};
-use crate::store::{AllPicks, Downloads, Favourite, Folder, Follow, Gone, History, Known, Picks, Reminder, Settings, Watched};
+use crate::store::{AllPicks, Downloads, Favourite, Folder, Follow, Gone, History, Known, Picks, Reminder, Settings, Watched, is_in, put_in};
 use crate::{now, secret, when};
 use std::path::PathBuf;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -115,9 +115,9 @@ pub struct Library {
     pub followed: Vec<usize>,
     /// What is to be watched next, as far as it is in the playlist.
     pub waiting: Vec<Row>,
-    /// Categories in the user's order, and by category whether it is hidden.
+    /// Categories in the user's order, and by category and part whether it is hidden.
     pub groups: Vec<usize>,
-    pub hidden: Vec<bool>,
+    pub hidden: Vec<[bool; 4]>,
     /// Series in this playlist with new episodes that nobody has seen in the list yet.
     pub news: Vec<usize>,
     /// The addresses have the provider's numbers, which tell what was added last.
@@ -153,8 +153,8 @@ pub struct Library {
     pub kept: Kept,
     /// The PIN was entered. It is forgotten when the app closes.
     pub unlocked: bool,
-    /// By category whether it is closed now, because it needs the PIN.
-    pub shut: Vec<bool>,
+    /// By category and part whether it needs the PIN.
+    pub locked: Vec<[bool; 4]>,
     /// By playlist and part: the category that was open last, and the key of the title chosen there.
     pub places: BTreeMap<String, (View, String)>,
     /// The code of the country that the device is set to, as far as the app knows it.
@@ -165,6 +165,18 @@ pub struct Library {
     pub placed: String,
     /// Nothing is written into the history. Never on by itself, so that nothing is lost by mistake.
     pub private: bool,
+}
+
+/// The lock beside the name of a category.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Lock {
+    /// It has none.
+    #[default]
+    None,
+    /// It waits for the PIN.
+    Closed,
+    /// It has one, and the PIN was entered.
+    Open,
 }
 
 /// A programme of the past, ready to be played.
@@ -398,14 +410,53 @@ impl Library {
 
     /// Live channels that can be seen now.
     fn channels(&self) -> impl Iterator<Item = usize> {
-        self.playlist.items().enumerate().filter(|(_, i)| i.is_live() && self.can_see(i.group)).map(|(n, _)| n)
+        self.playlist.items().enumerate().filter(|(_, i)| i.is_live() && self.can_see(i.group, Section::Live)).map(|(n, _)| n)
     }
 
-    fn can_see(&self, group: usize) -> bool {
-        !self.hidden.get(group).copied().unwrap_or(false) && self.open_to_all(group)
+    fn can_see(&self, group: usize, part: Section) -> bool {
+        !self.hides(group, part) && !self.shuts(group, part)
     }
-    fn open_to_all(&self, group: usize) -> bool {
-        !self.shut.get(group).copied().unwrap_or(false)
+    /// Whether a category is hidden in this part. In all at once it is if it is so wherever it has titles.
+    pub fn hides(&self, group: usize, part: Section) -> bool {
+        self.hidden.get(group).is_some_and(|h| h[part as usize])
+    }
+    /// Whether it waits for the PIN there.
+    pub fn shuts(&self, group: usize, part: Section) -> bool {
+        self.closed() && self.locked.get(group).is_some_and(|l| l[part as usize])
+    }
+    /// The PIN has to be entered for what is locked.
+    fn closed(&self) -> bool {
+        self.has_pin() && !self.unlocked
+    }
+    /// What the lock beside the name of a category shows.
+    pub fn lock_of(&self, group: usize, part: Section) -> Lock {
+        let locked = |p: Section| self.locked.get(group).is_some_and(|l| l[p as usize]) && self.playlist.groups[group].count(p) > 0;
+        if !self.has_pin() || !Section::PARTS.into_iter().any(|p| part.has(p) && locked(p)) {
+            Lock::None
+        } else if self.unlocked {
+            Lock::Open
+        } else {
+            Lock::Closed
+        }
+    }
+    /// How many titles of a category can be seen in this part.
+    pub fn count_in(&self, group: usize, part: Section) -> usize {
+        Section::PARTS.into_iter().filter(|p| part.has(*p) && self.can_see(group, *p)).map(|p| self.playlist.groups[group].count(p)).sum()
+    }
+    /// The parts in which the category of this name has titles, as far as they are open.
+    fn parts_of(&self, name: &str) -> Vec<Section> {
+        let (now, group) = (self.section(), self.playlist.groups.iter().find(|g| g.name == name));
+        Section::PARTS.into_iter().filter(|p| now.has(*p) && group.is_some_and(|g| g.count(*p) > 0)).collect()
+    }
+    /// Hides these categories in the part that is open, or shows them again. Those of the same name elsewhere stay as they are.
+    pub fn hide(&mut self, names: &[String], on: bool) {
+        for name in names {
+            let parts = self.parts_of(name);
+            let p = self.own_picks();
+            put_in(&mut p.hidden, &mut p.hidden_in, name, &parts, on);
+        }
+        self.save_picks();
+        self.arrange();
     }
 
     /// Looks for programmes: those to come, and those of the past that can still be watched.
@@ -768,7 +819,7 @@ impl Library {
             return None;
         }
         let key = self.own_history().map(|(_, e)| e).filter(|e| e.live).max_by_key(|e| e.last)?.key.clone();
-        self.find(&key).filter(|n| self.playlist.item(*n).is_live() && self.can_see(self.playlist.item(*n).group))
+        self.find(&key).filter(|n| self.playlist.item(*n).is_live() && self.can_see(self.playlist.item(*n).group, Section::Live))
     }
 
     // --- own categories ---
@@ -918,17 +969,25 @@ impl Library {
 
     /// Hides categories that the provider has added, if the user wants that.
     fn meet_groups(&mut self) {
-        let names: BTreeSet<String> = self.playlist.groups.iter().map(|g| g.name.clone()).collect();
+        let there: Vec<(String, Vec<Section>)> = self.playlist.groups.iter().map(|g| (g.name.clone(), Section::PARTS.into_iter().filter(|p| g.count(*p) > 0).collect())).collect();
         let hide = self.settings.hide_new;
-        if names.is_empty() || self.of_mine(|p| names.is_subset(&p.known_groups).then_some(())).is_some() {
+        if there.is_empty() || self.of_mine(|p| there.iter().all(|(n, parts)| p.known_groups.contains(n) && p.known_in.get(n).is_some_and(|k| parts.iter().all(|s| k.contains(s)))).then_some(())).is_some() {
             return;
         }
         let picks = self.own_picks();
         // The first time all of them are new, and none is.
-        if hide && !picks.known_groups.is_empty() {
-            picks.hidden.extend(names.difference(&picks.known_groups).cloned());
+        let first = picks.known_groups.is_empty();
+        for (name, parts) in there {
+            // Earlier versions knew the name only: then it is known wherever it is.
+            let known = picks.known_groups.contains(&name) && !picks.known_in.contains_key(&name);
+            let all = picks.known_in.entry(name.clone()).or_default();
+            let new: Vec<Section> = parts.into_iter().filter(|p| !all.contains(p)).collect();
+            all.extend(&new);
+            if hide && !first && !known && !new.is_empty() {
+                put_in(&mut picks.hidden, &mut picks.hidden_in, &name, &new, true);
+            }
+            picks.known_groups.insert(name);
         }
-        picks.known_groups.extend(names);
         self.save_picks();
     }
 
@@ -963,7 +1022,7 @@ impl Library {
     pub fn lock(&mut self) {
         self.unlocked = false;
         self.arrange();
-        if matches!(&self.view, View::Group(name) if self.is_shut(name)) || matches!(self.view, View::Show(n) if self.shut[self.playlist.shows[n].group]) {
+        if matches!(&self.view, View::Group(name) if self.is_shut(name)) || matches!(self.view, View::Show(n) if self.shuts(self.playlist.shows[n].group, Section::Series)) {
             self.view = View::All;
         }
     }
@@ -971,18 +1030,20 @@ impl Library {
     pub fn must_unlock(&self) -> bool {
         self.settings.lock_app && self.has_pin() && !self.unlocked
     }
-    /// Whether this category waits for the PIN.
+    /// Whether this category of the part that is open waits for the PIN.
     pub fn is_shut(&self, group: &str) -> bool {
-        self.playlist.groups.iter().zip(&self.shut).any(|(g, shut)| *shut && g.name == group)
+        self.playlist.groups.iter().position(|g| g.name == group).is_some_and(|g| self.shuts(g, self.section()))
     }
+    /// Whether it has a lock there.
     pub fn is_locked(&self, group: &str) -> bool {
-        self.of_mine(|p| p.locked.contains(group).then_some(())).is_some()
+        let parts = self.parts_of(group);
+        !parts.is_empty() && parts.iter().all(|s| self.of_mine(|p| is_in(&p.locked, &p.locked_in, group, *s).then_some(())).is_some())
     }
+    /// Locks it in the part that is open, or takes that lock away. Those of the same name elsewhere stay as they are.
     pub fn toggle_lock(&mut self, group: &str) {
-        let locked = &mut self.own_picks().locked;
-        if !locked.remove(group) {
-            locked.insert(group.into());
-        }
+        let (parts, on) = (self.parts_of(group), !self.is_locked(group));
+        let p = self.own_picks();
+        put_in(&mut p.locked, &mut p.locked_in, group, &parts, on);
         self.save_picks();
         self.arrange();
     }
@@ -1082,7 +1143,7 @@ impl Library {
 
     /// How many titles a section has, without the hidden categories.
     pub fn titles(&self, section: Section) -> usize {
-        self.playlist.groups.iter().enumerate().filter(|(n, _)| self.can_see(*n)).map(|(_, g)| g.count(section)).sum()
+        (0..self.playlist.groups.len()).map(|g| self.count_in(g, section)).sum()
     }
 
     /// The chosen section, or all if this playlist has nothing in it.
@@ -1606,8 +1667,8 @@ impl Library {
     fn found_by_any(&self, all: &[Follow]) -> Vec<usize> {
         // A category that the user has named may be hidden, but not one that waits for the PIN.
         let by_group: Vec<Vec<&Follow>> = self.playlist.groups.iter().enumerate().map(|(n, g)| match () {
-            _ if g.count(Section::Live) == 0 || !self.open_to_all(n) => vec![],
-            _ => all.iter().filter(|f| f.is_enough() && if f.group.is_empty() { self.can_see(n) } else { f.group == g.name }).collect(),
+            _ if g.count(Section::Live) == 0 || self.shuts(n, Section::Live) => vec![],
+            _ => all.iter().filter(|f| f.is_enough() && if f.group.is_empty() { self.can_see(n, Section::Live) } else { f.group == g.name }).collect(),
         }).collect();
         if by_group.iter().all(Vec::is_empty) {
             return vec![];
@@ -2032,9 +2093,13 @@ impl Library {
             found.into_iter().filter_map(row).collect()
         };
         self.rows = match &self.view {
-            View::All => sorted(data::filter(&self.playlist, self.section(), |g| self.can_see(g), &self.search)),
+            View::All => sorted(data::filter(&self.playlist, self.section(), |g, part| self.can_see(g, part), &self.search)),
             View::Group(name) => match self.playlist.groups.iter().position(|g| g.name == *name) {
-                Some(g) if self.open_to_all(g) => sorted(data::filter(&self.playlist, self.section(), |n| n == g, &self.search)),
+                Some(g) => {
+                    // In all parts at once only what can be seen of it, unless that would be nothing.
+                    let hidden = self.hides(g, self.section());
+                    sorted(data::filter(&self.playlist, self.section(), |n, part| n == g && !self.shuts(g, part) && (hidden || !self.hides(g, part)), &self.search))
+                }
                 _ => vec![],
             },
             View::Own(name) => self.folders().iter().find(|f| f.name == *name).map(|f| self.find_all(&f.titles)).unwrap_or_default().into_iter().filter(|r| self.section().has(self.section_of(*r)) && self.is_open(*r) && data::has_words(&self.title_of(*r).to_lowercase(), &words)).collect(),
@@ -2097,7 +2162,7 @@ impl Library {
                 }
             }
             self.found = found;
-            if self.shut.iter().any(|s| *s) {
+            if self.closed() {
                 let open: Vec<bool> = self.found.iter().map(|f| f.is_none_or(|n| self.is_open(Row::Item(n)))).collect();
                 let (mut a, mut b) = (open.iter(), open.iter());
                 self.rows.retain(|_| *a.next().unwrap_or(&true));
@@ -2149,7 +2214,7 @@ impl Library {
         let (view, key) = self.places.get(&format!("{}/{}", self.account.id, section as usize)).cloned().unwrap_or_default();
         let there = match &view {
             // One that waits for the PIN would ask for it each time.
-            View::Group(name) => self.playlist.groups.iter().position(|g| g.name == *name).is_some_and(|g| self.playlist.groups[g].count(section) > 0 && self.can_see(g)),
+            View::Group(name) => self.playlist.groups.iter().position(|g| g.name == *name).is_some_and(|g| self.playlist.groups[g].count(section) > 0 && self.can_see(g, section)),
             View::Own(name) => self.has_folder(name, section),
             View::Favourites => self.has_favourites(section),
             View::Continue => section != Section::Live || self.settings.recent,
@@ -2255,8 +2320,8 @@ impl Library {
     /// Whether a title may be shown without the PIN.
     fn is_open(&self, row: Row) -> bool {
         match row {
-            Row::Item(n) => self.open_to_all(self.playlist.item(n).group),
-            Row::Show(n) => self.open_to_all(self.playlist.shows[n].group),
+            Row::Item(n) => !self.shuts(self.playlist.item(n).group, self.playlist.item(n).section),
+            Row::Show(n) => !self.shuts(self.playlist.shows[n].group, Section::Series),
             _ => true,
         }
     }
@@ -2313,9 +2378,12 @@ impl Library {
             order::Order::Reversed => self.groups.sort_by_cached_key(|g| std::cmp::Reverse(order::Order::key(&all[*g].search))),
             order::Order::Most => self.groups.sort_by_key(|g| std::cmp::Reverse(all[*g].count(Section::All))),
         }
-        self.hidden = self.playlist.groups.iter().map(|g| picks.hidden.contains(&g.name)).collect();
-        let closed = self.has_pin() && !self.unlocked;
-        self.shut = self.playlist.groups.iter().map(|g| closed && picks.locked.contains(&g.name)).collect();
+        let marks = |names, parts| all.iter().map(|g| {
+            let on = Section::PARTS.map(|p| is_in(names, parts, &g.name, p));
+            let mut there = Section::PARTS.into_iter().filter(|p| g.count(*p) > 0).peekable();
+            [on[0], on[1], on[2], there.peek().is_some() && there.all(|p| on[p as usize])]
+        }).collect();
+        (self.hidden, self.locked) = (marks(&picks.hidden, &picks.hidden_in), marks(&picks.locked, &picks.locked_in));
         // Not even their number tells about those that wait for the PIN.
         let favourites: Vec<Row> = self.find_all(&picks.favourites).into_iter().filter(|r| self.is_open(*r)).collect();
         let waiting: Vec<Row> = self.find_all(&picks.next).into_iter().filter(|r| self.is_open(*r)).collect();

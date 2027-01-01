@@ -403,6 +403,45 @@ def test_search_here():
     picture('search-closed')
 
 
+def test_locked_category():
+    """A lock for the category of the film: open once the PIN was entered, then closed. The pictures show both."""
+    keys(BACK, wait=1)
+    keys(*[LEFT] * 4, *[UP] * 5, DOWN, DOWN, OK)
+    see('Counting Film')
+    keys(LEFT, DOWN, wait=1)
+
+    def pick(what, down):
+        menu()
+        see(what)
+        keys(*[DOWN] * down, OK, wait=1)
+
+    def pin():
+        see('PIN')
+        sh("input text '2468'")
+        keys(66, wait=1.5)
+    # Below "Hide category".
+    pick('Lock with a PIN', 1)
+    pin()
+    see('Films is locked when you close the app')
+    see('Counting Film')
+    picture('lock-open')
+    pick('Lock now', 2)
+    # Its film is nowhere any more, and the list is that of all movies.
+    wait_for(lambda: 'Counting Film' not in look(), 10, 'the film is still there')
+    keys(DOWN, wait=1)
+    see('This category is locked')
+    picture('lock-closed')
+    keys(OK, wait=1)
+    pin()
+    see('Counting Film')
+    keys(LEFT, wait=1)
+    pick('Remove PIN lock', 1)
+    see('Counting Film')
+    menu()
+    see('Lock with a PIN')
+    keys(BACK, wait=1)
+
+
 def test_update_keeps_the_place():
     left = second()
     time.sleep(12)
@@ -954,7 +993,7 @@ TOUCH = [test_touch_real_android, test_touch_playlist, test_touch_channel, test_
 
 TESTS = [
     test_playlist, test_channel, test_other_channel, test_broken_connection, test_silent_provider,
-    test_larger_buffer_picture, test_larger_buffer_sound, test_lighter_version, test_held_ok, test_vlc_log, test_search_here, test_film_resumes, test_update_keeps_the_place,
+    test_larger_buffer_picture, test_larger_buffer_sound, test_lighter_version, test_held_ok, test_vlc_log, test_search_here, test_locked_category, test_film_resumes, test_update_keeps_the_place,
 ]
 # These play for the longest.
 PAUSE = [test_pause_and_rewind, test_pause_only]

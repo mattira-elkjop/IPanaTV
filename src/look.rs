@@ -3,6 +3,7 @@
 use crate::icons::{self, Icon};
 use eframe::egui::{self, Align2, Color32, FontFamily, FontId, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
+use ipanatv_core::library::Lock;
 use ipanatv_core::themes::{self, Colours};
 pub use ipanatv_core::library::count;
 pub use ipanatv_core::themes::{ACCENTS, Rgb, THEMES};
@@ -201,17 +202,31 @@ pub fn chip(ui: &mut Ui, look: &Look, text: &str, on: bool) -> Response {
 
 /// A line in a list of places to go, such as a category. The room at the right is for a number.
 pub fn entry(ui: &mut Ui, look: &Look, text: &str, note: &str, on: bool, height: f32) -> Response {
+    category(ui, look, text, note, Lock::None, on, height)
+}
+
+/// The same with a lock at its right end, closed or open.
+pub fn category(ui: &mut Ui, look: &Look, text: &str, note: &str, lock: Lock, on: bool, height: f32) -> Response {
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
-    named(&r, text, on);
+    let (shown, said, tip) = match lock {
+        Lock::None => (None, "", ""),
+        Lock::Closed => (Some((Icon::Lock, look.muted)), ", locked", "Locked. Click it and enter the PIN"),
+        Lock::Open => (Some((Icon::LockOpen, look.accent_line)), ", unlocked", "Unlocked until you close the app or choose Lock now"),
+    };
+    named(&r, &format!("{text}{said}"), on);
     let p = ui.painter();
     if on || r.hovered() {
         p.rect_filled(rect, 7.0, if on { look.raised } else { look.hover() });
     }
-    let end = rect.right() - 10.0;
+    let mut end = rect.right() - 10.0;
+    if let Some((icon, color)) = shown {
+        crate::icons::paint(p, icon, egui::Rect::from_center_size(pos2(end - 7.0, rect.center().y), vec2(17.0, 17.0)), color);
+        end -= 22.0;
+    }
     let taken = if note.is_empty() { 0.0 } else { line_end(p, pos2(end, rect.center().y), note, plain(12.5), look.muted) + 8.0 };
     line(p, pos2(rect.left() + 10.0, rect.center().y), end - taken - rect.left() - 10.0, text, if on { bold(14.5) } else { plain(14.5) }, look.text);
     focus_ring(ui, look, &r);
-    r
+    if tip.is_empty() { r } else { r.on_hover_text(tip) }
 }
 
 /// The name of what stands beside it in a row, halfway up its height.

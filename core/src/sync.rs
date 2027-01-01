@@ -6,9 +6,10 @@
 //! devices can meet in any order and as often as they like, and none overwrites what another has done.
 //! A deletion is a cell too: what is merely missing somewhere was lost there, and comes back.
 use crate::accounts::Account;
+use crate::data::Section;
 use crate::drive::{Earlier, Drive, SignIn, Step, Waits};
 use crate::library::Library;
-use crate::store::{self, Favourite, Folder, Follow, Picks, Settings, Watched};
+use crate::store::{self, Favourite, Folder, Follow, Parts, Picks, Settings, Watched};
 use crate::{now, secret};
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -179,10 +180,59 @@ const KEY: &str = "key/";
 /// can sign apps for the TV.
 const TV_KEY: &str = "tvkey/";
 
+/// Where a category is hidden or needs the PIN, one cell for each part of the playlist, since version 1.31.0: as in
+/// `part/lock/movies/Kids`. Earlier versions know only its name, which for them holds everywhere.
+const PART: &str = "part/";
+
+/// What is kept in such cells: the name of the kind, and where it is in the picks.
+type Marks = fn(&mut Picks) -> (&mut BTreeSet<String>, &mut Parts);
+const MARKS: [(&str, Marks); 2] = [("hide", |p| (&mut p.hidden, &mut p.hidden_in)), ("lock", |p| (&mut p.locked, &mut p.locked_in))];
+
+fn part_name(part: Section) -> &'static str {
+    ["live", "movies", "series", ""][part as usize]
+}
+
+/// Takes the parts from the cells. True if that changes anything.
+fn put_parts(list: &List, p: &mut Picks) -> bool {
+    let mut changed = false;
+    for (kind, marks) in MARKS {
+        let mut there: BTreeMap<&str, (Vec<Section>, i64)> = BTreeMap::new();
+        for part in Section::PARTS {
+            let front = format!("{PART}{kind}/{}/", part_name(part));
+            for (name, c) in list.later.iter().filter(|(_, c)| !c.v.is_empty()).filter_map(|(k, c)| Some((k.strip_prefix(&front)?, c))) {
+                let (parts, t) = there.entry(name).or_default();
+                parts.push(part);
+                *t = c.t.max(*t);
+            }
+        }
+        let (names, parts) = marks(p);
+        // Another device took the name away before it heard that it holds in one more part.
+        for (name, _) in there.iter().filter(|(n, (_, t))| list.cells.get(&format!("{kind}/{n}")).is_some_and(|c| c.v.is_empty() && c.t < *t)) {
+            changed |= names.insert(name.to_string());
+        }
+        let now: Parts = there.into_iter().filter(|(n, _)| names.contains(*n)).map(|(n, (p, _))| (n.to_string(), p)).collect();
+        if *parts != now {
+            (*parts, changed) = (now, true);
+        }
+    }
+    changed
+}
+
+/// Whether this device may take away such a cell because it has none itself. Not if it knows only the name: then it
+/// had an earlier version until now.
+fn knows_part(key: &str, p: &Picks) -> bool {
+    let Some((kind, name)) = key.strip_prefix(PART).and_then(|k| k.split_once('/')).and_then(|(kind, k)| Some((kind, k.split_once('/')?.1))) else { return false };
+    let (names, parts) = if kind == "lock" { (&p.locked, &p.locked_in) } else { (&p.hidden, &p.hidden_in) };
+    !names.contains(name) || parts.contains_key(name)
+}
+
 fn later_of(id: &str, p: &Picks) -> BTreeMap<String, String> {
     let own = format!("{id}/");
+    let marks = [("hide", &p.hidden, &p.hidden_in), ("lock", &p.locked, &p.locked_in)].into_iter().flat_map(|(kind, names, parts)| {
+        parts.iter().filter(|(n, _)| names.contains(*n)).flat_map(move |(n, parts)| parts.iter().map(move |s| (format!("{PART}{kind}/{}/{n}", part_name(*s)), "1".to_string())))
+    });
     let next = p.next.iter().filter_map(|f| Some((format!("{NEXT}{}", f.key.strip_prefix(&own)?), json(&(&f.title, f.added)))));
-    p.follows.iter().map(|f| (format!("{FOLLOW}{}\n{}", f.words.join(" "), f.group), json(f))).chain(next)
+    p.follows.iter().map(|f| (format!("{FOLLOW}{}\n{}", f.words.join(" "), f.group), json(f))).chain(next).chain(marks)
         .chain(p.folders.iter().filter(|f| !f.homes.is_empty()).map(|f| {
             // In the same order on every device.
             let mut homes = f.homes.clone();
@@ -370,7 +420,7 @@ impl Bundle {
             let (picks, later, shared) = lib.picks.0.get(id).map(|p| (picks_of(id, p), later_of(id, p), p.shared)).unwrap_or_default();
             let knows = lib.picks.0.get(id).is_some_and(|p| p.knows > 0);
             let names: HashSet<&str> = lib.picks.0.get(id).iter().flat_map(|p| &p.folders).map(|f| f.name.as_str()).collect();
-            changed |= note_all(&mut list.later, later, first, |k| shared && (k.starts_with(FOLLOW) || knows && k.starts_with(NEXT) || k.strip_prefix(HOME).is_some_and(|n| !names.contains(n))));
+            changed |= note_all(&mut list.later, later, first, |k| shared && (lib.picks.0.get(id).is_some_and(|p| knows_part(k, p)) || k.starts_with(FOLLOW) || knows && k.starts_with(NEXT) || k.strip_prefix(HOME).is_some_and(|n| !names.contains(n))));
             // They are logins of a kind, so they go along only with those. One that is missing here says nothing.
             let keys = [("tmdb", &lib.settings.tmdb_key), ("omdb", &lib.settings.omdb_key)].into_iter().filter(|(_, v)| logins && !v.trim().is_empty());
             changed |= note_all(&mut list.later, keys.map(|(k, v)| (format!("{KEY}{k}"), json(&v.trim()))).collect(), time, |_| false);
@@ -526,6 +576,7 @@ impl Bundle {
                 put_picks(&a.id, &list.cells, lib.picks.0.entry(a.id.clone()).or_default());
                 picked = true;
             }
+            picked |= put_parts(list, lib.picks.0.entry(a.id.clone()).or_default());
             let mut follows: Vec<Follow> = list.later.iter().filter(|(k, c)| k.starts_with(FOLLOW) && !c.v.is_empty()).filter_map(|(_, c)| read(&c.v)).collect();
             follows.sort();
             if follows != lib.picks.0.get(&a.id).map_or(&[][..], |p| &p.follows) {

@@ -837,7 +837,7 @@ class MainActivity : Activity(), Around {
         rail.press = { go(it, true) }
         rail.hold = { openMenu(null, -1) }
         rail.edge = { if (it > 0) if (rail.at == SETTINGS && settings == null) go(SETTINGS, true) else now { when { settings != null -> side.requestFocus(); places[0] == SEARCH && list.count == 0 -> search.requestFocus(); else -> side.requestFocus() } } }
-        side.say = { sides.getOrNull(it)?.run { "$name $note" } ?: "" }
+        side.say = { sides.getOrNull(it)?.said ?: "" }
         list.above = {
             when {
                 seek != null -> if (groups.visibility == View.VISIBLE) groups.requestFocus() else ticks.requestFocus()
@@ -850,7 +850,7 @@ class MainActivity : Activity(), Around {
         side.above = { if (askGroups.visibility == View.VISIBLE) askGroups.requestFocus() }
         groups.above = { ticks.requestFocus() }
         groups.below = { if (list.count > 0) list.requestFocus() }
-        groups.say = { n -> seek?.groups?.getOrNull(n)?.let(::Side)?.run { "$name $note" } ?: "" }
+        groups.say = { n -> seek?.groups?.getOrNull(n)?.let(::Side)?.said ?: "" }
         groups.press = { n -> update({ into() }) { Core.seekOpen(n) } }
         side.moved = { n -> if (settings != null) openPage(n) else soon(if (series.isEmpty()) 250 else 0) { chooseSide(real(n), false) } }
         side.press = {
@@ -1039,7 +1039,7 @@ class MainActivity : Activity(), Around {
         val s = Side(seek?.groups?.getOrNull(n) ?: return)
         look.fill(c, r, if (on && groups.isFocused) look.raised else look.panel, 8f)
         if (on && groups.isFocused) look.frame(c, r, look.accentLine, 2f, 8f)
-        val taken = look.textEnd(c, r.right - 10 * dp, r.centerY(), s.note, 13.5f, look.muted)
+        val taken = look.sideEnd(c, r.right - 10 * dp, r.centerY(), s)
         look.text(c, r.left + 12 * dp, r.centerY(), r.width() - 32 * dp - taken, s.name, 15.5f, look.text, on && groups.isFocused)
     }
 
@@ -2704,7 +2704,7 @@ class MainActivity : Activity(), Around {
         if (on) look.fill(c, r, look.raised, 7f)
         if (on && side.isFocused) look.frame(c, r, look.accentLine, if (side.carry != null) 4f else 2f, 7f)
         val y = r.centerY()
-        val taken = look.textEnd(c, r.right - 10 * dp, y, s.note, 13.5f, look.muted)
+        val taken = look.sideEnd(c, r.right - 10 * dp, y, s)
         look.text(c, r.left + 12 * dp, y, r.width() - 32 * dp - taken, s.name, 16f, look.text, on)
         if (s.news) look.dot(c, r.left + 5 * dp, r.top + 9 * dp)
     }

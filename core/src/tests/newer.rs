@@ -820,3 +820,153 @@ pub fn a_tv_key_goes_along(dir: &std::path::Path) {
     synced(&mut c, &mut new);
     assert_eq!(c.tv_keys(), [one]);
 }
+
+/// Live TV, movies and series, each with a category of the same name.
+const SAME_NAMES: &str = "#EXTM3U\n#EXTINF:-1 group-title=\"Kids\",One\nhttp://h.test/live/u/p/1.ts\n#EXTINF:-1 group-title=\"Kids\",A Film (2020)\nhttp://h.test/movie/u/p/2.mkv\n#EXTINF:-1 group-title=\"Kids\",A Show S01E01\nhttp://h.test/series/u/p/4.mkv\n#EXTINF:-1 group-title=\"Other\",B Film (2021)\nhttp://h.test/movie/u/p/3.mkv\n";
+fn same_names(id: &str) -> Library {
+    let mut lib = library(SAME_NAMES);
+    lib.account = Account { id: id.into(), name: "Home".into(), link: "http://h.test".into(), user: "u".into(), password: "p".into(), kind: Kind::Xtream, ..Default::default() };
+    lib.settings.accounts = vec![lib.account.clone()];
+    lib.take(None);
+    lib
+}
+
+/// In live TV, movies, series and all at once.
+fn per_part<T>(f: impl Fn(Section) -> T) -> [T; 4] {
+    [f(Section::Live), f(Section::Movies), f(Section::Series), f(Section::All)]
+}
+
+pub fn each_part_has_locks_of_its_own() {
+    use crate::library::Lock;
+    afresh();
+    let mut lib = same_names("a");
+    let kids = lib.playlist.groups.iter().position(|g| g.name == "Kids").unwrap();
+    lib.set_pin("2468");
+    lib.settings.section = Section::Movies;
+    lib.toggle_lock("Kids");
+    assert!(lib.is_locked("Kids"));
+    assert_eq!(per_part(|s| lib.lock_of(kids, s)), [Lock::None, Lock::Open, Lock::None, Lock::Open]);
+    lib.lock();
+    assert_eq!(per_part(|s| lib.lock_of(kids, s)), [Lock::None, Lock::Closed, Lock::None, Lock::Closed]);
+    assert_eq!(per_part(|s| lib.shuts(kids, s)), [false, true, false, false], "what is not locked can still be opened");
+    assert_eq!((per_part(|s| lib.count_in(kids, s)), per_part(|s| lib.titles(s))), ([1, 0, 1, 2], [1, 1, 1, 3]));
+    // Neither the category nor all titles at once show the film.
+    let shown = |lib: &mut Library, s, view: &View| {
+        (lib.settings.section, lib.view) = (s, view.clone());
+        lib.update_rows();
+        lib.rows.iter().map(|r| lib.title_of(*r).to_string()).collect::<Vec<_>>()
+    };
+    let group = View::Group("Kids".into());
+    assert_eq!([Section::Live, Section::Movies, Section::Series, Section::All].map(|s| shown(&mut lib, s, &group).len()), [1, 0, 1, 2]);
+    assert!(!shown(&mut lib, Section::All, &View::All).iter().any(|t| t.contains("A Film")));
+    // A series in the same category stays open when everything is locked.
+    lib.view = View::Show(0);
+    lib.settings.section = Section::Series;
+    lib.lock();
+    assert_eq!(lib.view, View::Show(0));
+
+    // Hiding goes by part as well, and both are still so after a start.
+    lib.settings.section = Section::Series;
+    lib.hide(&["Kids".into()], true);
+    assert_eq!(per_part(|s| lib.hides(kids, s)), [false, false, true, false]);
+    let picks = crate::store::AllPicks::load();
+    let p = &picks.0["a"];
+    assert_eq!((&p.locked_in["Kids"], &p.hidden_in["Kids"]), (&vec![Section::Movies], &vec![Section::Series]));
+    assert!(p.locked.contains("Kids") && p.hidden.contains("Kids"), "an earlier version keeps it shut");
+    lib.hide(&["Kids".into()], false);
+    assert!(lib.own_picks().hidden.is_empty() && lib.own_picks().hidden_in.is_empty());
+    lib.unlock("2468");
+    lib.settings.section = Section::Movies;
+    lib.toggle_lock("Kids");
+    assert!(lib.own_picks().locked.is_empty() && lib.own_picks().locked_in.is_empty());
+
+    // What an earlier version has locked or hidden stays so everywhere, until it is opened in one part.
+    lib.own_picks().locked.insert("Kids".into());
+    lib.own_picks().hidden.insert("Kids".into());
+    lib.arrange();
+    assert_eq!((per_part(|s| lib.lock_of(kids, s)), per_part(|s| lib.hides(kids, s))), ([Lock::Open; 4], [true; 4]));
+    lib.toggle_lock("Kids");
+    lib.hide(&["Kids".into()], false);
+    assert_eq!(per_part(|s| lib.lock_of(kids, s)), [Lock::Open, Lock::None, Lock::Open, Lock::Open]);
+    assert_eq!(per_part(|s| lib.hides(kids, s)), [true, false, true, false]);
+    // Without a PIN there are no locks to see.
+    lib.set_pin("");
+    assert_eq!(per_part(|s| lib.lock_of(kids, s)), [Lock::None; 4]);
+
+    // A category that is new in one part only is hidden there only.
+    afresh();
+    let mut lib = library("#EXTM3U\n");
+    let list = |text: &str| Some(data::parse_playlist(text.into()));
+    lib.take(list("#EXTM3U\n#EXTINF:-1 group-title=\"Kids\",One\nhttp://h.test/live/u/p/1.ts\n"));
+    lib.settings.hide_new = true;
+    lib.take(list(SAME_NAMES));
+    let kids = lib.playlist.groups.iter().position(|g| g.name == "Kids").unwrap();
+    assert_eq!(per_part(|s| lib.hides(kids, s)), [false, true, true, false]);
+    // An earlier version knew the names only.
+    lib.own_picks().known_in.clear();
+    lib.hide(&["Kids".into()], false);
+    lib.take(list(SAME_NAMES));
+    lib.settings.section = Section::All;
+    lib.hide(&["Kids".into()], false);
+    lib.take(list(SAME_NAMES));
+    assert_eq!(per_part(|s| lib.hides(kids, s)), [false; 4]);
+}
+
+pub fn locks_between_devices(dir: &std::path::Path) {
+    afresh();
+    let folder = dir.join("locks");
+    std::fs::create_dir_all(&folder).unwrap();
+    let (mut tv, mut pc) = (same_names("tv"), same_names("pc"));
+    // Both are set up like that here, so that the locks can be seen.
+    tv.set_pin("2468");
+    pc.set_pin("1357");
+    let kids = tv.playlist.groups.iter().position(|g| g.name == "Kids").unwrap();
+    let locked = |lib: &Library| [Section::Live, Section::Movies, Section::Series].map(|s| lib.lock_of(kids, s) != crate::library::Lock::None);
+    let hidden = |lib: &Library| [Section::Live, Section::Movies, Section::Series].map(|s| lib.hides(kids, s));
+    let (mut a, mut b) = (Sync::default(), Sync::default());
+    a.turn_on(&mut tv, Where::Folder(folder.clone()), "a good password", false).unwrap();
+    b.turn_on(&mut pc, Where::Folder(folder), "a good password", false).unwrap();
+    let toggle = |lib: &mut Library, s| {
+        lib.settings.section = s;
+        lib.toggle_lock("Kids");
+    };
+    toggle(&mut tv, Section::Movies);
+    tv.settings.section = Section::Series;
+    tv.hide(&["Kids".into()], true);
+    synced(&mut a, &mut tv);
+    synced(&mut b, &mut pc);
+    pc.arrange();
+    assert_eq!((locked(&pc), hidden(&pc)), ([false, true, false], [false, false, true]));
+    // Each locks it in one more part before it hears of the other: both count.
+    toggle(&mut tv, Section::Live);
+    toggle(&mut pc, Section::Series);
+    synced(&mut a, &mut tv);
+    synced(&mut b, &mut pc);
+    synced(&mut a, &mut tv);
+    tv.arrange();
+    pc.arrange();
+    assert_eq!((locked(&tv), locked(&pc)), ([true; 3], [true; 3]));
+    // Opened in one part on one device, it is so on the other, and the rest stays shut.
+    toggle(&mut pc, Section::Movies);
+    synced(&mut b, &mut pc);
+    synced(&mut a, &mut tv);
+    tv.arrange();
+    assert_eq!(locked(&tv), [true, false, true]);
+
+    // A device that had an earlier version until now knows the name only, and takes nothing away.
+    pc.own_picks().locked_in.clear();
+    pc.arrange();
+    assert_eq!(locked(&pc), [true; 3]);
+    synced(&mut b, &mut pc);
+    synced(&mut a, &mut tv);
+    tv.arrange();
+    pc.arrange();
+    assert_eq!((locked(&tv), locked(&pc)), ([true, false, true], [true, false, true]));
+    // An earlier version takes the whole lock away: then it is gone everywhere.
+    pc.own_picks().locked.remove("Kids");
+    pc.save_picks();
+    synced(&mut b, &mut pc);
+    synced(&mut a, &mut tv);
+    tv.arrange();
+    assert_eq!((locked(&tv), hidden(&tv)), ([false; 3], [false, false, true]));
+}

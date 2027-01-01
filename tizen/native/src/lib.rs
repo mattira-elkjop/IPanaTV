@@ -242,7 +242,7 @@ fn answer(app: &mut App, what: &str, with: &[&str]) -> String {
             let Some(s) = tv.sought() else { return fields([&first[0], &first[1]]) };
             let head = fields([&first[0], &first[1], &s.name, &s.words, &s.heading, &s.ticks.len().to_string()]);
             let ticks = s.ticks.iter().map(|(tick, name, on)| fields([name, yes(*on), yes(matches!(tick, Tick::Only | Tick::Wide))]));
-            std::iter::once(head).chain(ticks).chain(s.groups.iter().map(|g| fields([&g.name, &g.note, ""]))).collect::<Vec<_>>().join(NEXT)
+            std::iter::once(head).chain(ticks).chain(s.groups.iter().map(|g| fields([&g.name, &g.note, "", ["", "1", "2"][g.lock as usize]]))).collect::<Vec<_>>().join(NEXT)
         }
         "seekFrom" => { tv.seek(word(0) == "1", row(1), word(2)); String::new() }
         "seekWords" => { tv.seek_words(word(0)); String::new() }
@@ -250,7 +250,7 @@ fn answer(app: &mut App, what: &str, with: &[&str]) -> String {
         "seekOpen" => tv.seek_open(row(0)).to_string(),
         "seekAgain" => { tv.seek_again(); String::new() }
         "seekEnd" => tv.seek_end().to_string(),
-        "side" => tv.side().iter().map(|s| fields([&s.name, &s.note, yes(s.news)])).collect::<Vec<_>>().join(NEXT),
+        "side" => tv.side().iter().map(|s| fields([&s.name, &s.note, yes(s.news), ["", "1", "2"][s.lock as usize]])).collect::<Vec<_>>().join(NEXT),
         "chooseSide" => tv.choose_side(row(0)).to_string(),
         "carry" => tv.carry(row(0), word(1) == "1").to_string(),
         // The place in the list of the entry beside it, for a series with seasons.

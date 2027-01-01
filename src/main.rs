@@ -1046,12 +1046,10 @@ impl App {
             }
             Act::Categories(change) => {
                 let names: Vec<String> = self.groups.iter().map(|g| self.playlist.groups[*g].name.clone()).collect();
-                let picks = self.own_picks();
                 match change {
-                    Change::Order(order) => picks.sorted = order,
-                    Change::Move { from, to } => picks.move_category(&names.iter().map(String::as_str).collect::<Vec<_>>(), from, to),
-                    Change::Hide(places, true) => picks.hidden.extend(places.into_iter().map(|p| names[p].clone())),
-                    Change::Hide(places, false) => picks.hidden.retain(|h| !places.iter().any(|p| names[*p] == *h)),
+                    Change::Order(order) => self.own_picks().sorted = order,
+                    Change::Move { from, to } => self.own_picks().move_category(&names.iter().map(String::as_str).collect::<Vec<_>>(), from, to),
+                    Change::Hide(places, on) => self.hide(&places.into_iter().map(|p| names[p].clone()).collect::<Vec<_>>(), on),
                 }
                 self.save_picks();
                 self.arrange();
@@ -1139,7 +1137,7 @@ impl App {
             }
             Act::LockNow => {
                 self.lib.lock();
-                let shut = self.playing_item().is_some_and(|n| self.is_shut(&self.playlist.groups[self.playlist.item(n).group].name));
+                let shut = self.playing_item().is_some_and(|n| self.shuts(self.playlist.item(n).group, self.playlist.item(n).section));
                 if self.must_unlock() || shut {
                     self.close_player();
                 }

@@ -226,6 +226,9 @@ class Side(s: String) {
     val name = f[0]
     val note = f[1]
     val news = f[2].isNotEmpty()
+    /** The lock beside it: closed while it waits for the PIN, open once that was entered. */
+    val lock = when (f.getOrNull(3)) { "1" -> Icon.LOCK; "2" -> Icon.LOCK_OPEN; else -> null }
+    val said get() = name + (if (note.isEmpty()) "" else " $note") + when (lock) { Icon.LOCK -> ", locked"; Icon.LOCK_OPEN -> ", unlocked"; else -> "" }
 }
 
 /** Something to play. Without an address the core has a question first, in the menu. */

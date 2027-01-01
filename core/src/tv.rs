@@ -6,7 +6,7 @@ use crate::finder;
 use crate::guide::{self, Guide};
 use crate::info::{self, Info, Infos};
 use crate::drive::{self, Step};
-use crate::library::{self, Library, Line, Replay, Row, Undo, View, count};
+use crate::library::{self, Library, Line, Lock, Replay, Row, Undo, View, count};
 use crate::net;
 use crate::names::{Names, Wanted};
 use crate::order::{self, Loved, Only, Order, Sort};
@@ -66,6 +66,7 @@ pub struct Side {
     pub note: String,
     /// Something new that nobody has seen yet.
     pub news: bool,
+    pub lock: Lock,
 }
 
 /// Something to play, and where it starts. Without an address it has to be asked first: show the menu.
@@ -916,7 +917,7 @@ impl Tv {
                     continue;
                 }
                 found.extend(lib.folders_in(part).iter().filter(|f| fits(&f.name)).map(|f| (part, Spot::Own(f.name.clone()))));
-                found.extend(lib.groups.iter().filter(|g| !lib.hidden[**g] && lib.playlist.groups[**g].count(part) > 0 && fits(&lib.playlist.groups[**g].name)).map(|g| (part, Spot::Group(*g))));
+                found.extend(lib.groups.iter().filter(|g| !lib.hides(**g, part) && lib.playlist.groups[**g].count(part) > 0 && fits(&lib.playlist.groups[**g].name)).map(|g| (part, Spot::Group(*g))));
             }
         }
         if let Some(s) = &mut self.seek {
@@ -948,13 +949,12 @@ impl Tv {
                 Section::Series => "Series",
                 _ => "Live TV",
             });
-            let (name, note) = match spot {
-                Spot::Own(name) => (name.clone(), "Yours".into()),
-                Spot::Group(g) if lib.shut[*g] => (lib.playlist.groups[*g].name.clone(), "PIN".into()),
-                Spot::Group(g) => (lib.playlist.groups[*g].name.clone(), count(lib.playlist.groups[*g].count(*part))),
+            let side = match spot {
+                Spot::Own(name) => Side { name: name.clone(), note: "Yours".into(), ..Default::default() },
+                Spot::Group(g) => self.group_side(*g, *part),
                 _ => Default::default(),
             };
-            Side { name, note: other.map_or(note, String::from), news: false }
+            Side { note: other.map_or(side.note, String::from), ..side }
         }).collect();
         let heading = if lib.rows.is_empty() { String::new() } else if s.only { format!("{titles} in {within}") } else if s.wide { "Titles".into() } else { titles.into() };
         Some(Sought { name: format!("Search in {name}"), words: s.words.clone(), ticks, groups, heading })
@@ -1049,7 +1049,7 @@ impl Tv {
     /// Categories in the order shown, by their number in the playlist.
     fn groups(&self) -> Vec<usize> {
         let section = self.lib.section();
-        self.lib.groups.iter().copied().filter(|g| !self.lib.hidden[*g] && self.lib.playlist.groups[*g].count(section) > 0).collect()
+        self.lib.groups.iter().copied().filter(|g| !self.lib.hides(*g, section) && self.lib.playlist.groups[*g].count(section) > 0).collect()
     }
 
     /// The user's own categories that have something in this section, or nothing at all yet.
@@ -1113,14 +1113,20 @@ impl Tv {
     const SEARCHED: [(Section, &str); 5] = [(Section::All, "Everything"), (Section::Live, "Channels"), (Section::Live, Self::PROGRAMMES), (Section::Movies, "Movies"), (Section::Series, "Series")];
     const PROGRAMMES: &str = "TV programmes";
 
+    /// A category of the playlist, with how many titles of it can be seen.
+    fn group_side(&self, g: usize, part: Section) -> Side {
+        let n = self.lib.count_in(g, part);
+        Side { name: self.lib.playlist.groups[g].name.clone(), note: if n > 0 { count(n) } else { String::new() }, news: false, lock: self.lib.lock_of(g, part) }
+    }
+
     pub fn side(&self) -> Vec<Side> {
         let lib = &self.lib;
-        let entry = |name: &str, n: usize| Side { name: name.into(), note: if n > 0 { count(n) } else { String::new() }, news: false };
+        let entry = |name: &str, n: usize| Side { name: name.into(), note: if n > 0 { count(n) } else { String::new() }, ..Default::default() };
         match lib.view {
             View::Show(show) => {
                 let news = lib.seasons_with_news(show);
                 let note = |p: shows::Progress| if p.done == p.all { "Watched".into() } else if p.done > 0 { format!("{} of {}", p.done, p.all) } else { p.all.to_string() };
-                lib.progress_by_season(show).into_iter().map(|(s, p)| Side { name: shows::season_name(s), note: note(p), news: news.contains(&s) }).collect()
+                lib.progress_by_season(show).into_iter().map(|(s, p)| Side { name: shows::season_name(s), note: note(p), news: news.contains(&s), ..Default::default() }).collect()
             }
             _ if self.searching => Self::SEARCHED.map(|p| entry(p.1, 0)).into(),
             _ => {
@@ -1132,9 +1138,8 @@ impl Tv {
                     Spot::Recordings => entry("All recordings", lib.count_recordings()),
                     Spot::All => entry(all, lib.titles(section)),
                     Spot::Loved => Side { news: section != Section::Live && lib.favourite_news(), ..entry("Favourites", self.loved()) },
-                    Spot::Own(name) => Side { name, note: "Yours".into(), news: false },
-                    Spot::Group(g) if lib.shut[g] => Side { note: "PIN".into(), ..entry(&lib.playlist.groups[g].name, 0) },
-                    Spot::Group(g) => entry(&lib.playlist.groups[g].name, lib.playlist.groups[g].count(section)),
+                    Spot::Own(name) => Side { name, note: "Yours".into(), ..Default::default() },
+                    Spot::Group(g) => self.group_side(g, section),
                 }).collect()
             }
         }
@@ -2586,7 +2591,7 @@ impl Tv {
             all.push(Offer { name: "Lock now".into(), what: Deed::LockNow });
         }
         all.push(ask("New category…", Asked::Folder(None)));
-        let hidden = lib.groups.iter().filter(|g| lib.hidden[**g] && lib.playlist.groups[**g].count(lib.section()) > 0);
+        let hidden = lib.groups.iter().filter(|g| lib.hides(**g, lib.section()) && lib.playlist.groups[**g].count(lib.section()) > 0);
         let back: Vec<Offer> = hidden.map(|g| lib.playlist.groups[*g].name.clone()).map(|name| Offer { name: name.clone(), what: Deed::Hide(name, false) }).collect();
         if !back.is_empty() {
             all.push(Offer { name: format!("Show a hidden category ({})", back.len()), what: Deed::More(back) });
@@ -2682,14 +2687,7 @@ impl Tv {
                 self.skip.forget(&self.lib.account, &self.lib.history.entries);
             }
             Deed::Hide(name, hide) => {
-                let hidden = &mut self.lib.own_picks().hidden;
-                if hide {
-                    hidden.insert(name.clone());
-                } else {
-                    hidden.remove(&name);
-                }
-                self.lib.save_picks();
-                self.lib.arrange();
+                self.lib.hide(std::slice::from_ref(&name), hide);
                 if hide && self.lib.view == View::Group(name) {
                     self.lib.view = View::All;
                 }

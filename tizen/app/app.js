@@ -31,6 +31,8 @@
     star: 'C 12 3.5 14.6 8.9 20.5 9.7 16.2 13.8 17.2 19.7 12 16.9 6.8 19.7 7.8 13.8 3.5 9.7 9.4 8.9',
     starFull: 'F 12 3.5 14.6 8.9 20.5 9.7 16.2 13.8 17.2 19.7 12 16.9 6.8 19.7 7.8 13.8 3.5 9.7 9.4 8.9',
     tick: 'L 7.5 12.3 10.7 15.6 16.6 8.8', right: 'L 10 7 15 12 10 17',
+    lock: 'B 5 11 14 9.5 2; L 8 11 8 8 8.5 6 10 4.5 12 4 14 4.5 15.5 6 16 8 16 11',
+    lockOpen: 'B 2 11 14 9.5 2; L 13 11 13 8 13.5 6 15 4.5 17 4 19 4.5 20.5 6 21 8 21 10',
     again: 'L 4 12 4.4 9.5 5.5 7.3 7.3 5.5 9.5 4.4 12 4 14.5 4.4 16.7 5.5 18.5 7.3 19.6 9.5 20 12 19.6 14.5 18.5 16.7 16.7 18.5 14.5 19.6 12 20 9.5 19.6 7.3 18.5 5.5 16.7; L 1.5 9.5 4 12.5 6.8 9.8; L 12 7.5 12 12 15 14',
   };
   function icon(name, kind, color) {
@@ -419,7 +421,7 @@
   var side = List(by('side'), {
     draw: function (n) {
       var s = sides[n], e = el('div', 'entry', '', el('span', 'one', s.name));
-      if (s.note) e.appendChild(el('small', '', s.note));
+      ends(e, s);
       if (s.news) e.appendChild(el('span', 'dot'));
       return e;
     },
@@ -533,7 +535,7 @@
   var groups = List(by('groups'), {
     draw: function (n) {
       var g = seeking && seeking.groups[n], e = el('div', 'entry', '', el('span', 'one', g ? g.name : ''));
-      if (g && g.note) e.appendChild(el('small', '', g.note));
+      if (g) ends(e, g);
       return e;
     },
     press: function (n) { update(function () { return Core.ask('seekOpen', n); }, into); },
@@ -679,7 +681,12 @@
     }, times ? 0 : 120);
   }
 
-  function aside(s) { var f = fields(s); return { name: f[0], note: f[1], news: !!f[2] }; }
+  function aside(s) { var f = fields(s); return { name: f[0], note: f[1], news: !!f[2], lock: ['', 'lock', 'lockOpen'][+f[3] || 0] }; }
+  // What stands at the right end of a category: its number, and its lock if it has one.
+  function ends(e, s) {
+    if (s.note) e.appendChild(el('small', '', s.note));
+    if (s.lock) e.appendChild(icon(s.lock, s.lock));
+  }
 
   // Has the core do something, and shows the lists as they are then. `job` returns the chosen row, or a promise of it.
   function update(job, then) {

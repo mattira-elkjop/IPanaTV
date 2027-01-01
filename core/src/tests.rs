@@ -24,8 +24,8 @@ fn playlist() {
     let titles: Vec<_> = l.items().map(|i| (i.title, i.kind, l.groups[i.group].name.as_str())).collect();
     assert_eq!(titles, [("Sample, One: Päivä", "live", "News, 24h"), ("Film (2024)", "mkv", "Movies"), ("Plain", "live", "(no category)")]);
     assert_eq!((l.item(0).logo, l.item(1).logo, l.item(0).guide_id), ("http://h.test/one.png", "", "One.FI"));
-    assert_eq!(data::filter(&l, Section::All, |_| true, "PÄIVÄ sample"), [0]);
-    assert_eq!(data::filter(&l, Section::Movies, |g| g == 1, ""), [1]);
+    assert_eq!(data::filter(&l, Section::All, |_, _| true, "PÄIVÄ sample"), [0]);
+    assert_eq!(data::filter(&l, Section::Movies, |g, _| g == 1, ""), [1]);
 }
 
 fn tv_guide(dir: &std::path::Path) {
@@ -362,6 +362,8 @@ fn storage_is_encrypted() {
     newer::what_to_watch_next();
     newer::next_between_devices(&dir);
     newer::a_tv_key_goes_along(&dir);
+    newer::each_part_has_locks_of_its_own();
+    newer::locks_between_devices(&dir);
     newer::series_without_a_playlist_file();
     newer::ages_and_scores_are_asked_for();
     newer::what_a_touch_starts();
@@ -854,7 +856,7 @@ fn sections() {
     }
     // The four episodes are of one show.
     assert_eq!((l.groups[0].counts, l.shows.len()), ([3, 3, 1, 7], 1));
-    assert_eq!(data::filter(&l, Series, |_| true, "show"), [4, 5, 6, 7]);
+    assert_eq!(data::filter(&l, Series, |_, _| true, "show"), [4, 5, 6, 7]);
 }
 
 #[test]
@@ -1215,7 +1217,7 @@ fn names_and_joins_by_the_user() {
     assert_eq!(sorted(&l), [is("Helikopterrånet", &[0, 1]), is("Heder", &[2, 3]), is("Zeta", &[4]), is("Heder", &[5])]);
     assert_eq!((l.show_of(3), l.groups[0].counts, l.shows[1].also.clone()), (Some(1), [0, 0, 3, 3], vec!["Heder - Honour".to_string()]));
     // Found by the new name too.
-    assert_eq!(data::filter(&l, data::Section::Series, |_| true, "helikopter"), [0, 1]);
+    assert_eq!(data::filter(&l, data::Section::Series, |_, _| true, "helikopter"), [0, 1]);
     assert_eq!((l.place_of_name("Helikopterrånet"), l.place_of_name("Aaa"), l.place_of_name("Ö")), (5, 0, 6));
     // Sorted again by the titles alone, as when it is undone.
     l.collect();
@@ -2160,7 +2162,10 @@ fn what_was_begun() {
     lib.history.unmark(&[("a/series/8".into(), "x".into())]);
     assert_eq!(shown(&mut lib, Section::All)[1], "Bea|S1 E1 Next episode");
     // Nothing of it while its category waits for the PIN.
-    lib.shut = vec![true; lib.playlist.groups.len()];
+    let all: Vec<String> = lib.playlist.groups.iter().map(|g| g.name.clone()).collect();
+    lib.own_picks().locked.extend(all);
+    lib.set_pin("2468");
+    lib.lock();
     assert_eq!(shown(&mut lib, Section::All).len(), 0);
 }
 
@@ -2558,7 +2563,7 @@ fn channels_as_the_user_wants_them() {
 
     // New categories: hidden only if the user wants that, and never the first time.
     let more = |n: u32| data::parse_playlist(four_channels() + &format!("#EXTINF:-1 group-title=\"More {n}\",M\nhttp://h.test/live/u/p/99.ts\n"));
-    let hidden = |lib: &Library| lib.playlist.groups.iter().zip(&lib.hidden).filter(|g| *g.1).map(|g| g.0.name.clone()).collect::<Vec<_>>();
+    let hidden = |lib: &Library| lib.playlist.groups.iter().enumerate().filter(|g| lib.hides(g.0, Section::All)).map(|g| g.1.name.clone()).collect::<Vec<_>>();
     lib.take(Some(more(1)));
     assert!(hidden(&lib).is_empty());
     lib.settings.hide_new = true;
@@ -2640,7 +2645,8 @@ fn a_tv_with_a_pin_and_the_past() {
     assert!(tv.lib.is_locked("News 0") && !tv.is_shut());
     tv.menu_of_side(4);
     pick(&mut tv, "Lock now", 0);
-    assert_eq!((sides(&tv)[0].as_str(), sides(&tv)[3].as_str()), ("All channels 2", "News 0 PIN"));
+    assert_eq!((sides(&tv)[0].as_str(), sides(&tv)[3].as_str()), ("All channels 2", "News 0 "));
+    assert_eq!([2, 3].map(|n| tv.side()[n].lock), [crate::library::Lock::None, crate::library::Lock::Closed]);
     tv.choose_side(3);
     assert_eq!((tv.is_shut(), tv.lib.rows.len()), (true, 0));
     assert_eq!(tv.lib.favourites.len(), stars - 1, "the count would tell of a locked favourite");
@@ -2656,6 +2662,8 @@ fn a_tv_with_a_pin_and_the_past() {
     assert_eq!(tv.change(app), Then::Ask);
     tv.ask_pin();
     assert_eq!((tv.answer("2580", 0), tv.lib.rows.len(), tv.is_shut()), (Ok(Then::Lists(0)), 2, false));
+    let open = tv.side().into_iter().find(|s| s.name == "News 0").unwrap();
+    assert_eq!((open.note.as_str(), open.lock), ("2", crate::library::Lock::Open));
     // Leaving the app shuts it, and the list that is shown loses its titles at once.
     tv.lib.view = crate::library::View::All;
     tv.lib.update_rows();

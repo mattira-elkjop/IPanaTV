@@ -1,5 +1,13 @@
 # Changes
 
+## 1.31.0
+
+On all devices:
+- **A lock beside the name of each category that you have locked**: a closed one while it needs the PIN, an open one in colour once you have entered it. It is also there among the categories that a search has found
+- **Live TV, movies and series each have their own locks and hidden categories.** Locking or hiding a category under movies no longer touches the one of the same name under series or live TV. With "Hide new categories", a category that is new under series is hidden there only
+- What you had locked or hidden before stays so everywhere, so that nothing opens by itself. Remove the lock, or show the category, where you don't want it
+- The sync takes this along. A device with an earlier version keeps such a category locked or hidden everywhere until it is updated
+
 ## 1.30.0
 
 On Windows:

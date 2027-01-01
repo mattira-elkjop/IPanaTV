@@ -454,7 +454,7 @@ export! {
             if let Some(s) = tv.sought() {
                 all.extend([s.name, s.words, s.heading, s.ticks.len().to_string()]);
                 all.extend(s.ticks.iter().map(|(tick, name, on)| fields([name, yes(*on), yes(matches!(tick, Tick::Only | Tick::Wide))])));
-                all.extend(s.groups.iter().map(|g| fields([&g.name, &g.note, ""])));
+                all.extend(s.groups.iter().map(|g| fields([&g.name, &g.note, "", ["", "1", "2"][g.lock as usize]])));
             }
             all
         });
@@ -506,7 +506,7 @@ export! {
 export! {
     /// What stands beside the list: name, note, and whether it has news.
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_side(env) -> jobjectArray, or NOTHING, {
-        let all: Vec<String> = with(|tv| tv.side()).iter().map(|s| fields([&s.name, &s.note, yes(s.news)])).collect();
+        let all: Vec<String> = with(|tv| tv.side()).iter().map(|s| fields([&s.name, &s.note, yes(s.news), ["", "1", "2"][s.lock as usize]])).collect();
         strings(&mut env, &all)
     }
 }

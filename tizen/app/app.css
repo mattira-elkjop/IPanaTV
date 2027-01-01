@@ -41,6 +41,8 @@ html, body { width: 1920px; height: 1080px; overflow: hidden; background: var(--
 .entry { border-radius: 14px; display: flex; align-items: center; padding: 0 16px 0 20px; font-size: calc(32px * var(--size)); }
 .entry .one { flex: 1; }
 .entry.on .one { font-weight: 600; }
+.entry svg { width: calc(44px * var(--size)); height: calc(44px * var(--size)); flex: none; margin: 0 -6px 0 14px; color: var(--muted); }
+.entry svg.lockOpen { color: var(--accentLine); }
 .entry small { font-size: calc(27px * var(--size)); color: var(--muted); margin-left: 16px; }
 .dot { position: absolute; left: 4px; top: 12px; width: 16px; height: 16px; border-radius: 8px; background: var(--accentLine); }
 .place .dot { left: auto; right: 34px; }

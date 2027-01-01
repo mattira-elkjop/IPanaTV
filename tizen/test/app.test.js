@@ -409,6 +409,38 @@ test('up from the titles and the categories leads to a search that begins there'
   await key(DOWN);
 });
 
+test('a locked category has a closed lock, and an open one once the PIN was entered', async () => {
+  const lock = () => page.run('(function(){var e=[].filter.call(document.querySelectorAll("#side .entry"),function(x){return x.querySelector(".one").textContent==="Lone"})[0];var s=e&&e.querySelector("svg");return e.innerText.replace(/\\s+/g," ").trim()+"|"+(s?s.getAttribute("class"):"none")})()');
+  const is = async (what) => { const end = Date.now() + 8000; while (await lock() !== what) { if (Date.now() > end) throw new Error('"' + await lock() + '" and not "' + what + '"'); await sleep(100); } };
+  const pick = async (what) => { await key(OK, 900); await see(what); for (let n = 0; n < 15 && !(await chosen()).includes(what); n++) await key(DOWN); await on(what); await key(OK); };
+  const pin = async (n) => { await see('PIN'); await typeOver(n); await keys(DOWN, OK); };
+  for (let n = 0; n < 9 && !(await chosen()).includes('Lone'); n++) await key(DOWN);
+  await on('Lone');
+  await is('Lone 3|none');
+  await pick('Lock with a PIN');
+  await pin('2468');
+  await is('Lone 3|lockOpen');
+  await shot('lock-open');
+  await pick('Lock now');
+  await is('Lone|lock');
+  // Its titles were on the screen, so all movies are there now.
+  await on('All movies');
+  await keys(DOWN, DOWN);
+  await on('Lone');
+  await see('This category is locked');
+  await shot('lock-closed');
+  await key(OK);
+  await pin('2468');
+  await is('Lone 3|lockOpen');
+  await see('Lone 1');
+  for (let n = 0; n < 3 && !(await page.run('!!document.querySelector("#side .on.focus")')); n++) await key(LEFT);
+  await pick('Remove PIN lock');
+  await is('Lone 3|none');
+  await key(UP);
+  await on('Films');
+  await see('Film 1');
+});
+
 test('a series without a name gets it from the provider, also if something played meanwhile', async () => {
   await key(LEFT);
   await key(LEFT);

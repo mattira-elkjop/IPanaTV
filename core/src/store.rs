@@ -516,6 +516,27 @@ fn is_zero(n: &i64) -> bool {
     *n == 0
 }
 
+/// By name of a category the parts of the playlist that something holds for. Live TV, movies and series may each
+/// have a category of the same name, and those have nothing to do with each other.
+pub type Parts = BTreeMap<String, Vec<Section>>;
+
+pub fn is_in(names: &BTreeSet<String>, parts: &Parts, name: &str, part: Section) -> bool {
+    names.contains(name) && parts.get(name).is_none_or(|p| p.contains(&part))
+}
+
+/// Notes that it holds in these parts, or that it does not any more.
+pub fn put_in(names: &mut BTreeSet<String>, parts: &mut Parts, name: &str, where_to: &[Section], on: bool) {
+    let now = Section::PARTS.into_iter().filter(|p| if where_to.contains(p) { on } else { is_in(names, parts, name, *p) }).collect::<Vec<_>>();
+    if now.is_empty() {
+        names.remove(name);
+        parts.remove(name);
+    } else {
+        // The name alone, which earlier versions read, holds everywhere: they rather show too little than too much.
+        names.insert(name.into());
+        parts.insert(name.into(), now);
+    }
+}
+
 /// What the user has picked and arranged in one playlist.
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -526,7 +547,11 @@ pub struct Picks {
     pub order: Vec<String>,
     /// Whether that order is used, or one that the app keeps by itself.
     pub sorted: crate::order::Order,
+    /// Names of the categories that are hidden somewhere.
     pub hidden: BTreeSet<String>,
+    /// Where each of them is hidden. One that is missing here is hidden everywhere: until version 1.31.0 there was
+    /// only the name.
+    pub hidden_in: Parts,
     /// By the key of a series that has been started: what is known of its episodes.
     pub series: BTreeMap<String, Known>,
     /// The `shows::RULES` that `series` was made with.
@@ -542,10 +567,13 @@ pub struct Picks {
     /// Minutes that the TV guide is moved by: by key of a channel, and by name of a category.
     pub shifts: BTreeMap<String, i32>,
     pub group_shifts: BTreeMap<String, i32>,
-    /// Categories that need the PIN.
+    /// Categories that need the PIN, and where, in the same way.
     pub locked: BTreeSet<String>,
+    pub locked_in: Parts,
     /// Every category that was ever in the playlist, to tell when the provider adds one.
     pub known_groups: BTreeSet<String>,
+    /// In which parts they were. Empty before version 1.31.0.
+    pub known_in: Parts,
     /// `sync` knows what is here. Without it, what is missing was lost with the file, and comes back.
     pub shared: bool,
     pub reminders: Vec<Reminder>,
