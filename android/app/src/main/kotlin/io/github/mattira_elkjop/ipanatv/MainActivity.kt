@@ -705,10 +705,20 @@ class MainActivity : Activity(), Around {
             side = Lines(context, 40f, 2f, ::drawSide)
             lens = lensButton()
             finding = false
+            // The new field gets its words from the core again.
+            seek = null
             sideSearch = field("Search categories").apply {
                 visibility = View.GONE
                 changed { if (settings == null) sided(allSides, beside) }
             }
+            askGroups = Pill(context, look) { way ->
+                when (way) {
+                    KeyEvent.KEYCODE_DPAD_DOWN -> side.requestFocus()
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> now { if (askTitles.visibility == View.VISIBLE) askTitles.requestFocus() else into() }
+                    KeyEvent.KEYCODE_DPAD_LEFT -> rail.requestFocus()
+                }
+                true
+            }.apply { text = "Search categories"; setOnClickListener { seekFrom(true) } }
             sideColumn = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 addView(LinearLayout(context).apply {
@@ -734,14 +744,6 @@ class MainActivity : Activity(), Around {
             purpose = label("", 16f, look.muted).apply { setPadding(px(14), px(6), px(14), px(2)); setLines(2); ellipsize = android.text.TextUtils.TruncateAt.END; visibility = View.GONE }
             star = starButton()
             info = infoButton()
-            askGroups = Pill(context, look) { way ->
-                when (way) {
-                    KeyEvent.KEYCODE_DPAD_DOWN -> side.requestFocus()
-                    KeyEvent.KEYCODE_DPAD_RIGHT -> now { if (askTitles.visibility == View.VISIBLE) askTitles.requestFocus() else into() }
-                    KeyEvent.KEYCODE_DPAD_LEFT -> rail.requestFocus()
-                }
-                true
-            }.apply { text = "Search categories"; setOnClickListener { seekFrom(true) } }
             askTitles = Pill(context, look) { way ->
                 when (way) {
                     KeyEvent.KEYCODE_DPAD_DOWN -> into()
