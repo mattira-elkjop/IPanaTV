@@ -699,12 +699,16 @@ async function setting(side, name) {
   await sleep(300);
   await keys(TOP, TOP);
   for (let n = 0; n < 12 && !(await chosen()).includes(side); n++) await key(DOWN);
+  await on(side);
   await key(RIGHT);
   for (let n = 0; n < 20 && !(await chosen()).includes(name); n++) await key(DOWN);
   await on(name);
 }
 
 test('a sync password can be suggested, and a short one is refused', async () => {
+  await open();
+  await see('Playlist updated', 30);
+  await sleep(500);
   await setting('Backup and sync', '');
   const all = await text();
   // Without an ID for Google in the build there is no sync.
