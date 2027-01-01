@@ -143,6 +143,11 @@ object Core {
     external fun lastCall()
     external fun signing(): String
     external fun stopSigning()
+    external fun phone(on: Boolean)
+    external fun keepReminders()
+    external fun remindAt(): Long
+    external fun reminders(): String
+    external fun remindsClosed(): Boolean
     external fun getShared(): Int
     external fun getting(): Boolean
     external fun looked(): String

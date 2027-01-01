@@ -31,6 +31,7 @@ pub mod portal;
 pub mod rates;
 pub mod ratings;
 pub mod recorder;
+pub mod remind;
 pub mod rewind;
 pub mod schedule;
 #[cfg(not(target_family = "wasm"))]

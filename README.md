@@ -83,7 +83,7 @@ You can check that a file is the one published here: its SHA-256 checksum is sho
 - A quiet mark when a series you have watched goes on with new episodes
 - A button that skips the intro of a series, learned from its sound while you watch
 - Skips recaps and end credits too, where the file marks them
-- Search that also finds what is on now and what comes later, with reminders, and programmes that have been on already if your provider keeps them
+- Search that also finds what is on now and what comes later, with reminders that also come while the app is closed (not on Samsung TVs yet), and programmes that have been on already if your provider keeps them
 - The times of the TV guide moved for all channels, a category or one channel, and its channel chosen by hand
 - Playback speed, picture shape, and sound and subtitles moved in time
 - Sleep timer

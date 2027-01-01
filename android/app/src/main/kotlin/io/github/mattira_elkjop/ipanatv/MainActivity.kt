@@ -46,6 +46,7 @@ private const val SEARCH = 0
 private const val LIVE = 1
 private const val MOVIES = 2
 private const val RECORDINGS = 4
+private const val TELLS = 31
 private const val SETTINGS = 5
 /** The width of the places at the left, which are only in sight while they are used. */
 private const val RAIL = 90
@@ -77,7 +78,7 @@ class MainActivity : Activity(), Around {
 
     private fun start() {
         message("Opening…")
-        later({ Core.start(filesDir.path, Safe::class.java).also { Core.country(country()); keepIn(); look = coloured(Core.colours()) } }) { there ->
+        later({ Core.phone(!television); Core.start(filesDir.path, Safe::class.java).also { Core.country(country()); keepIn(); look = coloured(Core.colours()) } }) { there ->
             when (there) {
                 0 -> login()
                 1 -> locked { open("Opening the playlist…") { Core.load("") } }
@@ -122,10 +123,7 @@ class MainActivity : Activity(), Around {
     /** They look different by now, because of a choice in the settings or on another device. */
     private fun differs(all: IntArray) = all[0] != look.bg || all[5] != look.muted || all[6] != look.accent || all[13] != look.soft || scaled(all) != size || (all[12] == 2 || all[12] == 0 && !television) != touch
 
-    private val television by lazy {
-        (getSystemService(UI_MODE_SERVICE) as android.app.UiModeManager).currentModeType == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION ||
-            packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK) || !packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_TOUCHSCREEN)
-    }
+    private val television by lazy { isTelevision }
 
     // Phones and tablets
 
@@ -724,6 +722,8 @@ class MainActivity : Activity(), Around {
         main.postDelayed(lookForUpdate, 10_000)
         main.removeCallbacks(minute)
         main.postDelayed(minute, 60_000)
+        // One may have opened the app.
+        main.postDelayed({ if (built) remind() }, 2000)
         followRecording()
         followPlans()
         share(3000)
@@ -1959,6 +1959,7 @@ class MainActivity : Activity(), Around {
             later({
                 val answer = fields(Core.planned(if (p == null || p.recorded) "" else p.key))
                 Waker.arm(this@MainActivity)
+                if (built) { Core.keepReminders(); Reminders.arm(this@MainActivity) }
                 Triple(answer, if (answer[1] == "ask") Core.more() else arrayOf(), Core.duty().isNotEmpty() to Core.recording().isNotEmpty())
             }) { (answer, offers, busy) ->
                 val (wait, what, more) = answer
@@ -2190,11 +2191,12 @@ class MainActivity : Activity(), Around {
             then[0] == MENU -> more(name.ifEmpty { "Found" }, at, 0, back)
             then[0] == ASK -> question(at)
             playing != null && then[0] == LISTS -> {
-                if (name.startsWith("Remind")) hint("You will be reminded a minute before", 4000)
+                reminded(name)
                 update({ player?.requestFocus() }) { then[1] }
                 if (playing.live) later({ Core.volume(playing.key) }) { player?.loud(it) }
             }
             else -> {
+                reminded(name)
                 // Another title takes over the player, so that the earlier one ends first.
                 if (player != null && then[0] == OPENED) closePlayer(false)
                 act(then)
@@ -2202,6 +2204,32 @@ class MainActivity : Activity(), Around {
                 player?.play?.takeIf { it.live && then[0] == LISTS }?.let { p -> later({ Core.volume(p.key) }) { player?.loud(it) } }
             }
         }
+    }
+
+    /** After a choice in a menu, which may have been to be reminded. */
+    private fun reminded(name: String) {
+        if (!name.startsWith("Remind me")) return
+        hint("You will be reminded " + name.substringAfter("me ").takeIf { it.endsWith("before") }.let { it ?: "a minute before" }, 4000)
+        later({ Core.remindsClosed() }) { if (it) mayTell() }
+    }
+
+    /** What the user has to allow for reminders while the app is closed. */
+    private fun mayTell() {
+        if (!television) {
+            if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), TELLS)
+        } else if (!Reminders.mayOpen(this)) showMenu("Allow IPanaTV to open by itself", listOf(
+            Entry("Open Android's settings") {
+                val page = android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION
+                hint("Choose IPanaTV and allow it to display over other apps", 15_000)
+                runCatching { startActivity(Intent(page, android.net.Uri.parse("package:$packageName"))) }.recoverCatching { startActivity(Intent(page)) }
+                    .onFailure { hint("This TV has no such setting. Reminders come only while IPanaTV is open.", 10_000) }
+            },
+            Entry("Not now") {},
+        ), listOf())
+    }
+
+    override fun onRequestPermissionsResult(code: Int, names: Array<out String>, answers: IntArray) {
+        if (code == TELLS && answers.firstOrNull() == android.content.pm.PackageManager.PERMISSION_DENIED) hint("Reminders come only while IPanaTV is open. Allow its notifications in Android's settings to change that.", 10_000)
     }
 
     /** The menu that the core has ready, with what is chosen now marked. */
@@ -2352,7 +2380,8 @@ class MainActivity : Activity(), Around {
     }
 
     private fun change(n: Int, name: String) {
-        later({ Core.change(n) to Core.colours() }) { (then, _) ->
+        later({ val before = Core.remindsClosed(); Core.change(n) to (!before && Core.remindsClosed()) }) { (then, tells) ->
+            if (tells) main.postDelayed({ mayTell() }, 400)
             if (then[0] == SETTINGS_AGAIN) { openSettings(here); share(700); followPlans() } else handle(then, name, here)
         }
     }
@@ -2773,9 +2802,10 @@ class MainActivity : Activity(), Around {
         runCatching { work.submit {}.get(2, TimeUnit.SECONDS) }
         leaving?.await()
         shows = false
+        Reminders.shown = false
         if (choosing || visiting || google?.isAttachedToWindow == true) { visiting = false; return }
         closeMenu()
-        work.execute { if (built) Waker.arm(this); Core.lock(); Core.lastCall() }
+        work.execute { if (built) { Waker.arm(this); Core.keepReminders(); Reminders.arm(this) }; Core.lock(); Core.lastCall() }
     }
 
     /** The app is on the screen. */
@@ -2785,6 +2815,8 @@ class MainActivity : Activity(), Around {
     override fun onStart() {
         super.onStart()
         shows = true
+        Reminders.shown = true
+        main.postDelayed({ if (built) remind() }, 2000)
         if (SystemClock.elapsedRealtime() - left > 30 * 60_000) fresh = true
         // What is locked was locked when the app was left.
         if (built) locked {

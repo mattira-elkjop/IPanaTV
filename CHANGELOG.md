@@ -1,5 +1,17 @@
 # Changes
 
+## 1.36.0
+
+**Reminders also come while the app is closed**, without any server. Each device has its own choice in Settings, Channels and guide:
+- **When reminders come**: at the start, or 5, 10, 15, 30 or 60 minutes before, on all devices
+- **Reminders when closed**:
+  - A phone or tablet shows a notification. It is on at first, and Android asks for your permission with the first reminder
+  - An Android TV turns on and opens IPanaTV, which asks whether to watch the programme. It is off at first. From Android 10 on, the app shows you which permission the TV needs
+  - Windows wakes the computer if it sleeps, and opens IPanaTV. It is off at first
+- A reminder for a locked channel doesn't tell its name or the programme. With a PIN for the whole app, none does
+- On Windows, the button in the taskbar blinks if a reminder comes while the window is behind others
+- On Samsung TVs reminders still need the app to be open
+
 ## 1.35.0
 
 On all devices:

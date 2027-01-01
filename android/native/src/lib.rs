@@ -175,6 +175,42 @@ export! {
 }
 
 export! {
+    /// At the start: whether this is a phone or tablet.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_phone(_env, on: jboolean) -> (), or (), {
+        ipanatv_core::store::IS_PHONE.store(on != 0, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+export! {
+    /// Keeps what has to be told while the app is closed. Only with the lists open.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_keepReminders(_env) -> (), or (), {
+        with(|tv| ipanatv_core::remind::keep(&tv.lib, now()));
+    }
+}
+
+export! {
+    /// When the next reminder is due while the app is closed, in seconds, or 0.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_remindAt(_env) -> jlong, or 0, {
+        ipanatv_core::remind::next().unwrap_or(0)
+    }
+}
+
+export! {
+    /// What is due now, two lines of text each: a title, and when it starts. It is told once.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_reminders(env) -> jstring, or NOTHING, {
+        let all: Vec<String> = ipanatv_core::remind::due(now()).iter().map(|c| { let (title, when) = c.text(); fields([&title, &when]) }).collect();
+        give(&env, &all.join(NEXT))
+    }
+}
+
+export! {
+    /// Whether the user wants reminders while the app is closed.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_remindsClosed(_env) -> jboolean, or 0, {
+        with(|tv| tv.lib.settings.remind_closed()) as jboolean
+    }
+}
+
+export! {
     /// What the device has to stay awake for although nothing is being recorded, or nothing.
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_duty(env) -> jstring, or NOTHING, {
         give(&env, &Schedule::the().duty(now()).unwrap_or_default())

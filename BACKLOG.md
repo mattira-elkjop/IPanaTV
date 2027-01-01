@@ -5,7 +5,7 @@ Everything must keep to the rules in `CLAUDE.md`: private, light, and with nothi
 
 ## Everyday use
 - **A shorter menu while something plays on a TV**, asked for by the owner in January 2027 and waiting for a yes to the mockup. Holding OK opens one row of buttons under the picture, with what is used most, each showing its state. Its choices open above it. "More" has the rest in groups: channel settings, playback, and where to go. The same row as the one that Down opens in films
-- **Reminders while the app is closed**: now they come only while it is open
+- **Reminders on a Samsung TV while the app is closed**: built on all other devices. Samsung's documentation has an alarm that can start an app, but not whether it wakes a TV that is off. It needs one more permission in `config.xml`, so the app has to be installed anew from the phone or computer once. First a small trial on a real TV
 - **Recording to cloud drives, and every episode of a series**: see [the plan](#plan-for-recording). Recording at once and planned, to a folder, USB drive or network share, is built
 
 ## Security

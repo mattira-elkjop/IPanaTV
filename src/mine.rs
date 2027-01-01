@@ -5,6 +5,7 @@ use crate::look::{self, Look, bold, plain};
 use crate::player_page::Start;
 use crate::store::{Follow, Reminder, SHIFT_MOST, SHIFT_STEP, shift_name};
 use crate::{Act, App, Row, View, now, when};
+use ipanatv_core::remind::{EARLY, early_name};
 use eframe::egui::{self, Key, Label, Margin, RichText, TextEdit, Ui, vec2};
 use ipanatv_core::drive::{self, Step};
 use ipanatv_core::sync::{self, Extra, Place};
@@ -541,7 +542,9 @@ impl App {
                 }
             }
         });
-        ui.add(Label::new(RichText::new("Reminders only appear while the app is open.").weak()).wrap());
+        if !self.settings.remind_closed() {
+            ui.add(Label::new(RichText::new("Reminders only appear while the app is open. You can change that in Settings, Channels and guide.").weak()).wrap());
+        }
         open && !look::button(ui, look, None, "Close", false).clicked()
     }
 
@@ -651,11 +654,30 @@ impl App {
         }
     }
 
-    /// Tells about a programme that begins, until it is answered or some minutes have gone by.
-    pub(crate) fn reminder_toast(&mut self, ctx: &egui::Context) {
+    /// Also runs while the window is hidden.
+    pub(crate) fn look_for_reminder(&mut self, ctx: &egui::Context) {
         if self.reminder.is_none() {
             self.reminder = self.take_reminder(now()).map(|r| (r, Instant::now()));
+            if self.reminder.is_some() {
+                // It may be behind other windows.
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+            } else if let Some(start) = self.locked_reminder(now()).filter(|s| *s != self.reminder_waits) {
+                self.reminder_waits = start;
+                self.status = ipanatv_core::tv::LOCKED_REMINDER.into();
+            }
         }
+        // It counts from when it can be seen.
+        if ctx.input(|i| i.viewport().minimized == Some(true)) && let Some(r) = &mut self.reminder {
+            r.1 = Instant::now();
+        }
+        if let Some(wait) = self.until_reminder(now()) {
+            ctx.request_repaint_after(Duration::from_secs(wait as u64 + 1));
+        }
+    }
+
+    /// Tells about a programme that begins, until it is answered or some minutes have gone by.
+    pub(crate) fn reminder_toast(&mut self, ctx: &egui::Context) {
+        self.look_for_reminder(ctx);
         let Some((Reminder { key, channel, title, start }, since)) = self.reminder.clone() else { return };
         let (look, mut done) = (self.look, since.elapsed() > Duration::from_secs(300));
         let (corner, off, wide) = if self.is_mini() { (egui::Align2::LEFT_TOP, [6.0, 6.0], 210.0) } else { (egui::Align2::LEFT_BOTTOM, [84.0, -140.0], 330.0) };
@@ -753,6 +775,19 @@ impl App {
         ui.checkbox(&mut self.settings.hide_new, "Hide new categories");
         crate::settings::note(ui, "Categories your provider adds stay hidden until you show them with Edit.");
         ui.checkbox(&mut self.settings.tell_events, "Notify me about new followed events");
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label("When reminders come");
+            egui::ComboBox::from_id_salt("reminders").width(170.0).selected_text(early_name(self.settings.remind_early)).show_ui(ui, |ui| {
+                for m in EARLY {
+                    ui.selectable_value(&mut self.settings.remind_early, m, early_name(m));
+                }
+            });
+        });
+        let mut closed = self.settings.remind_closed();
+        if ui.checkbox(&mut closed, "Reminders when closed").on_hover_text("Wakes the computer if it sleeps, and opens IPanaTV before the programme starts").changed() {
+            self.settings.remind_closed = Some(closed);
+        }
         crate::settings::note(ui, "Shows a short note when your provider adds one. Never over the video.");
         ui.checkbox(&mut self.settings.numbers, "Channel numbers");
         crate::settings::note(ui, "Shown in the TV guide. Type a number to go to that channel.");

@@ -1177,3 +1177,65 @@ pub(super) fn passwords_for_the_sync() {
     assert!(sync.is_strong_enough() && sync.logins());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Reminders while the app is closed: what the system is told, and when.
+pub fn reminders_without_the_app() {
+    use crate::remind::{Call, due, keep, next, times};
+    afresh();
+    let mut lib = device("a");
+    let t = crate::now();
+    let wanted = |lib: &mut Library, n: usize, title: &str, start: i64| lib.toggle_reminder(n, title, start);
+    wanted(&mut lib, 0, "Late", t + 7200);
+    wanted(&mut lib, 1, "Soon", t + 1200);
+    // It is off on a TV, until the user turns it on.
+    keep(&lib, t);
+    assert_eq!((next(), times()), (None, vec![]));
+    lib.settings.remind_closed = Some(true);
+    keep(&lib, t);
+    assert_eq!(next(), Some(t + 1140), "a minute before");
+    lib.settings.remind_early = 10;
+    keep(&lib, t);
+    assert_eq!((next(), times().len()), (Some(t + 600), 2));
+    // The app is closed, and the time comes: once, with when it starts and where.
+    assert!(due(t + 599).is_empty());
+    let all = due(t + 600);
+    let name = lib.name_of(1);
+    assert_eq!(all.iter().map(Call::text).collect::<Vec<_>>(), [("Soon".to_string(), format!("Starts {} on {name}", crate::when(t + 1200, "%H:%M")))]);
+    assert!(due(t + 601).is_empty());
+    assert_eq!(crate::store::load_calls().len(), 1, "what was told is still on the disk");
+    // Opened then, the app asks whether to watch it, and the system isn't told again.
+    keep(&lib, t + 605);
+    assert_eq!(next(), Some(t + 6600));
+    assert_eq!(lib.take_reminder(t + 605).unwrap().title, "Soon");
+    // One that nobody was told of in time is not told much later.
+    assert!(due(t + 7200 + 901).is_empty() && next().is_none());
+    // A locked channel tells nothing, whether the PIN was entered or not.
+    keep(&lib, t);
+    lib.set_pin("2468");
+    let group = lib.playlist.groups[lib.playlist.item(0).group].name.clone();
+    lib.settings.section = Section::Live;
+    lib.toggle_lock(&group);
+    for shut in [false, true] {
+        if shut { lib.lock() } else { assert!(lib.unlock("2468")) }
+        keep(&lib, t);
+        let call = crate::store::load_calls().remove(0);
+        assert_eq!((call.title.as_str(), call.channel.as_str(), call.start), ("", "", t + 7200));
+        assert!(!call.text().0.contains("Late") && !call.text().1.contains(" on "));
+    }
+    assert_eq!((lib.take_reminder(t + 7000), lib.locked_reminder(t + 7000)), (None, Some(t + 7200)));
+    lib.unlock("2468");
+    assert_eq!((lib.locked_reminder(t + 7000), lib.take_reminder(t + 7000).unwrap().title.as_str()), (None, "Late"));
+    // A PIN for the whole app hides the titles of every channel.
+    lib.toggle_lock(&group);
+    wanted(&mut lib, 1, "Evening", t + 9000);
+    lib.settings.lock_app = true;
+    keep(&lib, t);
+    assert_eq!(crate::store::load_calls()[0].title, "");
+    lib.settings.lock_app = false;
+    keep(&lib, t);
+    assert_eq!(crate::store::load_calls()[0].title, "Evening");
+    // Turned off, nothing is left.
+    lib.settings.remind_closed = Some(false);
+    keep(&lib, t);
+    assert!(next().is_none() && crate::store::load_calls().is_empty());
+}

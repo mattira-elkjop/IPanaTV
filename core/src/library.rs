@@ -497,14 +497,42 @@ impl Library {
         }
         self.save_picks();
     }
-    /// A programme that begins within a minute, or has just begun. It is told once.
+    /// What the system has to tell while the app is closed, in their order.
+    pub fn calls(&self, now: i64) -> Vec<crate::remind::Call> {
+        if !self.settings.remind_closed() {
+            return vec![];
+        }
+        let lead = crate::remind::lead(self.settings.remind_early);
+        let secret = |key: &str| self.has_pin() && (self.settings.lock_app || match self.find(key).map(|n| self.playlist.item(n)) {
+            Some(i) => self.lock_of(i.group, i.section) != Lock::None,
+            None => self.has_locks(key),
+        });
+        let mut all: Vec<_> = self.picks.0.values().flat_map(|p| &p.reminders).filter(|r| r.start - lead > now).map(|r| {
+            let (title, channel) = if secret(&r.key) { Default::default() } else { (r.title.clone(), r.channel.clone()) };
+            crate::remind::Call { at: r.start - lead, start: r.start, title, channel }
+        }).collect();
+        all.sort_by_key(|c| c.at);
+        all
+    }
+    /// Seconds until the next reminder, for an app that is open.
+    pub fn until_reminder(&self, now: i64) -> Option<i64> {
+        let lead = crate::remind::lead(self.settings.remind_early);
+        self.of_mine(|p| p.reminders.iter().map(|r| r.start - lead - now).filter(|s| *s > 0).min())
+    }
+    /// The start of a programme that is due, but waits for the PIN.
+    pub fn locked_reminder(&self, now: i64) -> Option<i64> {
+        let lead = crate::remind::lead(self.settings.remind_early);
+        self.of_mine(|p| p.reminders.iter().find(|r| r.start - lead <= now && r.start >= now - crate::remind::LATE && !self.is_key_open(&r.key)).map(|r| r.start))
+    }
+    /// A programme that begins soon, or has just begun. It is told once.
     pub fn take_reminder(&mut self, now: i64) -> Option<Reminder> {
         // One of a locked channel would tell its name and lead to it. It waits for the PIN.
-        let first = self.of_mine(|p| p.reminders.iter().take_while(|r| r.start <= now + 60).position(|r| r.start < now - 900 || self.is_key_open(&r.key)))?;
+        let lead = crate::remind::lead(self.settings.remind_early);
+        let first = self.of_mine(|p| p.reminders.iter().take_while(|r| r.start - lead <= now).position(|r| r.start < now - crate::remind::LATE || self.is_key_open(&r.key)))?;
         let due = self.own_picks().reminders.remove(first);
         self.save_picks();
         // One from while the app was closed is of no use any more.
-        if due.start < now - 900 { self.take_reminder(now) } else { Some(due) }
+        if due.start < now - crate::remind::LATE { self.take_reminder(now) } else { Some(due) }
     }
 
     // --- programmes of the past ---

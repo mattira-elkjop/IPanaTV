@@ -26,6 +26,8 @@ over = []
 failed = {}
 # When the programme began that is on now, in the playlist with catch-up.
 aired = 0
+# When the programme begins that is to be reminded of, by the clock of the device.
+soon = 0
 # The channels that have stopped pausing.
 steady = set()
 
@@ -70,6 +72,13 @@ def catchup():
 def guide():
     at = lambda t: time.strftime('%Y%m%d%H%M%S +0000', time.gmtime(t))
     shows = ''.join(f'<programme start="{at(aired)}" stop="{at(aired + 3600)}" channel="{c}"><title>Long Evening</title></programme>' for c in ('one', 'two'))
+    return f'<tv>{shows}</tv>'.encode()
+
+
+def reminded():
+    """A channel whose next programme begins soon."""
+    at = lambda t: time.strftime('%Y%m%d%H%M%S +0000', time.gmtime(t))
+    shows = ''.join(f'<programme start="{at(a)}" stop="{at(b)}" channel="one"><title>{name}</title></programme>' for name, a, b in (('Long Evening', soon - 1800, soon), ('Soon Starting', soon, soon + 1800)))
     return f'<tv>{shows}</tv>'.encode()
 
 
@@ -120,6 +129,10 @@ class Provider(http.server.BaseHTTPRequestHandler):
                 self.answer(playlist())
             elif path == '/catchup.m3u':
                 self.answer(catchup())
+            elif path == '/soon.m3u':
+                self.answer(f'#EXTM3U url-tvg="{HOST}/soon.xml"\n#EXTINF:-1 tvg-id="one" group-title="Tests",{CHANNELS[1]}\n{HOST}/live/u/p/1.ts'.encode())
+            elif path == '/soon.xml':
+                self.answer(reminded())
             elif path == '/guide.xml':
                 self.answer(guide())
             elif past := re.fullmatch(r'/past/(\d+)\.ts', path):

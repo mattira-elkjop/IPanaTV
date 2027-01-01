@@ -5,6 +5,7 @@ use crate::player_page::Start;
 use crate::{Act, App, Row, View, now, when};
 use eframe::egui::{self, ComboBox, Label, RichText, Ui, ViewportCommand};
 use ipanatv_core::library::{LENGTHS, coming_days, hours_from, length, minutes_from};
+use ipanatv_core::remind;
 use ipanatv_core::schedule::{Plan, State, Word, moment};
 use std::time::{Duration, Instant};
 
@@ -37,6 +38,7 @@ pub struct Plans {
     again: Option<(String, Instant)>,
     /// What Windows was told.
     wakes: Option<Vec<(i64, i64)>>,
+    calls: Option<Vec<(i64, i64)>>,
     /// Windows has opened the app for a recording, and nobody has used it yet.
     pub quiet: Option<Instant>,
 }
@@ -47,6 +49,7 @@ impl App {
         if self.plans.quiet.is_some() {
             self.stay_quiet(ctx);
         }
+        self.look_for_reminder(ctx);
         let schedule = self.lib.schedule.clone();
         if let Some((id, same, since)) = self.plans.way {
             let idle = self.player.as_ref().is_none_or(|p| p.status().state == crate::vlc::State::Idle) && self.download.is_none();
@@ -83,12 +86,22 @@ impl App {
         if self.plans.wakes.as_ref() != Some(&wakes) {
             // Without any there may be one from before, but that ends by itself.
             if !wakes.is_empty() || self.plans.wakes.is_some() {
-                crate::wake::set(wakes.clone());
+                crate::wake::set(crate::wake::For::Recordings, wakes.clone());
             }
             self.plans.wakes = Some(wakes);
         }
+        // While the app is open it tells by itself.
+        remind::keep(&self.lib, now());
+        remind::due(now());
+        let calls = remind::times();
+        if self.plans.calls.as_ref() != Some(&calls) {
+            if !calls.is_empty() || self.plans.calls.is_some() {
+                crate::wake::set(crate::wake::For::Reminders, calls.clone());
+            }
+            self.plans.calls = Some(calls);
+        }
         if let Some(problem) = crate::wake::take_problem() {
-            self.status = format!("The computer can't wake up for recordings: {problem}. Leave it on with IPanaTV open.");
+            self.status = format!("The computer can't wake up for recordings or reminders: {problem}. Leave it on with IPanaTV open.");
         }
         let used = self.playing.as_ref().filter(|p| p.is_from_provider()).map(|p| p.key.clone()).or(self.download.as_ref().map(|d| d.key.clone())).unwrap_or_default();
         match schedule.ask(&used, self.account.connections < 2) {

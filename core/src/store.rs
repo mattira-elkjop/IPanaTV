@@ -206,6 +206,10 @@ pub struct Settings {
     pub numbers: bool,
     /// Tell when the playlist has something new that is followed. On this device.
     pub tell_events: bool,
+    /// How many minutes early a reminder comes, and whether it also comes while the app is closed. None for
+    /// what is usual on such a device. Both are only about this device.
+    pub remind_early: u32,
+    pub remind_closed: Option<bool>,
     /// The app begins with the channel that was watched last.
     pub start_last: bool,
     /// The screen takes the video's rate, on this device.
@@ -244,7 +248,16 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { accounts: vec![], share_off: false, contrast: 0, active: String::new(), volume: 100, background: THEMES[0].1, accent: THEMES[0].2, size: 80, hand: 0, zoom: 100, compact: false, film_list: false, guide_view: false, subtitle: None, images: true, section: Section::Live, side: 0.42, live_buffer: 2.0, film_buffer: 10.0, refresh_hours: 12, next_episode: false, skip_intro: true, audio: None, sort: Sort::Playlist, descending: false, loved: Default::default(), find_covers: false, descriptions: true, tmdb_key: String::new(), ages: false, scores: false, omdb_key: String::new(), region: String::new(), update_check: true, update_auto: false, tidy_names: false, hide_new: false, recent: false, numbers: false, tell_events: false, start_last: false, match_rate: false, other_player: String::new(), guide_shift: 0, record_folder: String::new(), share_folder: String::new(), shares: vec![], record_more: 5, record_before: 2, record_awake: false, rewind: Default::default(), rewind_minutes: 30, rewind_folder: String::new(), device: String::new(), pin: String::new(), lock_app: false, shared: false }
+        Self { accounts: vec![], share_off: false, contrast: 0, active: String::new(), volume: 100, background: THEMES[0].1, accent: THEMES[0].2, size: 80, hand: 0, zoom: 100, compact: false, film_list: false, guide_view: false, subtitle: None, images: true, section: Section::Live, side: 0.42, live_buffer: 2.0, film_buffer: 10.0, refresh_hours: 12, next_episode: false, skip_intro: true, audio: None, sort: Sort::Playlist, descending: false, loved: Default::default(), find_covers: false, descriptions: true, tmdb_key: String::new(), ages: false, scores: false, omdb_key: String::new(), region: String::new(), update_check: true, update_auto: false, tidy_names: false, hide_new: false, recent: false, numbers: false, tell_events: false, remind_early: 0, remind_closed: None, start_last: false, match_rate: false, other_player: String::new(), guide_shift: 0, record_folder: String::new(), share_folder: String::new(), shares: vec![], record_more: 5, record_before: 2, record_awake: false, rewind: Default::default(), rewind_minutes: 30, rewind_folder: String::new(), device: String::new(), pin: String::new(), lock_app: false, shared: false }
+    }
+}
+
+/// Whether this is a phone or tablet, where a closed app usually tells something. The app says so at the start.
+pub static IS_PHONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+impl Settings {
+    pub fn remind_closed(&self) -> bool {
+        self.remind_closed.unwrap_or(IS_PHONE.load(std::sync::atomic::Ordering::Relaxed))
     }
 }
 
@@ -418,6 +431,17 @@ pub fn load_plans() -> Vec<crate::schedule::Plan> {
 pub fn save_plans(list: &[crate::schedule::Plan], deleted: bool) {
     if save("plans", &list) && deleted {
         drop_copies("plans");
+    }
+}
+
+/// Reminders for while the app is closed. They are made anew from the lists, and a title that was locked
+/// since must not live on in earlier copies.
+pub fn load_calls() -> Vec<crate::remind::Call> {
+    load("calls")
+}
+pub fn save_calls(list: &[crate::remind::Call]) {
+    if save("calls", &list) {
+        drop_copies("calls");
     }
 }
 

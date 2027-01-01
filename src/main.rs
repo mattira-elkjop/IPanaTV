@@ -251,6 +251,8 @@ struct App {
     sync: ipanatv_core::sync::Sync,
     /// A programme that begins, and since when that is told.
     reminder: Option<(store::Reminder, Instant)>,
+    /// The start of a programme for which one waits for the PIN.
+    reminder_waits: i64,
     /// The number of a channel that is being typed.
     digits: Option<(String, Instant)>,
     /// How fast films are played, and the shape of the picture, until the app closes.
@@ -415,6 +417,7 @@ impl App {
             pause_room: None,
             sync: ipanatv_core::sync::Sync::load(),
             reminder: None,
+            reminder_waits: 0,
             digits: None,
             rate: 1.0,
             shape: Default::default(),

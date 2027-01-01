@@ -1134,7 +1134,99 @@ def test_touch_real_android():
         adb('install', '-r', apk)
 
 
-TOUCH = [test_touch_real_android, test_touch_playlist, test_touch_channel, test_touch_lists, test_touch_film, test_touch_window, test_touch_installer]
+def soon():
+    """A new app with a channel whose next programme begins in some minutes. Tells when."""
+    awake()
+    sh(f'pm clear {APP}')
+    provider.soon = (device_time() + 290) // 60 * 60
+    begin()
+    see('Your playlist')
+    sh(f"input text '{provider.HOST}/soon.m3u'")
+    time.sleep(2)
+    return provider.soon
+
+
+def ended():
+    """Leaves the app, and lets Android end it."""
+    keys(3, wait=3)
+    for _ in range(8):
+        sh(f'am kill {APP}')
+        time.sleep(1)
+        if not sh(f'pidof {APP}').strip():
+            return
+    raise AssertionError('Android keeps the app')
+
+
+def test_reminder_opens_the_app():
+    """The TV is asleep and the app was ended. A minute before the programme both are there, and it asks."""
+    start = soon()
+    keys(TAB, TAB, TAB, TAB, OK)
+    see('Long Evening', 40)
+    keys(BACK, wait=1)
+    keys(*[LEFT] * 4, END, OK, wait=0.6)
+    see('Channels and guide')
+    keys(*[UP] * 12, wait=0.2)
+    keys(DOWN, DOWN, wait=0.6)
+    see('Reminders when closed')
+    keys(RIGHT, *[DOWN] * 6, OK, wait=0.6)
+    if int(sh('getprop ro.build.version.sdk')) >= 29:
+        see('Allow IPanaTV to open by itself')
+        picture('allow')
+        keys(DOWN, OK, wait=1)
+        sh(f'appops set {APP} SYSTEM_ALERT_WINDOW allow')
+    picture('reminder settings')
+    keys(BACK, wait=1)
+    keys(*[LEFT] * 4, TOP, DOWN, OK, wait=0.6)
+    see('Steady One')
+    keys(RIGHT, OK, wait=1.5)
+    see('Remind me when it starts')
+    keys(OK, wait=1)
+    see('You will be reminded')
+    ended()
+    sh('input keyevent 223')
+    say(f'asleep and ended {start - device_time()} s before the programme')
+    wait_for(lambda: APP in sh('dumpsys window | grep mCurrentFocus') and 'Awake' in sh('dumpsys power | grep mWakefulness='), max(20, start - device_time() + 60), 'the app did not open')
+    left = start - device_time()
+    say(f'it opened {left} s before the programme')
+    assert 20 < left < 75, 'that is not when it should'
+    see('Watch it on')
+    picture('reminded')
+    keys(DOWN, OK)
+    plays()
+
+
+def test_touch_reminder():
+    """A phone tells by a notification, with the app ended. Touching it opens the app, which asks."""
+    start = soon()
+    tap('^Open')
+    see('Steady One', 40)
+    tap('Search')
+    time.sleep(2)
+    sh('input text soon')
+    see('Soon Starting', 30)
+    keys(66, wait=2)
+    tap('Soon Starting')
+    see('Remind me when it starts')
+    tap('Remind me when it starts')
+    see('You will be reminded')
+    ended()
+    told = lambda: [l for l in sh('dumpsys notification --noredact').splitlines() if 'Soon Starting' in l]
+    assert not told(), 'it was told too early'
+    wait_for(told, start - device_time() + 30, 'nothing was told')
+    left = start - device_time()
+    say(f'it was told {left} s before the programme')
+    assert 20 < left < 75, 'that is not when it should'
+    sh('cmd statusbar expand-notifications')
+    time.sleep(2)
+    picture('notification')
+    sh('cmd statusbar collapse')
+    begin()
+    see('Watch it on')
+    picture('reminded')
+    tap('Not now')
+
+
+TOUCH = [test_touch_real_android, test_touch_playlist, test_touch_channel, test_touch_lists, test_touch_film, test_touch_window, test_touch_reminder, test_touch_installer]
 
 TESTS = [
     test_playlist, test_channel, test_other_channel, test_broken_connection, test_silent_provider,
@@ -1143,7 +1235,7 @@ TESTS = [
 # These play for the longest.
 PAUSE = [test_pause_and_rewind, test_pause_only]
 # These wait for a time to come, so they run beside the others on GitHub.
-PLANS = [test_planned_recording, test_recording_ends_what_plays, test_recording_of_what_plays, test_recordings]
+PLANS = [test_planned_recording, test_recording_ends_what_plays, test_recording_of_what_plays, test_recordings, test_reminder_opens_the_app]
 # These begin with an empty app, so they come last.
 TESTS += PAUSE + PLANS + [test_catchup, test_portal, test_playlist_from_google_drive]
 

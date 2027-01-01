@@ -101,7 +101,7 @@ fn play(tv: &Tv, p: Option<Play>) -> String {
 /// What a web app can't do is left out of the settings, by its heading.
 const NOT_HERE: [&str; 2] = ["Pause live TV", "Recordings"];
 /// The same for single settings: the remote control is all there is, and the TV's player decides the rest.
-const NOR: [&str; 3] = ["Controls", "Skip intro button", "Match TV refresh rate to video"];
+const NOR: [&str; 4] = ["Reminders when closed", "Controls", "Skip intro button", "Match TV refresh rate to video"];
 
 fn answer(app: &mut App, what: &str, with: &[&str]) -> String {
     let word = |n: usize| with.get(n).copied().unwrap_or("");

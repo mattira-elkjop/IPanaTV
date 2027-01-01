@@ -16,6 +16,7 @@ use crate::rewind::{self, Mode, Rewind};
 use crate::{place, share};
 use crate::schedule::{self, State, Word};
 use crate::skip::{Chapter, Part, Skip};
+use crate::remind::{EARLY, early_name};
 use crate::store::{self, Follow, LIVE_BUFFERS, RECORD_BEFORE, RECORD_MORE, REFRESH_HOURS, Reminder, SHIFT_MOST, SHIFT_STEP, Watched, refresh_name, shift_name};
 use crate::sync::{self, Change, Extra, Sync};
 use crate::themes::{Colours, CONTRASTS, THEMES};
@@ -202,6 +203,8 @@ enum What {
     Recent,
     Numbers,
     Events,
+    Remind,
+    RemindClosed,
     StartLast,
     /// What the app calls itself at the provider.
     Agent,
@@ -227,15 +230,18 @@ enum What {
     RecordTrial,
 }
 
+/// Its title is not told.
+pub const LOCKED_REMINDER: &str = "You have a reminder for a locked channel. Enter your PIN to see it.";
+
 /// What stands behind "More" in the settings of every app.
 pub const MORE_INTRO: &str = "If the video has its intro, recap or credits marked, the button appears right away, in movies too. Otherwise the app learns the intro from the sound of two episodes and shows the button from the third. Nothing is skipped by itself.";
 pub const MORE_PAUSE: &str = "All flash storage wears slowly with use. If you watch a lot of live TV, an external hard drive or a network folder spares the device's own storage.";
 
 /// The settings in their order, by page.
-const SETTINGS: [What; 50] = [
+const SETTINGS: [What; 52] = [
     What::Heading("Appearance"), What::Colours, What::Contrast, What::Size, What::Hand, What::Covers, What::Details,
     What::Heading("Playback"), What::StartLast, What::Next, What::Intro, What::Buffer, What::Rate,
-    What::Heading("Channels and guide"), What::Tidy, What::Numbers, What::Recent, What::HideNew, What::Events, What::Shift,
+    What::Heading("Channels and guide"), What::Tidy, What::Numbers, What::Recent, What::HideNew, What::Events, What::Remind, What::RemindClosed, What::Shift,
     What::Heading("Covers and descriptions"), What::Images, What::Descriptions, What::Find, What::Ages, What::Region,
     What::Tmdb, What::Scores, What::Omdb,
     What::Heading("Pause live TV"), What::Rewind, What::RewindMost, What::RewindTo,
@@ -453,6 +459,8 @@ pub struct Tv {
     password: String,
     /// A sign-in goes on that was open when the app was closed.
     resumed: bool,
+    /// The start of a programme for which a reminder waits for the PIN, which was told.
+    waits: i64,
     /// The playlists are on their way from the user's other devices.
     getting: bool,
     /// Where this device can keep recordings, the usual place first: what each is called, and its folder.
@@ -1903,7 +1911,12 @@ impl Tv {
 
     /// A programme to be reminded of now, if there is one.
     pub fn reminder(&mut self) -> Option<Reminder> {
-        self.lib.take_reminder(now())
+        let due = self.lib.take_reminder(now());
+        if due.is_none() && let Some(start) = self.lib.locked_reminder(now()).filter(|s| *s != self.waits) {
+            self.waits = start;
+            self.tell(LOCKED_REMINDER.into());
+        }
+        due
     }
 
     fn play_key(&mut self, n: Option<usize>) -> Option<Play> {
@@ -2333,7 +2346,8 @@ impl Tv {
         let mut offer = |name: &str, what: Deed| all.push(Offer { name: name.into(), what });
         if start > time {
             let on = self.lib.reminds(&self.lib.key_of(Row::Item(item)), start);
-            offer(if on { "Cancel reminder" } else { "Remind me when it starts" }, Deed::Remind(item, title.into(), start));
+            let early = self.lib.settings.remind_early;
+            offer(&if on { "Cancel reminder".into() } else if early == 0 { "Remind me when it starts".into() } else { format!("Remind me {}", early_name(early)) }, Deed::Remind(item, title.into(), start));
             match self.lib.schedule.of(&self.lib.key_of(Row::Item(item)), start) {
                 Some(id) => offer("Don't record", Deed::Unplan(id)),
                 None if !RECORDS => {}
@@ -3116,6 +3130,8 @@ impl Tv {
                 What::RewindTo => ("Where to save paused TV", "Deleted when you leave the channel. Some space is always left free."),
                 What::RecordTo => ("Where to save recordings", "If you remove the app, recordings on this device and its USB drives are deleted. Those in a network folder stay."),
                 What::RecordMore => ("Extra time after recordings", "Programmes often end later than the guide says."),
+                What::Remind => ("When reminders come", "For programmes in the TV guide, on this device."),
+                What::RemindClosed => ("Reminders when closed", if store::IS_PHONE.load(std::sync::atomic::Ordering::Relaxed) { "You get a notification, also while the app is closed." } else { "Turns this device on and opens the app before the programme starts." }),
                 What::RecordBefore => ("Extra time before recordings", ""),
                 What::RecordAwake => ("Stay awake for recordings", "Turn on if this device doesn't wake up for planned recordings. It then stays awake from a day before."),
                 What::RecordTrial => ("Test wake-up for recordings", "Shows if this device can record while it is off. Nothing is recorded in the test."),
@@ -3176,6 +3192,8 @@ impl Tv {
             What::HideNew => on(s.hide_new),
             What::Numbers => on(s.numbers),
             What::Events => on(s.tell_events),
+            What::Remind => (EARLY.iter().map(|m| early_name(*m)).collect(), EARLY.iter().position(|m| *m == s.remind_early)),
+            What::RemindClosed => on(s.remind_closed()),
             What::Recent => on(s.recent),
             What::StartLast => on(s.start_last),
             What::Agent => {
@@ -3244,6 +3262,8 @@ impl Tv {
             Some(What::Rewind) if n < rewind::MODES.len() => return self.lib.set_rewind(rewind::MODES[n].0),
             Some(What::RecordBefore) if n < RECORD_BEFORE.len() => s.record_before = RECORD_BEFORE[n],
             Some(What::RecordAwake) => s.record_awake = on,
+            Some(What::Remind) if n < EARLY.len() => s.remind_early = EARLY[n],
+            Some(What::RemindClosed) => s.remind_closed = Some(on),
             Some(What::RecordMore) if n < RECORD_MORE.len() => s.record_more = RECORD_MORE[n],
             Some(What::LockApp) => s.lock_app = on,
             Some(What::Private) => return self.lib.private = on,

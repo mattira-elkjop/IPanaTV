@@ -37,7 +37,7 @@ class RecordService : Service() {
             val now = Core.recording()
             val duty = if (now.isEmpty()) Core.duty() else ""
             // If the app is ended by force, the alarm brings it back while there is something to record.
-            if (turns++ % 30 == 0 || now.isEmpty() && duty.isEmpty()) Waker.arm(this@RecordService)
+            if (turns++ % 30 == 0 || now.isEmpty() && duty.isEmpty()) { Waker.arm(this@RecordService); Reminders.arm(this@RecordService) }
             // Not if another start has come meanwhile.
             if (now.isEmpty() && duty.isEmpty()) return Unit.also { stopSelfResult(last) }
             // A notice that changes all the time would only cost power.
