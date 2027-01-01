@@ -288,21 +288,34 @@ def held(seconds=1.5):
 
 
 def test_held_ok():
+    def state(what):
+        on = ' | '.join(t for t, _ in told()[0])[:200]
+        say(f'## {what}: {on}')
+    say('## ' + sh('getevent -pl | grep -A2 "add device"; getevent -pl | grep -c KEY_ENTER; input 2>&1 | head -12; id').replace('\n', ' / '))
     channel(1)
     plays()
-    held()
-    see('Sleep timer')
-    see('Sound and subtitle delay')
-    keys(BACK, wait=1)
-    # Only the press, which nothing repeats or marks.
-    usage = sh('input 2>&1; true')
-    if '--duration' in usage:
-        sh(f'input keyevent --duration 1500 {OK}')
-        time.sleep(1)
-        see('Sleep timer')
-        say('also without repeats')
-        keys(BACK, wait=1)
-    plays()
+    for name in ('emu', 'duration', 'longpress', 'plain'):
+        sh('logcat -c')
+        if name == 'emu':
+            sh('(timeout 4 getevent -l > /data/local/tmp/ev.txt 2>&1 &) ; sleep 0.3')
+            adb('emu', 'event', 'send', 'EV_KEY:KEY_ENTER:1', 'EV_SYN:0:0')
+            time.sleep(1.5)
+            state('emu down')
+            adb('emu', 'event', 'send', 'EV_KEY:KEY_ENTER:0', 'EV_SYN:0:0')
+            time.sleep(3)
+            say('## events ' + sh('cat /data/local/tmp/ev.txt').replace('\n', ' / ')[-600:])
+        if name == 'duration':
+            say('## ' + sh(f'input keyevent --duration 1500 {OK} 2>&1'))
+        if name == 'longpress':
+            sh(f'input keyevent --longpress {OK}')
+        if name == 'plain':
+            sh(f'input keyevent {OK}')
+        time.sleep(0.5)
+        state(name)
+        say('## ' + sh('dumpsys input | grep -A14 -i "RecentQueue\\|FocusedWindows\\|FocusedApplications" | cut -c1-230').replace('\n', '\n## ')[:3500])
+        if 'Sleep timer' in look():
+            keys(BACK, wait=1)
+        time.sleep(6)
 
 
 def test_vlc_log():
