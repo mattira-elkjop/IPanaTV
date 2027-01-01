@@ -357,11 +357,9 @@ def test_suggested_password():
             break
         keys(UP, wait=0.8)
     keys(RIGHT, wait=0.6)
-    for _ in range(8):
-        keys(OK, wait=1)
-        if 'With playlist logins' in look():
-            break
-        keys(BACK, DOWN, wait=0.6)
+    # The first line is the sync. Going back from there leaves the lines, so it is passed over.
+    keys(DOWN, OK, wait=1)
+    see('With playlist logins')
     keys(DOWN, OK, wait=1.5)
     see('At least 12 characters')
     sh("input text 'eightlet'")
