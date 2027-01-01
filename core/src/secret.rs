@@ -69,6 +69,11 @@ pub fn load_key(folder: &Path) -> Option<Vec<u8>> {
     Some(new)
 }
 
+/// A short name for something, from which nobody can tell what it is.
+pub fn name_of(data: &[u8]) -> Option<String> {
+    system::sha256(data).map(|s| s[..16].to_string())
+}
+
 pub fn seal(folder: &Path, data: &[u8]) -> Option<Vec<u8>> {
     seal_by(key(folder)?, data)
 }

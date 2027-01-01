@@ -16,6 +16,10 @@ serde_json = "1.0.157"
 # Network shares, on every system in the same way. It needs the runtime for its connection only.
 smb2 = { version = "0.46.1", default-features = false, features = ["tokio"] }
 tokio = { version = "1", default-features = false, features = ["rt", "net", "time"] }
+# For the connections to TVs and their certificates. Outside Windows `ureq` brings them anyway.
+aws-lc-rs = { version = "1.20", default-features = false, features = ["aws-lc-sys"] }
+aws-lc-sys = { version = "0.48", default-features = false }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 
 # Windows' own encryption, there and on the way.
 [target.'cfg(windows)'.dependencies]
@@ -31,7 +35,3 @@ sha2 = "0.10"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 ureq = { version = "3.6.1", default-features = false, features = ["rustls", "gzip"] }
-# What `ureq` brings already, for the connection to an Android TV.
-aws-lc-rs = { version = "1.20", default-features = false, features = ["aws-lc-sys"] }
-aws-lc-sys = { version = "0.48", default-features = false }
-rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }

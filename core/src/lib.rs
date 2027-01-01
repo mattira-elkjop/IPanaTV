@@ -1,7 +1,7 @@
 //! What IPanaTV is on every system: playlists, the TV guide, series, the watch history, downloads and
 //! what is saved. It knows nothing of a window, a remote control or a video engine.
 pub mod accounts;
-#[cfg(unix)]
+#[cfg(not(target_family = "wasm"))]
 pub mod adb;
 pub mod aside;
 #[cfg_attr(target_family = "wasm", path = "ask_web.rs")]
@@ -13,7 +13,7 @@ pub mod events;
 pub mod finder;
 pub mod guide;
 pub mod info;
-#[cfg(unix)]
+#[cfg(not(target_family = "wasm"))]
 pub mod installer;
 pub mod intro;
 pub mod kavi;

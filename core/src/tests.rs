@@ -358,6 +358,7 @@ fn storage_is_encrypted() {
     newer::episodes_put_right();
     newer::what_to_watch_next();
     newer::next_between_devices(&dir);
+    newer::a_tv_key_goes_along(&dir);
     newer::series_without_a_playlist_file();
     newer::ages_and_scores_are_asked_for();
     newer::what_a_touch_starts();

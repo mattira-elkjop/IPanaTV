@@ -66,6 +66,9 @@ pub struct Bundle {
     devices: Cells,
     /// When the user last decided that no logins go along. Those from before that are dropped everywhere.
     no_logins: i64,
+    /// The same for the keys of Samsung TVs.
+    #[serde(skip_serializing_if = "is_never")]
+    no_keys: i64,
     /// When the user last made everything as it was once. What was watched to the end before that
     /// may count as not watched again.
     back: i64,
@@ -105,6 +108,10 @@ impl Change {
     pub fn any(self) -> bool {
         self != Self::default()
     }
+}
+
+fn is_never(t: &i64) -> bool {
+    *t == 0
 }
 
 fn json<T: Serialize>(value: &T) -> String {
@@ -167,6 +174,10 @@ const HOME: &str = "home/";
 /// The user's keys for public film databases. Not a matter of the playlist, but settings have no place of
 /// their own that earlier versions would leave alone.
 const KEY: &str = "key/";
+/// The user's keys for Samsung TVs, since version 1.30.0, each under a name made from its certificate: a device
+/// with another one never takes the place of the first. Only if the user wants that, since whoever has such a key
+/// can sign apps for the TV.
+const TV_KEY: &str = "tvkey/";
 
 fn later_of(id: &str, p: &Picks) -> BTreeMap<String, String> {
     let own = format!("{id}/");
@@ -309,7 +320,8 @@ impl Bundle {
         then.fold();
         let mut back = time;
         let mut turn = |mine: &mut Cells, then: &Cells| {
-            for (key, cell) in mine.iter_mut() {
+            // A key for a TV isn't a thing of some day: without it nothing can be updated there.
+            for (key, cell) in mine.iter_mut().filter(|(k, _)| !k.starts_with(TV_KEY)) {
                 let v = then.get(key).map_or("", |c| &c.v);
                 if cell.v != v {
                     // Also if the clock of the device where it was watched is ahead.
@@ -318,7 +330,7 @@ impl Bundle {
                     back = back.max(cell.t);
                 }
             }
-            for (key, c) in then.iter().filter(|(_, c)| !c.v.is_empty()) {
+            for (key, c) in then.iter().filter(|(k, c)| !c.v.is_empty() && !k.starts_with(TV_KEY)) {
                 mine.entry(key.clone()).or_insert_with(|| Cell { v: c.v.clone(), t: time });
             }
         };
@@ -385,10 +397,35 @@ impl Bundle {
         changed
     }
 
+    /// Writes down this device's key for Samsung TVs, once for all playlists. True if that is new.
+    fn note_key(&mut self, key: &str, lib: &Library) -> bool {
+        let Some(name) = read::<Value>(key).and_then(|j| crate::secret::name_of(j["chain"][0].as_str()?.as_bytes())) else { return false };
+        let name = format!("{TV_KEY}{name}");
+        if self.lists.values().any(|l| l.later.get(&name).is_some_and(|c| !c.v.is_empty())) {
+            return false;
+        }
+        let own = lib.settings.accounts.first().map(|a| self.whose(a));
+        // Without a playlist there is nothing yet that it could go along with.
+        let Some(list) = own.or_else(|| self.lists.keys().next().cloned()).and_then(|w| self.lists.get_mut(&w)) else { return false };
+        let cell = list.later.entry(name).or_default();
+        *cell = Cell { v: key.into(), t: now().max(self.no_keys + 1).max(cell.t + 1) };
+        true
+    }
+
+    /// The keys for Samsung TVs that the user's devices have shared, the newest first.
+    fn tv_keys(&self) -> Vec<String> {
+        let mut all: Vec<&Cell> = self.lists.values().flat_map(|l| &l.later).filter(|(k, c)| k.starts_with(TV_KEY) && !c.v.is_empty()).map(|(_, c)| c).collect();
+        all.sort_by_key(|c| std::cmp::Reverse(c.t));
+        let mut out: Vec<String> = all.into_iter().map(|c| c.v.clone()).collect();
+        out.dedup();
+        out
+    }
+
     /// Takes in what another device has written.
     pub fn join(&mut self, other: &Bundle) {
         self.back = self.back.max(other.back);
         self.no_logins = self.no_logins.max(other.no_logins);
+        self.no_keys = self.no_keys.max(other.no_keys);
         join_cells(&mut self.settings, &other.settings, 0);
         join_cells(&mut self.same, &other.same, 0);
         join_cells(&mut self.devices, &other.devices, 0);
@@ -399,7 +436,7 @@ impl Bundle {
         self.drop_logins();
     }
 
-    /// Takes out the logins from before the user decided against them. True if there were any.
+    /// Takes out the logins and keys from before the user decided against them. True if there were any.
     fn drop_logins(&mut self) -> bool {
         let mut any = false;
         let keys = self.lists.values_mut().flat_map(|l| {
@@ -408,6 +445,9 @@ impl Bundle {
         });
         for c in keys.filter(|c| !c.v.is_empty() && c.t <= self.no_logins) {
             (*c, any) = (Cell { v: String::new(), t: self.no_logins }, true);
+        }
+        for (_, c) in self.lists.values_mut().flat_map(|l| &mut l.later).filter(|(k, c)| k.starts_with(TV_KEY) && !c.v.is_empty() && c.t <= self.no_keys) {
+            (*c, any) = (Cell { v: String::new(), t: self.no_keys }, true);
         }
         any
     }
@@ -644,7 +684,10 @@ struct State {
     device: String,
     /// When it was chosen here whether logins go along.
     decided: i64,
-    /// Logins have to be taken out of the restore points still.
+    /// The same for the key of Samsung TVs.
+    tv_key: bool,
+    tv_decided: i64,
+    /// Logins or keys have to be taken out of the restore points still.
     clean: bool,
     /// What can be gone back to, the newest first.
     earlier: Vec<Earlier>,
@@ -661,6 +704,8 @@ struct State {
 pub struct Sync {
     state: State,
     running: Option<mpsc::Receiver<Result<(Bundle, Vec<Earlier>), String>>>,
+    /// This device's key for Samsung TVs, if it has one. Whoever keeps it tells it at every start.
+    held: String,
     /// An earlier copy on its way here, and whether all shall be as it was then.
     fetching: Option<(mpsc::Receiver<Result<Vec<u8>, String>>, bool)>,
     /// How going back has ended, until it was told.
@@ -712,6 +757,44 @@ impl Sync {
         self.running = None;
         self.next = Some(Instant::now());
         self.save();
+    }
+    /// Whether this device's key for Samsung TVs goes along.
+    pub fn shares_tv_key(&self) -> bool {
+        self.state.tv_key
+    }
+    /// There is a key here that could go along.
+    pub fn has_tv_key(&self) -> bool {
+        !self.held.is_empty()
+    }
+    /// This device's key, as text that only the keeper of it reads.
+    pub fn hold_tv_key(&mut self, key: &str) {
+        if self.held != key {
+            self.held = key.into();
+            if self.state.tv_key {
+                self.soon();
+            }
+        }
+    }
+    /// Once that is turned off, the key is taken out of the shared file and the restore points. It stays on every
+    /// device that has it.
+    pub fn share_tv_key(&mut self, on: bool) {
+        let s = &mut self.state;
+        s.tv_key = on;
+        s.tv_decided = now().max(s.bundle.no_keys + 1);
+        if !on {
+            let last = s.bundle.lists.values().flat_map(|l| &l.later).filter(|(k, _)| k.starts_with(TV_KEY)).map(|(_, c)| c.t).max().unwrap_or(0);
+            s.bundle.no_keys = s.tv_decided.max(last);
+            s.bundle.drop_logins();
+            s.clean = true;
+        }
+        s.unsent = true;
+        self.running = None;
+        self.next = Some(Instant::now());
+        self.save();
+    }
+    /// The keys that the user's devices have shared, the newest first.
+    pub fn tv_keys(&self) -> Vec<String> {
+        if self.on() { self.state.bundle.tv_keys() } else { vec![] }
     }
     pub fn busy(&self) -> bool {
         self.running.is_some()
@@ -860,6 +943,7 @@ impl Sync {
         // Another place may know nothing of this device yet, so that it is a new beginning there.
         if place != self.state.place {
             self.state.bundle = Bundle::default();
+            self.state.tv_decided = now();
         }
         let s = &mut self.state;
         (s.place, s.password, s.logins, s.last, s.unsent) = (place, password.into(), logins, 0, true);
@@ -876,7 +960,8 @@ impl Sync {
     /// share that permission, and would be signed out too.
     pub fn turn_off(&mut self, lib: &mut Library) {
         let device = std::mem::take(&mut self.state.device);
-        *self = Self { state: State { device, ..Default::default() }, ..Default::default() };
+        let held = std::mem::take(&mut self.held);
+        *self = Self { state: State { device, ..Default::default() }, held, ..Default::default() };
         lib.sharing = false;
         lib.gone.0.clear();
         lib.gone.save();
@@ -932,9 +1017,10 @@ impl Sync {
         s.removed.retain(|w| !here.contains(w));
         s.here = here;
         let first = s.bundle.settings.is_empty();
-        let new: Vec<String> = lib.settings.accounts.iter().filter(|a| s.bundle.lists.get(&s.bundle.whose(a)).is_none_or(|l| l.cells.is_empty() && l.later.is_empty())).map(|a| a.id.clone()).collect();
+        let new: Vec<String> = lib.settings.accounts.iter().filter(|a| s.bundle.lists.get(&s.bundle.whose(a)).is_none_or(|l| l.cells.is_empty() && l.later.keys().all(|k| k.starts_with(TV_KEY)))).map(|a| a.id.clone()).collect();
         let joined = !apart.is_empty();
         s.unsent |= s.bundle.note(lib, s.logins);
+        s.unsent |= s.tv_key && !self.held.is_empty() && s.bundle.note_key(&self.held, lib);
         if joined {
             for (who, list) in &apart {
                 join_list(s.bundle.lists.entry(who.clone()).or_default(), list, s.bundle.back);
@@ -1074,6 +1160,9 @@ impl Sync {
                     // Decided on another device since.
                     self.state.logins = false;
                 }
+                if self.state.tv_key && self.state.tv_decided <= self.state.bundle.no_keys {
+                    self.state.tv_key = false;
+                }
                 let s = &self.state;
                 let change = s.bundle.put(lib, |who| s.logins && !s.removed.contains(who));
                 self.state.here = lib.settings.accounts.iter().map(|a| self.state.bundle.whose(a)).collect();
@@ -1208,7 +1297,7 @@ fn exchange(place: &Place, password: &str, access: &str, anew: bool, clean: bool
                 };
                 let kept = match Bundle::open(password, &bytes) {
                     Ok(mut b) => {
-                        b.no_logins = mine.no_logins;
+                        (b.no_logins, b.no_keys) = (mine.no_logins, mine.no_keys);
                         if !b.drop_logins() {
                             continue;
                         }

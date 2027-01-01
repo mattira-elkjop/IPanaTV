@@ -682,3 +682,79 @@ pub fn found_covers_are_kept() {
     keep(&film, "", link, crate::now() - 31 * 86_400);
     assert_eq!(found(&film, ""), None);
 }
+
+/// The key for Samsung TVs goes along only if the user wants that, and no other key ever takes its place.
+pub fn a_tv_key_goes_along(dir: &std::path::Path) {
+    use crate::sync::{self, FILE, Place, Sync};
+    let folder = dir.join("tv key");
+    std::fs::create_dir_all(&folder).unwrap();
+    let (mut phone, mut pc, mut a, mut b) = (device("phone"), device("pc"), Sync::default(), Sync::default());
+    let (one, two) = (r#"{"key":"made-up-one","chain":["Zmlyc3Q=","bWlk"]}"#, r#"{"chain":["c2Vjb25k","bWlk"],"key":"made-up-two"}"#);
+    a.hold_tv_key(one);
+    a.turn_on(&mut phone, Place::Folder(folder.clone()), "a good password", false).unwrap();
+    b.turn_on(&mut pc, Place::Folder(folder.clone()), "a good password", false).unwrap();
+    let round = |a: &mut Sync, phone: &mut Library, b: &mut Sync, pc: &mut Library| {
+        synced(a, phone);
+        synced(b, pc);
+        synced(a, phone);
+    };
+    let file = folder.join(FILE);
+    let says = |what: &str| sync::text_of(&std::fs::read(&file).unwrap(), "a good password").contains(what);
+    round(&mut a, &mut phone, &mut b, &mut pc);
+    assert!(a.has_tv_key() && !a.shares_tv_key() && !says("made-up") && !says("no_keys") && b.tv_keys().is_empty());
+    a.share_tv_key(true);
+    round(&mut a, &mut phone, &mut b, &mut pc);
+    assert_eq!(b.tv_keys(), [one]);
+    assert!(!b.shares_tv_key() && says("made-up-one"));
+    // Neither is it a login, nor does it go with them.
+    b.set_logins(true);
+    round(&mut a, &mut phone, &mut b, &mut pc);
+    b.set_logins(false);
+    round(&mut a, &mut phone, &mut b, &mut pc);
+    assert_eq!((b.tv_keys().len(), a.shares_tv_key()), (1, true));
+    // A version that doesn't know it leaves it out, and the next newer device puts it back: here the phone is lost.
+    let older = sync::as_older(&std::fs::read(&file).unwrap(), "a good password");
+    std::fs::write(&file, &older).unwrap();
+    assert!(!says("made-up"));
+    synced(&mut b, &mut pc);
+    assert!(says("made-up-one"));
+    // A new device has it as soon as it is turned on, also without a playlist. One that made another meanwhile adds that.
+    let (mut new, mut c) = (Library { part: crate::data::Section::All, ..Default::default() }, Sync::default());
+    c.hold_tv_key(two);
+    c.turn_on(&mut new, Place::Folder(folder.clone()), "a good password", false).unwrap();
+    c.share_tv_key(true);
+    synced(&mut c, &mut new);
+    assert_eq!(c.tv_keys(), [one]);
+    synced(&mut c, &mut new);
+    synced(&mut b, &mut pc);
+    let all = b.tv_keys();
+    assert!(all.len() == 2 && all.contains(&one.to_string()) && all.contains(&two.to_string()), "{all:?}");
+    // Going back to another day takes none away.
+    let point = b.earlier()[0].1.clone();
+    b.go_back(&mut pc, &point, true, || ());
+    for _ in 0..3000 {
+        b.take(&mut pc);
+        if !b.waits() { break }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    synced(&mut b, &mut pc);
+    assert_eq!(b.tv_keys().len(), 2);
+    // Turned off on one device, it is gone from the file, the restore points and the other devices' ticks.
+    a.share_tv_key(false);
+    for _ in 0..2 {
+        round(&mut a, &mut phone, &mut b, &mut pc);
+        synced(&mut c, &mut new);
+    }
+    assert!(!says("made-up") && !c.shares_tv_key() && a.has_tv_key() && b.tv_keys().is_empty());
+    for (_, id) in b.earlier() {
+        assert!(!sync::text_of(&std::fs::read(folder.join(id)).unwrap(), "a good password").contains("made-up"));
+    }
+    // It can be turned on again, and what isn't a key is never written down.
+    a.share_tv_key(true);
+    round(&mut a, &mut phone, &mut b, &mut pc);
+    assert_eq!(b.tv_keys(), [one]);
+    c.hold_tv_key("nonsense");
+    c.share_tv_key(true);
+    synced(&mut c, &mut new);
+    assert_eq!(c.tv_keys(), [one]);
+}
