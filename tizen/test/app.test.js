@@ -852,6 +852,11 @@ test('grey texts can be made clearer, and the background stays', async () => {
   await setting('Appearance', 'Text contrast');
   await choose('Normal');
   if (String(await look()) !== String(usual)) throw new Error('it did not go back');
+  // Out of the settings, which would otherwise open again where they were left.
+  await keys(LEFT, LEFT, LEFT, TOP, DOWN, DOWN);
+  await on('Movies');
+  await key(OK);
+  await see('All movies');
 });
 
 test('everything can be used while the playlist is refreshed, and an open menu stays', async () => {
