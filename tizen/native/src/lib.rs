@@ -68,6 +68,7 @@ fn then(what: Option<Then>) -> String {
     let (what, row) = match what {
         None => ("", 0),
         Some(Then::Lists(row)) => ("lists", row),
+        Some(Then::Shut(row)) => ("shut", row),
         Some(Then::Menu) => ("menu", 0),
         Some(Then::Play(row, begin)) => (if begin { "begin" } else { "play" }, row),
         Some(Then::Opened(row)) => ("opened", row),
@@ -394,7 +395,7 @@ fn answer(app: &mut App, what: &str, with: &[&str]) -> String {
             Ok(next) => format!("{APART}{}", then(Some(next))),
             Err(e) => fields([&e, "", "0"]),
         },
-        "lock" => { tv.lock(); yes(tv.lib.must_unlock()).into() }
+        "lock" => yes(tv.lock()).into(),
         "sync" => {
             let (what, row) = tv.synced(word(0)).map_or((0, 0), |(c, row)| (c.lists as i32 + 2 * c.settings as i32 + 4 * c.accounts as i32, row));
             tv.share(|| ());

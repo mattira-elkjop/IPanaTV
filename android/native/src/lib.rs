@@ -664,6 +664,7 @@ fn then(what: Option<Then>) -> [i32; 2] {
         Some(Then::Restore) => [13, 0],
         Some(Then::Record) => [14, 0],
         Some(Then::Visit) => [15, 0],
+        Some(Then::Shut(row)) => [16, row as i32],
     }
 }
 

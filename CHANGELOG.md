@@ -2,10 +2,18 @@
 
 ## 1.31.1
 
+On all devices:
+- **What is in a locked category can't be reached in any other way** until the PIN is entered. The search never showed it, but some things still led there: the last channel, a reminder, a programme of the past in Continue, the next episode, and a lighter copy of a channel
+- **A locked or hidden category stays so if your provider renames or splits it**
+- Titles that your provider has removed wait for the PIN too, if that playlist has locked categories, because nothing tells any more where they belonged. This goes for Continue, recordings and downloads
+- "Lock now" also stops what plays, if it is from a locked category
+- On Samsung TVs, leaving the app locks it again, as on the other devices
+
 On TVs, phones and tablets:
 - **Back goes one menu back**, and closes only the first one. Before, it closed all of them at once
 - On Samsung TVs, left now goes back from Subtitles, Sound, Picture and Sleep timer too. It closed the menu there
 - From the delay of sound or subtitles, both lead back to the one before it
+- The search in everything says what each title is: movies and series stand apart, each below its own heading. Also on Windows
 
 ## 1.31.0
 

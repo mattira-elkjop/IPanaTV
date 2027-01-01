@@ -247,6 +247,9 @@ impl App {
 
     /// Plays a programme of the past, from where it was left.
     pub(crate) fn play_past(&mut self, n: usize, title: String, start: i64, stop: i64) {
+        if !self.is_open(Row::Item(n)) {
+            return self.ask(Ask::Unlock(Some(Box::new(Act::Replay(n, title, start, stop)))));
+        }
         let title = format!("{}: {title}", self.name_of(n));
         match self.lib.replay(n, &title, start, stop, 0) {
             Some(r) => self.play_replay(r, Start::Resume),

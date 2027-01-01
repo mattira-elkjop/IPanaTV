@@ -1138,7 +1138,7 @@ impl App {
             Act::LockNow => {
                 self.lib.lock();
                 self.status.clear();
-                let shut = self.playing_item().is_some_and(|n| self.shuts(self.playlist.item(n).group, self.playlist.item(n).section));
+                let shut = self.playing.as_ref().is_some_and(|p| !self.lib.is_key_open(&p.key));
                 if self.must_unlock() || shut {
                     self.close_player();
                 }
@@ -1153,6 +1153,10 @@ impl App {
     }
 
     fn play_item(&mut self, n: usize, start: Start) {
+        // Wherever the wish came from: a reminder, the channel before, or the next one.
+        if !self.is_open(Row::Item(n)) {
+            return self.ask(mine::Ask::Unlock(Some(Box::new(Act::PlayItem(n, start)))));
+        }
         let i = self.playlist.item(n);
         let (title, url) = (self.name_of(n), i.url.to_string());
         self.play(data::key(&self.account.id, i.url), title, i.is_live(), Source::Link(url), start);

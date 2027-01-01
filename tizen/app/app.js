@@ -803,7 +803,8 @@
     // Another page takes the place of the picture.
     if (Player.isOpen && (what === 'opened' || what === 'settings' || what === 'anew' || what === 'signin')) Player.close();
     if (what === 'lists' || what === 'settings') share(5000);
-    if (what === 'lists') update(function () { return n; });
+    if (what === 'shut' && playing()) Player.close();
+    if (what === 'lists' || what === 'shut') update(function () { return n; });
     else if (what === 'play' || what === 'begin') Core.ask('play', n, what === 'begin').then(function (s) { play(s, true); });
     else if (what === 'opened') update(function () { return n; }, function () { focus(list); if (!list.count) askEpisodes(); });
     else if (what === 'settings') { var at = list.at; colour().then(function () { openSettings(at); }); }
@@ -1759,7 +1760,15 @@
     Safe.now();
     setTimeout(function () { try { tizen.application.getCurrentApplication().exit(); } catch (e) { unhint(); } }, 300);
   }
-  document.addEventListener('visibilitychange', function () { if (document.hidden) { rest(); Safe.now(); } else if (built) { status(); share(1000); } });
+  document.addEventListener('visibilitychange', function () { 
+    if (!document.hidden) return built ? (status(), share(1000)) : undefined;
+    rest();
+    // What is locked waits for the PIN again, and does not go on playing when the user comes back.
+    if (built) Core.ask('lock').then(function (shut) {
+      if (shut && playing()) Player.close(); else if (!playing() && !menu) update(here);
+    });
+    Safe.now();
+  });
 
   function read(name, then) {
     var x = new XMLHttpRequest();

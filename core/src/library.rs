@@ -218,6 +218,9 @@ impl Library {
         let regrouped = list.is_none();
         self.remember_episodes();
         let named = if regrouped { vec![] } else { self.named() };
+        if let Some(new) = &list {
+            self.follow_renamed_groups(new);
+        }
         match list {
             Some(list) => {
                 crate::net::call_itself_in(&self.account, &list);
@@ -496,11 +499,9 @@ impl Library {
     }
     /// A programme that begins within a minute, or has just begun. It is told once.
     pub fn take_reminder(&mut self, now: i64) -> Option<Reminder> {
-        let first = self.of_mine(|p| p.reminders.first().map(|r| r.start))?;
-        if first > now + 60 {
-            return None;
-        }
-        let due = self.own_picks().reminders.remove(0);
+        // One of a locked channel would tell its name and lead to it. It waits for the PIN.
+        let first = self.of_mine(|p| p.reminders.iter().take_while(|r| r.start <= now + 60).position(|r| r.start < now - 900 || self.is_key_open(&r.key)))?;
+        let due = self.own_picks().reminders.remove(first);
         self.save_picks();
         // One from while the app was closed is of no use any more.
         if due.start < now - 900 { self.take_reminder(now) } else { Some(due) }
@@ -531,7 +532,7 @@ impl Library {
     /// How to play a programme that has been on, from this many milliseconds in.
     pub fn replay(&self, item: usize, title: &str, start: i64, stop: i64, at: i64) -> Option<Replay> {
         let key = past::key(&self.key_of(Row::Item(item)), start, stop)?;
-        if !self.can_replay(item, start, now()) {
+        if !self.is_open(Row::Item(item)) || !self.can_replay(item, start, now()) {
             return None;
         }
         // What is still on has nothing yet after the live moment.
@@ -965,6 +966,49 @@ impl Library {
         }
         found.sort_by_key(|f| f.0);
         found.into_iter().map(|(_, n)| n).collect()
+    }
+
+    /// A provider that gives a locked or hidden category another name, or splits it, must not open it. So what
+    /// has come from it is shut too. The old name stays, because it may come back.
+    fn follow_renamed_groups(&mut self, new: &Playlist) {
+        const SAMPLE: usize = 200;
+        let old = &self.playlist;
+        let there = |list: &Playlist, name: &str| list.groups.iter().position(|g| g.name == name);
+        let Some(picks) = self.picks.0.get(&self.account.id) else { return };
+        let lost: Vec<(String, usize)> = picks.locked.union(&picks.hidden).filter(|n| there(new, n).is_none()).filter_map(|n| Some((n.clone(), there(old, n)?))).collect();
+        if lost.is_empty() || new.len() == 0 {
+            return;
+        }
+        let mut from: HashMap<String, usize> = HashMap::new();
+        let mut taken = vec![0; lost.len()];
+        for i in old.items() {
+            if let Some(n) = lost.iter().position(|l| l.1 == i.group).filter(|n| taken[*n] < SAMPLE) {
+                from.insert(data::key("", i.url), n);
+                taken[n] += 1;
+            }
+        }
+        let mut came: HashMap<(usize, usize), usize> = HashMap::new();
+        for i in new.items() {
+            if let Some(n) = from.get(&data::key("", i.url)) {
+                *came.entry((*n, i.group)).or_default() += 1;
+            }
+        }
+        // One that was there before has its own lock, or none, by the user's choice.
+        let heirs: Vec<(String, String)> = came.into_iter().filter(|((n, g), count)| count * 10 >= taken[*n] && there(old, &new.groups[*g].name).is_none()).map(|((n, g), _)| (lost[n].0.clone(), new.groups[g].name.clone())).collect();
+        if heirs.is_empty() {
+            return;
+        }
+        let p = self.own_picks();
+        for (old, new) in heirs {
+            for (names, parts) in [(&mut p.locked, &mut p.locked_in), (&mut p.hidden, &mut p.hidden_in)] {
+                if names.contains(&old) && names.insert(new.clone())
+                    && let Some(where_to) = parts.get(&old).cloned()
+                {
+                    parts.insert(new.clone(), where_to);
+                }
+            }
+        }
+        self.save_picks();
     }
 
     /// Hides categories that the provider has added, if the user wants that.
@@ -1764,14 +1808,15 @@ impl Library {
     /// The episode after or before a title, whatever the list shows.
     pub fn beside(&self, item: usize, forward: bool) -> Option<usize> {
         let show = &self.playlist.shows[self.playlist.show_of(item)?];
+        let open = |n: &usize| self.is_open(Row::Item(*n));
         if forward {
-            return show.after(item);
+            return std::iter::successors(show.after(item), |n| show.after(*n)).find(open);
         }
         let at = show.episodes.iter().position(|e| e.item as usize == item)?;
         let place = |n: usize| (show.episodes[n].season, show.episodes[n].number);
         // The first copy of the episode before it.
-        let before = (0..at).rev().find(|n| place(*n) != place(at))?;
-        show.episodes.iter().position(|e| (e.season, e.number) == place(before)).map(|n| show.episodes[n].item as usize)
+        let before = (0..at).rev().find(|n| place(*n) != place(at) && open(&(show.episodes[*n].item as usize)))?;
+        show.episodes.iter().position(|e| (e.season, e.number) == place(before) && open(&(e.item as usize))).map(|n| show.episodes[n].item as usize)
     }
 
     /// What to ask about a title. An episode is asked about as its series.
@@ -2038,13 +2083,16 @@ impl Library {
         if only {
             self.rows.clear();
         }
-        if found.is_empty() {
+        let kinds = |all: &[Row]| Section::PARTS.into_iter().filter(|p| all.iter().any(|r| self.section_of(*r) == *p)).count();
+        // A search in everything says what each title is, also when no programme was found.
+        if found.is_empty() && (!matches!(self.view, View::All | View::Group(_)) || kinds(&self.rows) < 2) {
             return;
         }
         let on = found.partition_point(|f| f.start <= now);
         let live = |r: &Row| matches!(r, Row::Item(n) if self.playlist.item(*n).is_live());
         let (channels, rest): (Vec<Row>, Vec<Row>) = std::mem::take(&mut self.rows).into_iter().partition(live);
-        let parts = [("Channels", channels), ("On now", (0..on).map(Row::Aired).collect()), ("Coming up", (on..found.len()).map(Row::Aired).collect()), ("Movies and series", rest)];
+        let (series, movies): (Vec<Row>, Vec<Row>) = rest.into_iter().partition(|r| self.section_of(*r) == Section::Series);
+        let parts = [("Channels", channels), ("On now", (0..on).map(Row::Aired).collect()), ("Coming up", (on..found.len()).map(Row::Aired).collect()), ("Movies", movies), ("Series", series)];
         self.rows = parts.into_iter().filter(|p| !p.1.is_empty()).flat_map(|(name, rows)| std::iter::once(Row::Heading(name)).chain(rows)).collect();
         self.found = vec![None; self.rows.len()];
         self.aired = found;
@@ -2106,7 +2154,8 @@ impl Library {
             View::Favourites => self.favourites.iter().copied().chain(self.followed.iter().map(|n| Row::Item(*n))).filter(|r| self.part.has(self.section_of(*r)) && data::has_words(&self.title_of(*r).to_lowercase(), &words)).collect(),
             View::Show(s) => {
                 let show = &self.playlist.shows[*s];
-                let fits = |e: &&shows::Episode| words.is_empty() || data::has_words(&self.playlist.item(e.item as usize).title.to_lowercase(), &words);
+                // A series can have episodes from several categories, and one of those may be locked.
+                let fits = |e: &&shows::Episode| self.is_open(Row::Item(e.item as usize)) && (words.is_empty() || data::has_words(&self.playlist.item(e.item as usize).title.to_lowercase(), &words));
                 let several = show.seasons().len() > 1;
                 let found: Vec<&shows::Episode> = show.episodes.iter().filter(fits).collect();
                 let part = |p: &[&shows::Episode]| several.then_some(Row::Season(p[0].season)).into_iter().chain(p.iter().map(|e| Row::Item(e.item as usize))).collect::<Vec<_>>();
@@ -2163,7 +2212,13 @@ impl Library {
             }
             self.found = found;
             if self.closed() {
-                let open: Vec<bool> = self.found.iter().map(|f| f.is_none_or(|n| self.is_open(Row::Item(n)))).collect();
+                let key = |r: &Row| match r {
+                    Row::File(n) => &*self.downloads.files[*n].key,
+                    Row::Rec(n) => &*self.recordings[*n].channel,
+                    Row::Plan(n) => &*self.plans[*n].channel,
+                    _ => "",
+                };
+                let open: Vec<bool> = self.rows.iter().zip(&self.found).map(|(r, f)| f.map_or_else(|| !self.has_locks(key(r)), |n| self.is_open(Row::Item(n)))).collect();
                 let (mut a, mut b) = (open.iter(), open.iter());
                 self.rows.retain(|_| *a.next().unwrap_or(&true));
                 self.found.retain(|_| *b.next().unwrap_or(&true));
@@ -2231,10 +2286,18 @@ impl Library {
         self.going.clear();
         let keys: HashMap<&str, usize> = self.own_history().filter(|(_, e)| !e.marked()).map(|(n, e)| (e.key.as_str(), n)).collect();
         let mut items = HashMap::new();
+        // The channels of programmes of the past that may be shown while the PIN is missing.
+        let closed = self.closed();
+        let past: HashSet<String> = if closed { keys.keys().filter_map(|k| past::read_key(k)).map(|k| k.0).collect() } else { HashSet::new() };
+        let mut open = HashSet::new();
         if !keys.is_empty() {
             for (n, i) in self.playlist.items().enumerate() {
-                if let Some(e) = keys.get(data::key(&self.account.id, i.url).as_str()) {
+                let key = data::key(&self.account.id, i.url);
+                if let Some(e) = keys.get(key.as_str()) {
                     items.insert(*e, n);
+                }
+                if past.contains(&key) && self.is_open(Row::Item(n)) {
+                    open.insert(key);
                 }
             }
         }
@@ -2290,7 +2353,12 @@ impl Library {
                 add(s, e.last, &mut rows, &mut found);
                 continue;
             }
-            if !item.is_none_or(|i| self.is_open(Row::Item(i))) || !data::has_words(&e.title.to_lowercase(), words) || left(&self.key_of(row), e.last) {
+            let shut = closed && match (item, past::read_key(&e.key)) {
+                (Some(i), _) => !self.is_open(Row::Item(i)),
+                (_, Some((channel, ..))) => !open.contains(&channel),
+                _ => self.has_locks(&e.key),
+            };
+            if shut || !data::has_words(&e.title.to_lowercase(), words) || left(&self.key_of(row), e.last) {
                 continue;
             }
             // Only looked into, so there is nothing to go on with.
@@ -2317,8 +2385,22 @@ impl Library {
         self.save_picks();
     }
 
-    /// Whether a title may be shown without the PIN.
-    fn is_open(&self, row: Row) -> bool {
+    /// The same for whatever a key of the history stands for: a title, a programme of the past, or a recording.
+    /// What is no longer in the playlist can't be told apart, so it waits for the PIN too if that playlist has locks.
+    pub fn is_key_open(&self, key: &str) -> bool {
+        if !self.closed() {
+            return true;
+        }
+        let of = past::read_key(key).map(|k| k.0).or_else(|| self.recorder.get(key).map(|r| r.channel)).unwrap_or_else(|| key.to_string());
+        self.find(&of).map_or_else(|| !self.has_locks(&of), |n| self.is_open(Row::Item(n)))
+    }
+    /// Whether the playlist that a key belongs to has locked categories.
+    fn has_locks(&self, key: &str) -> bool {
+        self.picks.0.get(key.split('/').next().unwrap_or_default()).is_some_and(|p| !p.locked.is_empty())
+    }
+
+    /// Whether a title may be shown and played without the PIN. Everything that plays asks this.
+    pub fn is_open(&self, row: Row) -> bool {
         match row {
             Row::Item(n) => !self.shuts(self.playlist.item(n).group, self.playlist.item(n).section),
             Row::Show(n) => !self.shuts(self.playlist.shows[n].group, Section::Series),

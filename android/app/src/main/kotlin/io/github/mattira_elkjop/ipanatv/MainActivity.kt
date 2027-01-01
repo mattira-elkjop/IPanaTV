@@ -1846,6 +1846,7 @@ class MainActivity : Activity(), Around {
         followPlans()
         when (what) {
             LISTS -> update { row }
+            SHUT -> { closePlayer(false); update { row } }
             PLAY, PLAY_FROM_START -> { picked = true; later({ Core.play(row, what == PLAY_FROM_START) }) { play(it, true) } }
             OPENED -> update({ list.requestFocus(); if (list.count == 0) askEpisodes() }) { row }
             // Colours reach everything on screen.

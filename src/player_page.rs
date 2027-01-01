@@ -1257,7 +1257,7 @@ impl App {
         let (mut stop, mut download, mut to_live, mut buffer, mut lighter) = (false, false, false, None, None);
         if slow {
             if p.lighter.is_none() {
-                p.lighter = Some(data::lighter(&self.lib.playlist, &self.lib.account.id, &p.key));
+                p.lighter = Some(data::lighter(&self.lib.playlist, &self.lib.account.id, &p.key).into_iter().filter(|(key, ..)| self.lib.is_key_open(key)).collect());
             }
             ui.add(Label::new(RichText::new(notice).color(look.alert)).wrap());
             // What can be done about it, each as a button that does it.

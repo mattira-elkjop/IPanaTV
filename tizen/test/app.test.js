@@ -447,6 +447,17 @@ test('a locked category has a closed lock, and an open one once the PIN was ente
   await pin('2468');
   await is('Lone 3|lockOpen');
   await see('Lone 1');
+  // Leaving the app shuts it again.
+  const away = (yes) => page.run('Object.defineProperty(document,"hidden",{value:' + yes + ',configurable:true});document.dispatchEvent(new Event("visibilitychange"));0');
+  await away(true);
+  await away(false);
+  await is('Lone|lock');
+  if (/Lone 1/.test(await text())) throw new Error('its titles are still there');
+  for (let n = 0; n < 3 && !(await page.run('!!document.querySelector("#side .on.focus")')); n++) await key(LEFT);
+  for (let n = 0; n < 9 && !(await chosen()).includes('Lone'); n++) await key(DOWN);
+  await key(OK);
+  await pin('2468');
+  await see('Lone 1');
   for (let n = 0; n < 3 && !(await page.run('!!document.querySelector("#side .on.focus")')); n++) await key(LEFT);
   await pick('Remove PIN lock');
   await is('Lone 3|none');

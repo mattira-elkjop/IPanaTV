@@ -355,6 +355,8 @@ pub struct Typed(Asked);
 pub enum Then {
     /// Draw the lists anew, with this row chosen.
     Lists(usize),
+    /// The same, and what plays ends, because its category was locked.
+    Shut(usize),
     /// Show the next menu.
     Menu,
     Play(usize, bool),
@@ -1794,7 +1796,19 @@ impl Tv {
             self.note = "That title is no longer in your playlist.".into();
             return None;
         };
+        if !self.may_play(n) {
+            return None;
+        }
         Some(self.play_item(n, row, begin))
+    }
+
+    /// Nothing leads to a locked title without the PIN, wherever the wish came from.
+    fn may_play(&mut self, n: usize) -> bool {
+        let open = self.lib.is_open(Row::Item(n));
+        if !open {
+            self.note = "That category is locked. Open it and enter the PIN".into();
+        }
+        open
     }
 
     /// `row` is where it is in the list, or beyond that if it is not there.
@@ -1845,7 +1859,7 @@ impl Tv {
 
     /// Copies of a channel that need less: key and quality.
     pub fn lighter(&self, key: &str) -> Vec<(String, String)> {
-        data::lighter(&self.lib.playlist, &self.lib.account.id, key).into_iter().map(|(key, name, _)| (key, name)).collect()
+        data::lighter(&self.lib.playlist, &self.lib.account.id, key).into_iter().filter(|(key, ..)| self.lib.is_key_open(key)).map(|(key, name, _)| (key, name)).collect()
     }
 
     /// The place in the list of the channel with this number, and its name.
@@ -1861,7 +1875,7 @@ impl Tv {
     }
 
     fn play_key(&mut self, n: Option<usize>) -> Option<Play> {
-        let n = n?;
+        let n = n.filter(|n| self.may_play(*n))?;
         if let Some(asks) = self.asks(&self.lib.key_of(Row::Item(n)), Deed::Channel(n)) {
             return Some(asks);
         }
@@ -2036,12 +2050,13 @@ impl Tv {
         self.asked = Some(Asked::Unlock(Box::new(Deed::Nothing)));
     }
 
-    /// Shuts what is locked, because the user has left the app.
-    pub fn lock(&mut self) {
+    /// Shuts what is locked, because the user wants it or has left the app. True if what plays is among it.
+    pub fn lock(&mut self) -> bool {
         if self.lib.has_pin() && self.lib.unlocked {
             self.lib.lock();
             self.update();
         }
+        self.playing.as_ref().is_some_and(|k| !self.lib.is_key_open(k))
     }
 
     /// Whether the open category waits for the PIN.
@@ -2756,8 +2771,11 @@ impl Tv {
                 self.note = if self.lib.is_locked(&name) { format!("{name} is locked when you close the app or choose Lock now") } else { String::new() };
             }
             Deed::LockNow => {
-                self.lib.lock();
+                let shut = self.lock();
                 self.note.clear();
+                if shut {
+                    return Then::Shut(self.row_of(&key).unwrap_or(0));
+                }
             }
             Deed::RemovePin => {
                 self.lib.set_pin("");
@@ -2780,6 +2798,10 @@ impl Tv {
                 }
             }
             Deed::Remind(item, title, start) => self.lib.toggle_reminder(item, &title, start),
+            Deed::Channel(item) | Deed::Go(item) if !self.lib.is_open(Row::Item(item)) => {
+                self.asked = Some(Asked::Unlock(Box::new(Deed::Channel(item))));
+                return Then::Ask;
+            }
             Deed::Channel(item) | Deed::Go(item) => {
                 let play = self.play_key(Some(item));
                 if play.as_ref().is_some_and(|p| p.url.is_empty()) {

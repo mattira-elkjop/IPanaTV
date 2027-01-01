@@ -970,3 +970,90 @@ pub fn locks_between_devices(dir: &std::path::Path) {
     tv.arrange();
     assert_eq!((locked(&tv), hidden(&tv)), ([false; 3], [false, false, true]));
 }
+
+/// Every way to a title that does not go through its category: none may show or play what is locked.
+pub fn nothing_leads_round_a_lock() {
+    afresh();
+    let account = Account { link: "http://h.test".into(), user: "u".into(), password: "p".into(), ..Account::new(Kind::Xtream) };
+    let channel = |n: u32, name: &str, group: &str| format!("#EXTINF:-1 tvg-id=\"c{n}\" group-title=\"{group}\",{name}\nhttp://h.test/live/u/p/{n}.ts\n");
+    let text = ["#EXTM3U\n".to_string(), channel(1, "Plain FHD", "Open"), channel(2, "Secret One", "Shut"), channel(3, "Plain SD", "Shut"),
+        "#EXTINF:-1 group-title=\"Shut\",Secret Film (2020)\nhttp://h.test/movie/u/p/4.mkv\n#EXTINF:-1 group-title=\"Open\",Open Film (2021)\nhttp://h.test/movie/u/p/5.mkv\n".into()].concat();
+    let mut tv = Tv::default();
+    tv.use_account(account, data::parse_playlist(text));
+    tv.go(Place::Live);
+    let key = |tv: &Tv, n: usize| tv.lib.key_of(Row::Item(n));
+    let (plain, secret, film) = (key(&tv, 0), key(&tv, 1), key(&tv, 3));
+    let t = crate::now() / 60 * 60;
+    tv.take_guide(guide_of(&[("c2", t - 7200, t - 3600, "Secret Past"), ("c2", t - 600, t + 600, "Secret Now"), ("c2", t + 30, t + 900, "Secret Soon")]));
+    tv.lib.kept.days.extend([(1, 2), (2, 2)]);
+    tv.lib.set_pin("2468");
+    for part in [Section::Live, Section::Movies] {
+        tv.lib.settings.section = part;
+        tv.lib.toggle_lock("Shut");
+    }
+    // While it is open, the user watches and saves things from it.
+    assert_eq!(tv.lighter(&plain).len(), 1);
+    let past = tv.lib.replay(1, "Secret Past", t - 7200, t - 3600, 0).unwrap().key;
+    for (k, title) in [(&past, "Secret One: Secret Past"), (&film, "Secret Film"), (&format!("{}/movie/9", tv.lib.account.id), "Secret Gone")] {
+        tv.record(k, title, false, 300_000, 3_600_000);
+    }
+    tv.lib.toggle_next(3);
+    tv.lib.toggle_favourite(&secret, "Secret One");
+    tv.lib.add_folder("Mine", Section::Live);
+    tv.lib.toggle_in_folder("Mine", &secret, "Secret One");
+    tv.lib.toggle_reminder(1, "Secret Soon", t + 30);
+    tv.lib.toggle_reminder(0, "Plain Soon", t + 40);
+    assert!(tv.play_channel(&secret).is_some() && tv.play_channel(&plain).is_some());
+    assert!(tv.last_channel().is_some_and(|p| p.key == secret));
+    // What plays is part of it, so the app has to end it.
+    assert!(tv.lock());
+
+    assert!(tv.last_channel().is_none_or(|p| p.key != secret), "the channel before");
+    assert!(tv.play_channel(&secret).is_none() && tv.play_channel(&plain).is_some());
+    assert!(!tv.lock(), "what plays now is open");
+    assert!(tv.last_channel().is_none(), "the channel before, the other way");
+    assert!(tv.lighter(&plain).is_empty(), "a lighter copy in the locked category");
+    assert!(tv.lib.replay(1, "", t - 7200, t - 3600, 0).is_none() && tv.lib.replay_key(&past, "", 0).is_none(), "a programme of the past");
+    assert_eq!([&plain, &secret, &past, &film].map(|k| tv.lib.is_key_open(k)), [true, false, false, false]);
+    assert_eq!(tv.reminder().map(|r| r.title), Some("Plain Soon".into()), "a reminder would tell its name");
+    assert!(tv.reminder().is_none());
+    // No list, no search, and no number tells of it.
+    for place in [Place::Search, Place::Live, Place::Movies] {
+        tv.go(place);
+        for n in 0..tv.side().len() {
+            tv.choose_side(n);
+            for words in ["", "secret", "plain", "film"] {
+                tv.search(words);
+                let shown: Vec<String> = (0..tv.lib.rows.len()).filter_map(|r| tv.line(r)).map(|l| format!("{} {:?}", l.title, l.text)).collect();
+                assert!(!shown.iter().any(|t| t.contains("Secret") || t.contains("Plain SD")), "{place:?} {n} {words}: {shown:?}");
+            }
+            tv.search("");
+        }
+    }
+    // With the PIN all of it is there again, and the reminder has waited.
+    assert!(tv.lib.unlock("2468"));
+    assert_eq!(tv.reminder().map(|r| r.title), Some("Secret Soon".into()));
+    assert!(tv.lib.replay_key(&past, "", 0).is_some() && tv.play_channel(&secret).is_some());
+}
+
+/// A provider that renames a locked category, or splits it, does not open it.
+pub fn a_lock_follows_a_renamed_category() {
+    afresh();
+    let list = |groups: [&str; 4]| data::parse_playlist(groups.iter().enumerate().map(|(n, g)| format!("#EXTINF:-1 group-title=\"{g}\",Film {n} (2020)\nhttp://h.test/movie/u/p/{n}.mkv\n")).collect());
+    let mut lib = same_names("a");
+    lib.take(Some(list(["Late", "Late", "Day", "Day"])));
+    lib.settings.section = Section::Movies;
+    lib.set_pin("2468");
+    lib.toggle_lock("Late");
+    lib.lock();
+    let shut = |lib: &Library| lib.playlist.groups.iter().enumerate().filter(|(n, g)| g.count(Section::Movies) > 0 && lib.shuts(*n, Section::Movies)).map(|(_, g)| g.name.clone()).collect::<Vec<_>>();
+    lib.take(Some(list(["Late night", "Late movies", "Day", "Day"])));
+    let mut both = shut(&lib);
+    both.sort();
+    assert_eq!(both, ["Late movies", "Late night"]);
+    // Titles that move to a category which was open before are the provider's choice, and it stays open.
+    lib.take(Some(list(["Day", "Late movies", "Day", "Day"])));
+    assert_eq!(shut(&lib), ["Late movies"]);
+    lib.take(Some(list(["Late", "Late", "Day", "Day"])));
+    assert_eq!(shut(&lib), ["Late"], "the old name is still locked");
+}

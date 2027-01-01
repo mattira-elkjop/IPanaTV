@@ -186,6 +186,7 @@ const val BACKUP = 12
 const val RESTORE = 13
 const val RECORD = 14
 const val VISIT = 15
+const val SHUT = 16
 
 /** What `Core.ask` makes ready to ask for. */
 const val ASK_PIN = 0

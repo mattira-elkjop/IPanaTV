@@ -363,6 +363,8 @@ fn storage_is_encrypted() {
     newer::next_between_devices(&dir);
     newer::a_tv_key_goes_along(&dir);
     newer::each_part_has_locks_of_its_own();
+    newer::nothing_leads_round_a_lock();
+    newer::a_lock_follows_a_renamed_category();
     newer::locks_between_devices(&dir);
     newer::series_without_a_playlist_file();
     newer::ages_and_scores_are_asked_for();
@@ -1731,7 +1733,9 @@ fn a_tv_searches_guides_and_goes_on() {
     tv.go(Place::Search);
     assert_eq!((tv.place(), tv.lib.rows.len(), tv.side().len()), (Place::Search, 0, 5));
     tv.search("a");
-    assert_eq!(titles(&mut tv).len(), 6);
+    // Everything says what each title is, also without a TV guide.
+    let all = titles(&mut tv);
+    assert_eq!((all.len(), tv.headings().into_iter().map(|r| all[r].as_str()).collect::<Vec<_>>()), (9, vec!["Channels", "Movies", "Series"]));
     tv.choose_side(3);
     assert_eq!((titles(&mut tv), tv.side_at(0)), (vec!["A Film (2020)".to_string()], 3));
     tv.choose_side(0);
@@ -2595,7 +2599,8 @@ fn channels_as_the_user_wants_them() {
     let all = |lib: &mut Library| [View::All, View::Group("News 0".into()), View::Favourites, View::Continue].map(|v| count(lib, v));
     assert_eq!(all(&mut lib), [5, 2, 1, 2]);
     lib.lock();
-    assert_eq!(all(&mut lib), [3, 0, 0, 1]);
+    // The film that the provider has no more may have been in there, so it waits for the PIN too.
+    assert_eq!(all(&mut lib), [3, 0, 0, 0]);
     assert_eq!((found(&lib, "ten").len(), lib.is_shut("News 0"), lib.is_shut("News 1")), (0, true, false));
     assert!(!lib.unlock("1234") && lib.unlock("2580"));
     assert_eq!(all(&mut lib), [5, 2, 1, 2]);
