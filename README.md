@@ -103,7 +103,8 @@ You can check that a file is the one published here: its SHA-256 checksum is sho
 - Text and buttons in the size you want
 - Start with the channel that you watched last, if you like
 - Favourites as the first category of live, movies and series, categories of your own, and the provider's in your own order or hidden
-- A PIN for chosen categories or the whole app, and a private mode without history
+- A PIN for chosen categories or the whole app, with a lock that shows what is open, and a private mode without history
+- Live TV, movies and series each have categories, locks and hidden categories of their own
 - The same history and favourites on several devices, through your Google Drive or a folder that you share between them. That is your backup too, with restore points from the last days and months. Or save it all to an encrypted file
 - A larger buffer for a channel that keeps stopping, until you change the channel
 - Speed check, other versions of a title, and downloads that start playing as soon as they can be watched without stops

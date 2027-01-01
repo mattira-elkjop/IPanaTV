@@ -2755,7 +2755,10 @@ impl Tv {
                 self.lib.toggle_lock(&name);
                 self.note = if self.lib.is_locked(&name) { format!("{name} is locked when you close the app or choose Lock now") } else { String::new() };
             }
-            Deed::LockNow => self.lib.lock(),
+            Deed::LockNow => {
+                self.lib.lock();
+                self.note.clear();
+            }
             Deed::RemovePin => {
                 self.lib.set_pin("");
                 self.update();

@@ -1137,6 +1137,7 @@ impl App {
             }
             Act::LockNow => {
                 self.lib.lock();
+                self.status.clear();
                 let shut = self.playing_item().is_some_and(|n| self.shuts(self.playlist.item(n).group, self.playlist.item(n).section));
                 if self.must_unlock() || shut {
                     self.close_player();
