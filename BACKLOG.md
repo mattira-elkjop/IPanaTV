@@ -86,7 +86,7 @@ In this order:
 2. **Trial on real devices**, above all the slowest, such as a Chromecast with Google TV: a small APK that opens a playlist and plays a channel, to settle speed, memory and the engine before any screens are made
 3. **TV screens** for a remote control, then the phone layout. In steps, with a version to try after each:
    - Built: lists and covers, series with all seasons, the menu when OK is held, favourites, watch history, resuming, search, TV guide, descriptions, sorting and filters, names for series without one, settings with the size of everything, categories sorted by the app or by hand, and updates inside the app. The player has the choice of sound and subtitles, skip intro, next episode, sleep timer and the list of channels over the picture
-   - Next: the owner has not missed VLC and would drop it. It is about 22 of the 27 MB of the app. Before that, find out what only VLC plays (Dolby and DTS sound on devices that can't decode it, moving sound and subtitles in time) and whether Media3 can get it another way
+   - Next: look at what About says of VLC after some weeks (1.28.1 counts it). The owner has not missed VLC and would drop it. It is about 22 of the 27 MB of the app. Before that, find out what only VLC plays (Dolby and DTS sound on devices that can't decode it, moving sound and subtitles in time) and whether Media3 can get it another way
 4. **Moving history and favourites** between devices with the backup file (built)
 
 Keeping the two apps in step:
