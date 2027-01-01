@@ -278,15 +278,12 @@ def test_larger_buffer_sound():
 
 def held(seconds=1.5):
     """Holds OK on a real key, as a finger does. `input --longpress` marks the key itself, which a remote control may not."""
-    node = None
-    for line in sh('getevent -pl').splitlines():
-        if line.startswith('add device'):
-            node = line.split()[-1]
-        elif 'KEY_ENTER' in line:
-            break
-    else:
-        raise AssertionError('no device with an OK key')
-    sh(f'sendevent {node} 1 28 1; sendevent {node} 0 0 0; sleep {seconds}; sendevent {node} 1 28 0; sendevent {node} 0 0 0')
+    # Through the emulator itself: a newer Android lets no shell write to its keys.
+    down = adb('emu', 'event', 'send', 'EV_KEY:KEY_ENTER:1', 'EV_SYN:0:0')
+    time.sleep(seconds)
+    during = look()
+    up = adb('emu', 'event', 'send', 'EV_KEY:KEY_ENTER:0', 'EV_SYN:0:0')
+    say(f'the key: {(down + up).decode(errors="replace").split()}, menu while it was down: {"Sleep timer" in during}')
     time.sleep(1)
 
 
@@ -298,7 +295,8 @@ def test_held_ok():
     see('Sound and subtitle delay')
     keys(BACK, wait=1)
     # Only the press, which nothing repeats or marks.
-    if '--duration' in sh('input 2>&1; true'):
+    usage = sh('input 2>&1; true')
+    if '--duration' in usage:
         sh(f'input keyevent --duration 1500 {OK}')
         time.sleep(1)
         see('Sleep timer')
