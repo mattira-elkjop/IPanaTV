@@ -276,32 +276,24 @@ def test_larger_buffer_sound():
     assert len(requests('/live/u/p/3.ts')) == 1, 'it connected again'
 
 
-def held(seconds=1.5):
-    """Holds OK on a real key, as a finger does. `input --longpress` marks the key itself, which a remote control may not."""
-    # Through the emulator itself: a newer Android lets no shell write to its keys.
-    down = adb('emu', 'event', 'send', 'EV_KEY:KEY_ENTER:1', 'EV_SYN:0:0')
-    time.sleep(seconds)
-    during = look()
-    up = adb('emu', 'event', 'send', 'EV_KEY:KEY_ENTER:0', 'EV_SYN:0:0')
-    say(f'the key: {(down + up).decode(errors="replace").split()}, menu while it was down: {"Sleep timer" in during}')
-    time.sleep(1)
-
-
 def test_held_ok():
+    """With a remote control that tells only when OK goes down and up. Others repeat and mark it, as `hold` does."""
     channel(1)
     plays()
-    held()
-    see('Sleep timer')
+    sh(f'dumpsys activity provider {APP}/.Told hold=1500')
+    see('Sleep timer', 5)
+    see('Sound and subtitle delay')
+    # Letting go of it chooses nothing in the menu.
+    time.sleep(2)
     see('Sound and subtitle delay')
     keys(BACK, wait=1)
-    # Only the press, which nothing repeats or marks.
-    usage = sh('input 2>&1; true')
-    if '--duration' in usage:
-        sh(f'input keyevent --duration 1500 {OK}')
-        time.sleep(1)
-        see('Sleep timer')
-        say('also without repeats')
-        keys(BACK, wait=1)
+    hold(OK)
+    see('Sleep timer', 5)
+    keys(BACK, wait=1)
+    # A short press is still one.
+    sh(f'dumpsys activity provider {APP}/.Told hold=100')
+    see('Hold OK for sound', 5)
+    assert 'Sleep timer' not in look(), 'a short press opened the menu'
     plays()
 
 

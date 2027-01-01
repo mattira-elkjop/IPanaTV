@@ -13,6 +13,8 @@ import android.graphics.PorterDuff
 import android.graphics.Rect
 import android.graphics.RectF
 import android.net.Uri
+import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
@@ -26,9 +28,19 @@ import java.io.PrintWriter
  *  Every view draws once more, on a canvas that notes the texts and forgets those that are painted over. */
 class Told : ContentProvider() {
     override fun dump(fd: FileDescriptor?, out: PrintWriter, args: Array<out String>?) {
+        args?.firstOrNull { it.startsWith("hold=") }?.let { hold(it.drop(5).toLong()) }
         // Android asks on the thread of the views.
         out.println(try { tell() } catch (e: Exception) { "TOLD wrong: $e ${e.stackTrace.take(4)}" })
         out.println("TOLD end")
+    }
+
+    /** Holds OK as a remote control does that neither repeats nor marks a key that is held. */
+    private fun hold(ms: Long) {
+        val root = roots().last { it.isShown }
+        val begun = SystemClock.uptimeMillis()
+        fun key(action: Int) = root.dispatchKeyEvent(KeyEvent(begun, SystemClock.uptimeMillis(), action, KeyEvent.KEYCODE_DPAD_CENTER, 0))
+        key(KeyEvent.ACTION_DOWN)
+        root.postDelayed({ key(KeyEvent.ACTION_UP) }, ms)
     }
 
     private fun tell(): String {
