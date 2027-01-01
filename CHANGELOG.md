@@ -1,5 +1,13 @@
 # Changes
 
+## 1.34.0
+
+On TVs, while something plays over the whole screen:
+- **Holding OK shows one row of buttons** under the picture: Subtitles, Sound, Favourite, Record, From start, Picture, Sleep timer and More on a channel. Films and episodes have Speed and the next episode there too. Each button tells how it is set now
+- **Choices open above their button.** Back or Left leads to the buttons again, with the same one chosen
+- **More** has everything else in a few lines, with the settings of the channel together in **Channel settings**. It is one press to the left of the first button
+- The same buttons come with Down in a film. In the lists, holding OK works as before
+
 ## 1.33.0
 
 On all devices:

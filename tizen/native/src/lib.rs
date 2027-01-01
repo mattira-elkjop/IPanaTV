@@ -87,7 +87,7 @@ fn then(what: Option<Then>) -> String {
 }
 
 fn menu(offers: &[Offer]) -> String {
-    offers.iter().map(|o| fields([&o.name, yes(matches!(o.what, Deed::More(_)))])).collect::<Vec<_>>().join(NEXT)
+    offers.iter().map(|o| fields([&o.name, yes(matches!(o.what, Deed::More(_))), o.button()])).collect::<Vec<_>>().join(NEXT)
 }
 
 fn play(tv: &Tv, p: Option<Play>) -> String {
@@ -297,6 +297,11 @@ fn answer(app: &mut App, what: &str, with: &[&str]) -> String {
             }
         }
         "more" => menu(tv.menu()),
+        "buttons" => {
+            let r = tv.meant(row(0), word(1));
+            tv.buttons(r).iter().map(|(kind, name)| fields([kind, name])).collect::<Vec<_>>().join(NEXT)
+        }
+        "pressButton" => { let r = tv.meant(row(0), word(1)); then(Some(tv.press_button(r, word(2)))) }
         "choose" => then(Some(tv.choose(row(0), row(1)))),
         "play" => { let p = tv.play(row(0), word(1) == "1"); play(tv, p) }
         "ready" => { let p = tv.ready(); play(tv, p) }

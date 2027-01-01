@@ -47,6 +47,11 @@ interface Around {
     /** The list over the picture. */
     fun channels()
     fun choose(name: String, all: List<Entry>)
+    /** What the core has for the buttons below the picture: which one, and its name with how it is now. */
+    fun buttons(play: Play, then: (Map<String, String>) -> Unit)
+    fun pressButton(play: Play, button: String, name: String)
+    /** Something is being chosen over the picture. */
+    val asking: Boolean
     /** Remembers a language for the sound or the subtitles. */
     fun prefer(subtitles: Boolean, language: String)
     fun onNow(play: Play, then: (About) -> Unit)
@@ -82,6 +87,9 @@ interface Around {
     /** The player is to be closed. `over` tells that it came to its end. */
     fun close(over: Boolean)
 }
+
+/** A button below the picture, with how it is set now. `more` tells that there is something to choose from. */
+private class Tile(val kind: String, val icon: Icon, val name: String, val state: String = "", val more: Boolean = false, val press: () -> Unit)
 
 /** An entry of a menu: a heading or a line if it does nothing. */
 class Entry(val name: String, val icon: Icon? = null, val more: Boolean = false, val on: Boolean = false, val press: (() -> Unit)?)
@@ -186,6 +194,9 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
     /** The buttons below the title, and which one is chosen: -1 while the keys move in the film. */
     private var buttons = listOf<Pair<String, () -> Unit>>()
     private var button = -1
+    /** The same on a TV. */
+    private var tiles = listOf<Tile>()
+    private var offers = mapOf<String, String>()
     private var skip: Skip? = null
     private var listened = 0L
     /** When the next episode starts or the player closes, after the end of this one. */
@@ -221,6 +232,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         this.ahead = if (p.live) ahead else 2000
         wish = Wish(p.audio, p.subtitle)
         button = -1
+        offers = mapOf()
         skip = null
         after = 0
         link = p.link
@@ -245,6 +257,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         if (p.live) around.pauses { pauses = it }
         target = -1
         // Long enough to see that it is not live.
+        refresh()
         until = now() + if (p.past) 10_000 else 6000
         begin()
     }
@@ -673,7 +686,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         val p = play
         if (p != null && !held && isFocused) {
             held = true
-            around.menu(p)
+            if (touch || after > 0) around.menu(p) else toButtons()
         }
     }
 
@@ -690,7 +703,9 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
         // Among the buttons
         if (button >= 0 && after == 0L) when (event.keyCode) {
             KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                if (down) button = (button + if (event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT) -1 else 1).coerceIn(0, buttons.size - 1)
+                val (many, to) = (if (touch) buttons.size else tiles.size) to button + if (event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT) -1 else 1
+                // Round to "More" with one press, but a held key stops at the end.
+                if (down) button = if (to in 0 until many) to else if (event.repeatCount > 0) button else if (to < 0) many - 1 else 0
                 show()
                 return true
             }
@@ -714,7 +729,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
                     if (!held && !event.isCanceled && event.eventTime - event.downTime < 2000 && isFocused) press()
                 }
             }
-            KeyEvent.KEYCODE_MENU -> if (!down) around.menu(p)
+            KeyEvent.KEYCODE_MENU -> if (!down) if (touch || after > 0) around.menu(p) else toButtons()
             KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> if (down) if (p.live && !moves(p, event.keyCode == KeyEvent.KEYCODE_MEDIA_REWIND)) { if (event.repeatCount == 0) around.channels() } else jump(-1, event.repeatCount)
             KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> if (down) if (p.live && !moves(p, event.keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD)) { if (event.repeatCount == 0) around.lastChannel() } else jump(1, event.repeatCount)
             KeyEvent.KEYCODE_DPAD_DOWN -> if (down && event.repeatCount == 0) if (p.live && !aside(p)) step(p, true) else toButtons()
@@ -754,10 +769,75 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
     // What can be chosen
 
     private fun toButtons() {
-        buttons = actions(play ?: return)
+        val p = play ?: return
+        buttons = actions(p)
+        tiles = tiles(p)
         button = 0
         show()
+        refresh()
     }
+
+    /** Asks the core for its buttons again. The one that is chosen stays so. */
+    fun refresh() {
+        val p = play ?: return
+        if (!touch) around.buttons(p) { if (play === p) { offers = it; bar.invalidate() } }
+    }
+
+    private fun renew(p: Play) {
+        val was = tiles.getOrNull(button)?.kind
+        tiles = tiles(p)
+        button = tiles.indexOfFirst { it.kind == was }.coerceAtLeast(0)
+    }
+
+    /** Where the chosen button is, for the menu that it opens. */
+    fun chosen() = if (touch || small || button < 0) null else RectF(spot)
+    private val spot = RectF()
+
+    /** All that there is a button for, in the order that they always have. */
+    private fun all(p: Play): List<Tile> {
+        val e = engine
+        val episode = p.next.isNotEmpty() || p.earlier
+        val core = { kind: String, icon: Icon, name: String, state: String, more: Boolean -> offers[kind]?.let { Tile(kind, icon, name, state, more) { around.pressButton(p, kind, name) } } }
+        val star = offers["star"]?.startsWith("★") == true
+        val favourite = core("star", if (star) Icon.STAR_FULL else Icon.STAR, "Favourite", if (star) "On" else "Off", false)
+        val begin = if (!p.live && good > 0 && length > 0) Tile("begin", Icon.START, "From start") { button = -1; to(0) } else core("begin", Icon.START, "From start", "", false)
+        return listOfNotNull(
+            if (p.past) Tile("live", Icon.LIVE, "Go to live") { toLive(p) } else if (p.live && (paused || (keeps(p)?.behind ?: 0) > 0)) Tile("live", Icon.LIVE, "Go to live") { goLive(p) } else null,
+            lighter?.takeIf { it.isNotEmpty() }?.let { all -> Tile("lighter", Icon.SPEED, "Lighter version", more = true) { around.choose("Lighter version", all.map { (key, name) -> Entry(name) { around.channel(key) } }) } },
+            skip?.let { Tile("skip", Icon.NEXT, it.name) { skipIt() } },
+            if (p.next.isNotEmpty()) Tile("next", Icon.NEXT, "Next episode") { around.beside(p, true) } else null,
+            if (e != null && e.texts.isNotEmpty()) Tile("text", Icon.SUBTITLES, "Subtitles", e.texts.firstOrNull { it.on }?.name ?: "Off", true) { chooseText() } else null,
+            if (e != null && e.sounds.size > 1) Tile("sound", Icon.SOUND, "Sound", e.sounds.firstOrNull { it.on }?.name ?: "None", true) { chooseSound() } else null,
+            if (p.live) favourite else Tile("speed", Icon.SPEED, "Speed", name(rate), true) { chooseRate() },
+            if (p.live) core("record", Icon.RECORDINGS, "Record", "", true) ?: core("recording", Icon.RECORDINGS, "Record", "Recording now", true) else null,
+            if (p.live) begin else null,
+            Tile("shape", Icon.SHAPE, "Picture", shape.title.substringBefore(','), true) { chooseShape() },
+            if (p.earlier) Tile("earlier", Icon.PREVIOUS, "Previous") { around.beside(p, false) } else null,
+            if (!p.live && !episode) begin else null,
+            if (!p.live && !episode) favourite else null,
+            Tile("sleep", Icon.SLEEP, "Sleep timer", if (sleepAtEnd) "When this ends" else if (sleep > 0) "${(sleep - now()) / 60_000 + 1} min" else "Off", true) { chooseSleep() },
+            if (episode) begin else null,
+            if (episode) favourite else null,
+        )
+    }
+
+    /** One row: seven and the way to all others. Those that are needed least give way. */
+    private fun tiles(p: Play): List<Tile> {
+        val all = all(p).toMutableList()
+        if (p.next.isNotEmpty() || p.earlier) all.removeAll { it.kind == "begin" || it.kind == "star" }
+        for (kind in listOf("sleep", "shape", "star", "begin", "earlier", "speed")) if (all.size > 7) all.removeAll { it.kind == kind }
+        return all.take(7) + Tile("more", Icon.OTHERS, "More") { around.menu(p) }
+    }
+
+    /** What has a button, but not now: it is the beginning of the menu behind "More". */
+    fun rest(): List<Entry> {
+        val p = play ?: return listOf()
+        val row = tiles(p).map { it.kind }
+        return all(p).filter { it.kind !in row }.map { t -> Entry(t.name + if (t.state.isEmpty()) "" else ": ${t.state.lowercase()}", more = t.more, press = t.press) }
+    }
+
+    /** What is needed seldom. */
+    fun playback(): List<Entry> = entries().filter { it.name.startsWith("Sound and subtitle") || it.name.startsWith("Play it") }
 
     private fun actions(p: Play): List<Pair<String, () -> Unit>> {
         val e = engine
@@ -1030,7 +1110,7 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             return around.beside(p, true)
         }
         if (button >= 0) {
-            buttons.getOrNull(button)?.second?.invoke()
+            if (touch) buttons.getOrNull(button)?.second?.invoke() else tiles.getOrNull(button)?.press?.invoke()
             return
         }
         if (skip?.new == true) return skipIt()
@@ -1163,6 +1243,8 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             val time = now()
             val first = e?.first ?: 0
             val say = saying()
+            // It stays while something is being chosen from it.
+            if (button >= 0 && around.asking) until = time + 10_000
             if (until <= time) button = -1
             val shown = say.isNotEmpty() || paused || target >= 0 || time <= until
             val dozing = if (sleep > 0 && sleep - time < 60_000) "The sleep timer stops this in ${(sleep - time) / 1000 + 1} s" else ""
@@ -1172,11 +1254,12 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             val on = now.takeIf { !timed }
             // A finger finds the buttons without going to them.
             val choosing = button >= 0 || touch
+            if (button >= 0 && !touch) renew(p)
             if (touch) buttons = actions(p).filter { it.first != "More" && it.first != "Next episode" && it.first != "Previous episode" && it.first != skip?.name }
             val aired = aired(p)
             // What a channel shows is told here, too, so that nobody has to look for it.
             val told = if (p.live && on != null && on.text.isNotEmpty()) look.high(width - 80 * dp, on.text, 15f, if (touch) 2 else 3) + 14 * dp else 0f
-            val high = (if (touch && buttons.isEmpty() && say.isEmpty()) (if (p.live && on != null) 82 else 78) else if (choosing) 158 else if (p.live && on != null) 142 else 112) * dp + told
+            val high = (if (touch && buttons.isEmpty() && say.isEmpty()) (if (p.live && on != null) 82 else 78) else if (choosing) (if (touch) 158 else 198) else if (p.live && on != null) 142 else 112) * dp + told
             words.covered = if (shown && after == 0L) high else 0f
             if (after > 0) return end(c, p, time)
             val offer = skip
@@ -1248,6 +1331,23 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
                 look.text(c, side, y + 12 * dp, width - 2 * side, worded(say), 16f, look.glow)
                 return
             }
+            if (choosing && !touch) {
+                val wide = (width - 2 * side - 7 * 10 * dp) / 8
+                // All names as large as the longest one allows.
+                fun most(size: Float, all: List<String>, bold: Boolean) = all.maxOf { look.width(it, size, bold) }.let { if (it > wide - 10 * dp) size * (wide - 10 * dp) / it else size }
+                val names = most(14f, tiles.map { it.name }, true)
+                tiles.forEachIndexed { n, t ->
+                    val on = n == button
+                    box.set(x(n, side, wide), y - 8 * dp, x(n, side, wide) + wide, y + 70 * dp)
+                    look.fill(c, box, if (on) 0xFF3A3B40.toInt() else 0xFF2C2D31.toInt(), 10f)
+                    if (on) { look.frame(c, box, look.glow, 2f, 10f); spot.set(box) }
+                    val lit = t.kind == "star" && t.state == "On" || t.kind == "recording" || t.kind == "text" && t.state != "Off"
+                    look.icon(c, t.icon, box.centerX(), y + 12 * dp, 25f, if (t.kind == "recording") look.alert else if (lit) look.glow else WHITE)
+                    look.textMiddle(c, box.centerX(), y + 38 * dp, t.name, names, WHITE, on)
+                    if (t.state.isNotEmpty()) look.textMiddle(c, box.centerX(), y + 57 * dp, look.short(t.state, wide - 10 * dp, 12f), 12f, 0xFFC8C9CB.toInt())
+                }
+                return
+            }
             if (choosing) {
                 x = side
                 buttons.forEachIndexed { n, (name, _) ->
@@ -1266,6 +1366,8 @@ class PlayerView(private val activity: MainActivity, private val look: Look, pri
             val said = if (tell.isEmpty()) 0f else look.text(c, side, y, width - 2 * side, tell, 16f, look.glow) + 24 * dp
             look.text(c, side + said, y, width - 2 * side - said, state, 13f, look.soft)
         }
+
+        private fun x(n: Int, side: Float, wide: Float) = side + n * (wide + 10 * dp)
 
         /** After the end of an episode: what comes next. */
         private fun end(c: Canvas, p: Play, time: Long) {

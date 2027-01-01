@@ -2120,6 +2120,19 @@ class MainActivity : Activity(), Around {
                 if (!touch && playing == null && settings == null && askTitles.visibility == View.VISIBLE && (row != null || sideRow >= 0)) Entry("Search here") { seekFrom(row == null) } else null,
                 if (player != null) Entry("Stop playing") { closePlayer(false) } else null,
             )
+            // Under "More", below the picture: what has no button there, in few lines.
+            if (playing != null && !touch) {
+                val p = player ?: return@later
+                val core = offerEntries(offers, at).filterIndexed { n, _ -> fields(offers[n]).getOrElse(2) { "" }.isEmpty() }
+                // The player puts it into the row, or else here.
+                val all = listOf(more[0]) + p.rest() + core + listOfNotNull(
+                    Entry("Playback", more = true) { pick("Playback", p.playback(), 0, from) },
+                    if (playing.live) Entry("Back to the last channel") { lastChannel() } else null,
+                    Entry("Go to", more = true) { pick("Go to", places, 0, from) },
+                    Entry("Stop playing") { closePlayer(false) },
+                )
+                return@later showMenu("More", all, listOf(), line) { openMenu(row, sideRow, playing, it) }
+            }
             val new = updates.found?.takeIf { playing == null }?.let { listOf(Entry("Install IPanaTV ${it.name}") { updates.install() }) } ?: listOf()
             showMenu(name, new + (if (playing != null) player?.entries() ?: listOf() else listOf()) + offerEntries(offers, at) + more, places, line) { openMenu(row, sideRow, playing, it) }
         }
@@ -2175,6 +2188,8 @@ class MainActivity : Activity(), Around {
         val back = from
         closeMenu()
         earlier = before
+        // What is chosen from the buttons below the picture opens above the button, and the picture stays as it is.
+        val button = player?.takeIf { watching }?.chosen()
         val all = listOf(Entry(name, press = null)) + offers + (if (offers.isEmpty() || places.isEmpty()) listOf() else listOf(Entry("", press = null))) + places
         val lines = Lines(this, if (touch) 47f else 39f, 1f) { c, r, n, on -> drawEntry(c, r, all[n], on) }
         lines.skip = { all[it].press == null }
@@ -2187,18 +2202,25 @@ class MainActivity : Activity(), Around {
         }
         // Right goes where the arrow points, and left goes back.
         lines.edge = {
-            if (it > 0) { if (all[lines.at].more) lines.press(lines.at) else closeMenu() }
-            else if (back != null) goBehind()
+            if (it > 0) { if (all[lines.at].more) lines.press(lines.at) else if (button == null) closeMenu() }
+            else if (back != null || button != null) goBehind()
         }
         lines.fill(all.size, if (line in 1 until all.size) line else all.indexOfFirst { it.on && it.icon != Icon.STAR_FULL || it.name.startsWith("✓") }.takeIf { it > 0 && (offers.isEmpty() || places.isEmpty()) } ?: 1)
         menu = FrameLayout(this).apply {
-            setBackgroundColor(0x99000000.toInt())
+            if (button == null) setBackgroundColor(0x99000000.toInt())
             setOnClickListener { closeMenu() }
+            val wide = room(if (all.any { it.name.length > 37 }) 640 else 360)
             addView(FrameLayout(context).apply {
-                setBackgroundColor(look.panel)
+                if (button == null) setBackgroundColor(look.panel) else background = box(look.panel, look.line)
                 setPadding(px(14), px(14), px(14), px(14))
                 addView(lines, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-            }, FrameLayout.LayoutParams(room(if (all.any { it.name.length > 37 }) 640 else 360), MATCH_PARENT))
+            }, if (button == null) FrameLayout.LayoutParams(wide, MATCH_PARENT) else {
+                val above = root.height - button.top.toInt() + px(8)
+                FrameLayout.LayoutParams(wide, minOf(px(28) + all.size * px(40), root.height - above - px(20)), Gravity.BOTTOM or Gravity.START).apply {
+                    bottomMargin = above
+                    leftMargin = button.left.toInt().coerceIn(px(40), maxOf(px(40), root.width - px(40) - wide))
+                }
+            })
         }
         root.addView(menu, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         behind = back
@@ -2444,6 +2466,18 @@ class MainActivity : Activity(), Around {
         from = back
         showMenu(name, all, listOf(), line) { pick(name, all, it, back) }
         from = null
+    }
+
+    override val asking get() = menu != null
+
+    override fun buttons(play: Play, then: (Map<String, String>) -> Unit) {
+        val at = here
+        later({ Core.buttons(at, play.key).map { fields(it) } }) { all -> then(all.associate { it[0] to it[1] }) }
+    }
+
+    override fun pressButton(play: Play, button: String, name: String) {
+        val at = here
+        later({ Core.pressButton(at, play.key, button) }) { handle(it, name, at); player?.refresh() }
     }
 
     override fun prefer(subtitles: Boolean, language: String) = work.execute { Core.prefer(subtitles, language) }

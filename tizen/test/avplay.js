@@ -340,6 +340,8 @@
       await pass(t ? 50 : 450);
     }
   };
+  /** The buttons below the picture. */
+  window.named = function () { return [].map.call(document.querySelectorAll('.pv-button-name'), function (e) { return e.textContent; }).join(', '); };
   window.said = function (name) {
     const e = document.querySelector('#player .' + name);
     if (!e) return null;

@@ -353,6 +353,7 @@ pub fn planned_on_a_tv(dir: &Path) {
     // That channel is watched from the recording, and stopping it is for good.
     assert!(tv.play(0, false).unwrap().url.starts_with("http://127.0.0.1:"));
     tv.menu_while_playing(0);
+    pick(&mut tv, "Recording");
     pick(&mut tv, "Stop recording");
     std::thread::sleep(Duration::from_millis(1200));
     assert!(tv.recording().is_none() && tv.lib.schedule.list().is_empty());

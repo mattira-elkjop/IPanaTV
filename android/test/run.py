@@ -284,18 +284,28 @@ def test_held_ok():
     plays()
     sh(f'dumpsys activity provider {APP}/.Told hold=1500')
     see('Sleep timer', 5)
-    see('Sound and subtitle delay')
-    # Letting go of it chooses nothing in the menu.
+    see('Favourite')
+    # Letting go of it chooses nothing, and leads nowhere.
     time.sleep(2)
-    see('Sound and subtitle delay')
+    see('Favourite')
     keys(BACK, wait=1)
+    assert 'Sleep timer' not in look(), 'the buttons are still there'
     hold(OK)
     see('Sleep timer', 5)
-    # Left and Back lead one menu back, to the same line. Only from the first one does Back leave the menu.
-    for _ in range(9):
-        if 'Sound: original' in look():
+    picture('buttons')
+    # To the left of the first button is the last one, with everything else above it.
+    keys(LEFT, OK, wait=1)
+    see('Stop playing')
+    picture('more')
+    for _ in range(12):
+        keys(RIGHT, wait=1)
+        now = look()
+        if 'Sound and subtitle delay' in now:
             break
-        keys(LEFT, *[DOWN] * (_ and 1), RIGHT, wait=1)
+        # A line without an arrow does nothing. Another menu is left again.
+        keys(*([] if 'Stop playing' in now else [LEFT]), DOWN, wait=0.8)
+    keys(RIGHT, wait=1)
+    # Left and Back lead one menu back, to the same line.
     for way in (LEFT, BACK):
         see('Subtitles: original')
         keys(RIGHT, wait=1)
@@ -303,9 +313,14 @@ def test_held_ok():
         keys(way, wait=1)
     see('Subtitles: original')
     keys(BACK, wait=1)
+    see('Sound and subtitle delay')
+    keys(BACK, wait=1)
+    see('Stop playing')
+    keys(BACK, wait=1)
+    assert 'Stop playing' not in look(), 'the menu is still open'
     see('Sleep timer')
     keys(BACK, wait=1)
-    assert 'Sleep timer' not in look(), 'the menu is still open'
+    assert 'Sleep timer' not in look(), 'the buttons are still there'
     # A short press is still one.
     sh(f'dumpsys activity provider {APP}/.Told hold=100')
     see('Hold OK for sound', 5)
@@ -369,7 +384,9 @@ def test_lighter_version():
     channel(4)
     see('Hold OK for a lighter version', 120)
     hold(OK)
-    see('lighter version: HD')
+    see('Lighter version')
+    keys(OK, wait=1)
+    see('HD')
     keys(OK)
     wait_for(lambda: requests('/live/u/p/5.ts'), 15, 'the lighter version was not asked for')
     plays()

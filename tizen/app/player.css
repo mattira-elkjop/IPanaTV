@@ -42,8 +42,13 @@ html.pv-open #over, html.pv-open #hint { z-index: 1100; }
 .pv-part { height: 8px; border-radius: 4px; background: var(--pv-onpicture, #ffc24a); }
 .pv-text { margin-top: 20px; font-size: 30px; line-height: 40px; max-height: 120px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
 .pv-buttons { display: flex; margin-top: 26px; }
-.pv-button { flex: none; height: 80px; line-height: 80px; margin-right: 20px; padding: 0 32px; border-radius: 16px; background: #2c2d31; font-size: 32px; font-weight: bold; white-space: nowrap; }
-.pv-button.pv-on { background: var(--pv-accent, #ffc24a); color: var(--pv-ink, #14161a); }
+.pv-button { flex: none; width: 202px; height: 156px; margin-right: 20px; padding-top: 12px; border: 4px solid transparent; border-radius: 20px; background: #2c2d31; text-align: center; white-space: nowrap; }
+.pv-button:last-child { margin-right: 0; }
+.pv-button.pv-on { background: #3a3b40; border-color: var(--pv-onpicture, #ffc24a); font-weight: bold; }
+.pv-button svg { display: block; width: 52px; height: 52px; margin: 0 auto; }
+.pv-button.pv-lit svg { color: var(--pv-onpicture, #ffc24a); }
+.pv-button-name { height: 38px; line-height: 38px; font-size: 27px; }
+.pv-button-state { height: 32px; line-height: 32px; padding: 0 8px; font-size: 24px; font-weight: normal; color: #c8c9cb; overflow: hidden; text-overflow: ellipsis; }
 .pv-foot { display: flex; align-items: baseline; margin-top: 22px; }
 .pv-say { flex: 0 1 auto; font-size: 32px; color: var(--pv-onpicture, #ffc24a); }
 .pv-state { flex: 1 1 0; min-width: 0; margin-left: 48px; font-size: 26px; color: var(--pv-soft, #9a9ba0); text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -58,6 +63,7 @@ html.pv-open #over, html.pv-open #hint { z-index: 1100; }
 .pv-menu { background: rgba(0, 0, 0, 0.6); }
 .pv-panel { width: 720px; height: 1080px; padding: 28px; background: var(--pv-panel, #1c1e22); color: var(--pv-text, #fff); }
 .pv-panel.pv-wide { width: 1280px; }
+.pv-panel.pv-above { position: absolute; bottom: 206px; height: auto; border: 2px solid var(--pv-line, #3a3b40); border-radius: 20px; }
 .pv-menu-name { height: 78px; line-height: 78px; padding: 0 20px; font-size: 38px; font-weight: bold; color: var(--pv-accentline, #ffc24a); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pv-entry { position: relative; height: 78px; line-height: 70px; padding: 0 24px; border: 4px solid transparent; border-radius: 14px; font-size: 34px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pv-entry.pv-on { background: var(--pv-raised, #2b2d32); border-color: var(--pv-accentline, #ffc24a); font-weight: bold; }

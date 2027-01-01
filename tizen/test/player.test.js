@@ -203,7 +203,8 @@ test('pause, and what comes after it', async () => {
 test('from the beginning, in the buttons', async () => {
   await watch(Main.film({ start: 600000 }));
   await press(K.DOWN);
-  same(said('pv-buttons'), 'From the beginningMore');
+  same(named(), 'Picture, From start, Sleep timer, More');
+  await press(K.RIGHT);
   await press(K.OK);
   await TV.pass(1000);
   ok(TV.at() < 3000);
@@ -329,8 +330,8 @@ test('the end of a film closes it, and episodes by the buttons', async () => {
   same([Player.isOpen, Main.closed, last()], [false, ['film'], ['film', 3600000, 3600000]]);
   await watch(Main.episode(2));
   await press(K.DOWN);
-  same(said('pv-buttons'), 'Next episodePrevious episodeFrom the beginningMore');
-  await press(K.RIGHT);
+  same(named(), 'Next episode, Picture, Previous, Sleep timer, More');
+  await press(K.RIGHT, 2);
   await press(K.OK, 1, 2000);
   ok(TV.opened[TV.opened.length - 1].endsWith('501.mkv'));
   Main.noBeside = true;
@@ -397,11 +398,19 @@ test('it plays in the corner beside the lists, and over the whole screen again',
 
 test('the sleep timer closes it, also after the next title', async () => {
   await watch(Main.channel(2));
-  Player.entries().filter((e) => /^Sleep timer: off/.test(e.name))[0].press();
+  Player.buttons();
   await TV.pass(300);
+  // To the left of the first one is "More", and the timer before it.
+  await press(K.LEFT);
+  await press(K.LEFT);
+  ok(/pv-on/.test(document.querySelector('.pv-button:nth-child(2)').className) && /Sleep timerOff/.test(said('pv-buttons')), said('pv-buttons'));
+  await press(K.OK);
   await press(K.DOWN);
   await press(K.OK);
-  ok(Player.entries().some((e) => e.name === 'Sleep timer: in 15 min'), Player.entries().map((e) => e.name));
+  // The row stays, and tells how it is now.
+  ok(/Sleep timer15 min/.test(said('pv-buttons')), said('pv-buttons'));
+  await press(K.BACK);
+  same([said('pv-buttons'), Player.isOpen], [null, true]);
   await press(K.CH_UP);
   await TV.pass(880000);
   ok(Player.isOpen);
@@ -422,14 +431,18 @@ test('a channel that keeps stopping gets a larger buffer, and then a lighter ver
   help = '-1';
   await TV.pass(3000);
   ok(/lighter version/.test(said('pv-say')), said('pv-say'));
-  Player.entries()[0].press();
+  Player.buttons();
+  await TV.pass(300);
+  ok(named().startsWith('Lighter version, '), named());
+  await press(K.OK);
+  await press(K.OK);
   same([Main.went, TV.most], ['less', 1]);
 });
 
 test('tracks are named in English, whatever the TV calls their fields', async () => {
   await watch(Main.film(), WITH);
   await press(K.DOWN);
-  same(said('pv-buttons'), 'SubtitlesSoundFrom the beginningMore');
+  same(named(), 'Subtitles, Sound, Picture, From start, Sleep timer, More');
   await press(K.OK);
   same([].map.call(document.querySelectorAll('.pv-entry'), (e) => e.textContent), ['✓  Off', 'Finnish', 'Swedish', 'Track 3']);
   await press(K.BACK);
@@ -678,7 +691,7 @@ test('the bar shows what is on, and the buttons of a channel come with a second 
   same([said('pv-title'), said('pv-facts'), said('pv-text'), said('pv-mark')], ['The Evening News', 'Channel 3  ·  20:30 – 21:00', 'What happened today.', 'LIVE']);
   same(document.querySelector('.pv-part').style.width, '40%');
   await press(K.OK);
-  same(said('pv-buttons'), 'SubtitlesSoundLast channelMore');
+  same(named(), 'Subtitles, Sound, Picture, Sleep timer, More');
   await press(K.BACK);
   same([said('pv-buttons'), Player.isOpen], [null, true]);
   await press(K.PAUSE);

@@ -274,20 +274,39 @@ test('a number leads to its channel, and over the picture to the next one', asyn
   await until('/\\/3.ts$/.test(played[played.length-1])');
   await until('!Player.small');
   await key(OK, 800);
-  await see('Sleep timer: off');
+  const tile = () => page.run('(function(){var e=document.querySelector(".pv-button.pv-on .pv-button-name");return e&&e.offsetHeight?e.innerText:""})()');
+  const line = () => page.run('(document.querySelector("#over .menu .on")||document.querySelector(".pv-entry.pv-on")||{}).innerText||""');
+  await see('Sleep timer');
   await see('Favourite');
   await shot('menu-playing');
-  // One menu back with Left and with Back, and only then out of it.
-  for (let n = 0; n < 9 && !(await page.run('(document.querySelector("#over .menu .on")||{}).innerText||""')).includes('Sleep timer'); n++) await key(DOWN);
+  // To a button, and its choices above it. Left and Back lead back to the buttons, and only then out of them.
+  for (let n = 0; n < 8 && await tile() !== 'Sleep timer'; n++) await key(RIGHT);
   for (const way of [LEFT, BACK]) {
-    await key(RIGHT);
+    await key(OK);
     await see('After 15 minutes');
     await key(way);
-    await see('Favourite');
-    if (!(await page.run('document.querySelector("#over .menu .on").innerText')).includes('Sleep timer')) throw new Error('another line is chosen');
+    await until('!document.querySelector(".pv-panel").offsetHeight');
+    if (await tile() !== 'Sleep timer') throw new Error('another button is chosen');
   }
+  // One press makes a favourite, and the button tells it.
+  for (let n = 0; n < 8 && await tile() !== 'Favourite'; n++) await key(LEFT);
+  for (const now of ['On', 'Off']) { await key(OK); await until('document.querySelector(".pv-button.pv-on .pv-button-state").innerText==="' + now + '"'); }
+  // Everything else is in few lines behind the last one, which is also to the left of the first.
+  for (let n = 0; n < 8 && await tile() !== 'More'; n++) await key(LEFT);
+  await key(OK);
+  await see('Stop playing');
+  await shot('menu-more');
+  for (let n = 0; n < 12 && !(await line()).includes('Go to'); n++) await key(DOWN);
+  await key(RIGHT);
+  await see('Movies');
+  await key(LEFT);
+  await see('Stop playing');
+  if (!(await line()).includes('Go to')) throw new Error('another line is chosen');
   await key(BACK);
   await until('!document.querySelector("#over .menu")');
+  if (await tile() !== 'More') throw new Error('the buttons are gone');
+  await key(BACK);
+  if (await tile()) throw new Error('the buttons are still there');
   // Left leads to the guide, and the channel goes on beside it.
   const before = await page.run('played.length');
   await key(LEFT);
@@ -684,6 +703,25 @@ async function setting(side, name) {
   for (let n = 0; n < 20 && !(await chosen()).includes(name); n++) await key(DOWN);
   await on(name);
 }
+
+test('a sync password can be suggested, and a short one is refused', async () => {
+  await setting('Backup and sync', '');
+  const all = await text();
+  // Without an ID for Google in the build there is no sync.
+  if (/Not available in this version/.test(all)) return;
+  for (let n = 0; n < 12 && !(await chosen()).includes('Google Drive'); n++) await key(DOWN);
+  await key(OK);
+  await see('At least 8 characters');
+  await typeOver('short');
+  await keys(DOWN, DOWN, OK);
+  await see('needs at least 8 characters');
+  await keys(UP, OK);
+  await until('/^[a-z]+ [a-z]+ [a-z]+ [a-z]+$/.test(document.querySelector(".card input").value)');
+  if (await page.run('document.querySelector(".card .focus").innerText') !== 'OK') throw new Error('OK is not chosen');
+  await shot('suggested');
+  await key(BACK);
+});
+
 async function group(name) {
   for (let n = 0; n < 6 && !(await page.run('document.querySelector("#lists").classList.contains("rails")')); n++) await key(LEFT);
   await key(RIGHT);

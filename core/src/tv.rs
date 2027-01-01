@@ -244,6 +244,19 @@ const SETTINGS: [What; 50] = [
     What::Heading("About"), What::Updates,
 ];
 
+impl Offer {
+    /// Which button below the picture does this, for the TVs' row of buttons. All others are behind "More".
+    pub fn button(&self) -> &'static str {
+        match &self.what {
+            Deed::Favourite(_) => "star",
+            Deed::Play { begin: true, .. } | Deed::Replay(..) => "begin",
+            Deed::More(_) if self.name == RECORD => "record",
+            Deed::More(_) if self.name == RECORDING => "recording",
+            _ => "",
+        }
+    }
+}
+
 /// An entry of the menu that opens when OK is held.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Offer {
@@ -460,6 +473,9 @@ const FOLDERS: &str = "Add to my categories";
 const OFF: &str = "+  ";
 const ON: &str = "✓  ";
 const RECORD: &str = "Record";
+/// The same button while that channel is being recorded.
+const RECORDING: &str = "Recording";
+const UNTIL: &str = "Record until…";
 /// An app in the web engine of a TV can't: it has no disk for it, and does nothing while it is closed.
 const RECORDS: bool = !cfg!(target_family = "wasm");
 const KEPT: [&str; 7] = [BEGIN, RECORD, PAST, VOLUME, GUIDE, TIMES, FOLDERS];
@@ -1780,7 +1796,7 @@ impl Tv {
         let ends = self.lib.record_ends(&self.guide, item);
         if self.lib.recorder.records(&self.lib.key_of(Row::Item(item))) {
             let more = ends.into_iter().map(|(name, until, _)| Offer { name, what: Deed::RecordUntil(until) }).collect();
-            return vec![Offer { name: "Stop recording".into(), what: Deed::StopRecording }, Offer { name: "Record until…".into(), what: Deed::More(more) }];
+            return vec![Offer { name: "Stop recording".into(), what: Deed::StopRecording }, Offer { name: UNTIL.into(), what: Deed::More(more) }];
         }
         let mut all: Vec<Offer> = ends.into_iter().map(|(name, until, title)| Offer { name, what: Deed::Record { item, title, until, sure: false } }).collect();
         all.push(Offer { name: "Choose a time…".into(), what: Deed::When(item, 0, 0) });
@@ -2329,12 +2345,37 @@ impl Tv {
     /// because the player goes on writing down where it is.
     pub fn menu_while_playing(&mut self, r: usize) -> &[Offer] {
         let mut offers = self.offers_of_row(r);
-        offers.retain(|o| matches!(o.what, Deed::Open(_) | Deed::Favourite(_) | Deed::StopRecording) || o.name == "Record until…" || KEPT.contains(&o.name.as_str()));
+        offers.retain(|o| matches!(o.what, Deed::Open(_) | Deed::Favourite(_) | Deed::StopRecording) || o.name == UNTIL || KEPT.contains(&o.name.as_str()));
+        // One button for what is being recorded, and one line for what is set seldom.
+        let (rec, rest): (Vec<Offer>, Vec<Offer>) = offers.into_iter().partition(|o| o.what == Deed::StopRecording || o.name == UNTIL);
+        let (set, mut offers): (Vec<Offer>, Vec<Offer>) = rest.into_iter().partition(|o| [VOLUME, GUIDE, TIMES].contains(&o.name.as_str()));
+        if !rec.is_empty() {
+            offers.push(Offer { name: RECORDING.into(), what: Deed::More(rec) });
+        }
+        if !set.is_empty() {
+            offers.push(Offer { name: "Channel settings".into(), what: Deed::More(set) });
+        }
         if self.lib.item_at(r).is_some_and(|n| !self.lib.playlist.item(n).is_live()) {
             offers.insert(0, Offer { name: "Play from the beginning".into(), what: Deed::Play { row: r, begin: true } });
         }
         self.offers = offers;
         &self.offers
+    }
+
+    /// The core's buttons below the picture: which one, and its name with how it is now. It leaves the menu that
+    /// is open alone, because this is asked at any time.
+    pub fn buttons(&mut self, r: usize) -> Vec<(&'static str, String)> {
+        let was = std::mem::take(&mut self.offers);
+        let all = self.menu_while_playing(r).iter().filter(|o| !o.button().is_empty()).map(|o| (o.button(), o.name.clone())).collect();
+        self.offers = was;
+        all
+    }
+    /// Does what one of them is for, if it is still there.
+    pub fn press_button(&mut self, r: usize, button: &str) -> Then {
+        match self.menu_while_playing(r).iter().position(|o| o.button() == button) {
+            Some(n) => self.choose(n, r),
+            None => Then::Lists(r),
+        }
     }
 
     /// The same for a category.

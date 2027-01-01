@@ -83,6 +83,12 @@ class Look(c: IntArray, private val dp: Float) {
         c.drawText(text, x - letters.measureText(text) / 2, y - (letters.ascent() + letters.descent()) / 2, letters)
     }
 
+    /** The text, or what fits of it with "…". */
+    fun short(text: String, room: Float, size: Float): String {
+        set(size, 0, false)
+        return TextUtils.ellipsize(text, letters, room, TextUtils.TruncateAt.END).toString()
+    }
+
     /** Text in as many lines as fit. `y` is the top. */
     fun lines(c: Canvas, x: Float, y: Float, room: Float, text: String, size: Float, color: Int, most: Int) {
         if (high(room, text, size, most) == 0f) return
@@ -210,6 +216,13 @@ enum class Icon(shape: String) {
     LOCK("B 5 11 14 9.5 2; L 8 11 8 8 8.5 6 10 4.5 12 4 14 4.5 15.5 6 16 8 16 11"),
     /** The shackle stands beside the lock: that can be told apart also when it is small. */
     LOCK_OPEN("B 2 11 14 9.5 2; L 13 11 13 8 13.5 6 15 4.5 17 4 19 4.5 20.5 6 21 8 21 10"),
+    SUBTITLES("B 3 5 18 14 2.5; L 7 12 11 12; L 14 12 17 12; L 7 15.5 9 15.5; L 12 15.5 17 15.5"),
+    SOUND("C 3.5 9.5 7 9.5 11.5 5.5 11.5 18.5 7 14.5 3.5 14.5; L 15 9 16.2 10.4 16.5 12 16.2 13.6 15 15; L 18 6.5 20 9.2 20.5 12 20 14.8 18 17.5"),
+    SPEED("L 5.6 18 4 15.5 3.5 13 4.2 9.8 6 7 8.8 5.1 12 4.5 15.2 5.1 18 7 19.8 9.8 20.5 13 20 15.5 18.4 18; L 12 13 15.8 9.2"),
+    SHAPE("B 3 5 18 14 2.5; L 7 11 7 9 9 9; L 17 13 17 15 15 15"),
+    SLEEP("C 20 14.2 17.4 15 14.6 14.8 12 13.4 10.2 11.2 9.4 8.4 9.7 5.6 10.8 3.5 7.5 5 5 8 4.2 12 5.2 16 8 19 12 20.2 16 19.2 19 16.8"),
+    OTHERS("F 4.5 10.5 7.5 10.5 7.5 13.5 4.5 13.5; F 10.5 10.5 13.5 10.5 13.5 13.5 10.5 13.5; F 16.5 10.5 19.5 10.5 19.5 13.5 16.5 13.5"),
+    START("L 5 5 5 9.5 9.5 9.5; L 5 9.5 7 6.8 10 5.2 13.5 5 16.8 6.5 19 9.4 19.5 13 18.2 16.3 15.5 18.6 12 19.3 8.5 18.3 6 15.8"),
     /** The picture in a small window over other apps. */
     WINDOW("B 3 5 18 14 2; B 12 11.5 6.5 5 1");
 

@@ -384,7 +384,8 @@ pub fn recording_on_a_tv(dir: &Path) {
     // That channel is watched through the recording. Another one, or a film, asks first.
     let one = tv.play(0, false).unwrap();
     assert!(one.url.starts_with("http://127.0.0.1:") && one.url.ends_with("live.ts") && tv.source(&one.key, &one.url) == one.url);
-    tv.menu_while_playing(0);
+    assert_eq!(tv.menu_while_playing(0).iter().find(|o| o.button() == "recording").unwrap().name, "Recording");
+    assert_eq!(pick(&mut tv, "Recording", 0), Then::Menu);
     find(&tv, "Stop recording");
     find(&tv, "Record until");
     assert!(tv.step(&one.key, true).unwrap().url.is_empty() && tv.menu().len() == 3);

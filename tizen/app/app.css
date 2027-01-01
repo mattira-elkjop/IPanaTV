@@ -125,6 +125,8 @@ input.focus { border-color: var(--accentLine); }
 #page.shown { display: block; background: var(--bg); z-index: 10; }
 .menu { position: absolute; left: 0; top: 0; width: 720px; height: 1080px; background: var(--panel); padding: 28px; }
 .menu.wide { width: 1280px; }
+#over.clear { background: none; }
+.menu.above { top: auto; bottom: 206px; height: auto; border: 2px solid var(--line); border-radius: 20px; }
 .menu > div { position: relative; height: 1024px; overflow: hidden; }
 .menu svg { width: 42px; height: 42px; margin-right: 26px; color: var(--muted); flex: none; }
 .menu .lit svg:first-child { color: var(--accentLine); }

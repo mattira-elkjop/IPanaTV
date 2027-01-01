@@ -114,6 +114,7 @@
   let until = 0;
   let button = -1;
   let buttons = [];
+  let offers = {};
   let menu = null;
   let detailsOpen = false;
   let detailsDrawn = 0;
@@ -1059,6 +1060,8 @@
     toldPicture = toldSound = false;
     button = -1;
     menu = null;
+    offers = {};
+    refresh();
     steps = 0;
     clearTimeout(goTimer);
     clearTimeout(zapTimer);
@@ -1270,7 +1273,13 @@
       return c >= 37 && c <= 40;
     }
     if (button >= 0) {
-      if (c === KEY.LEFT || c === KEY.RIGHT) { button = Math.min(buttons.length - 1, Math.max(0, button + (c === KEY.LEFT ? -1 : 1))); show(); return true; }
+      if (c === KEY.LEFT || c === KEY.RIGHT) {
+        const to = button + (c === KEY.LEFT ? -1 : 1);
+        // Round to "More" with one press, but a held key stops at the end.
+        if (to >= 0 && to < buttons.length) button = to; else if (!held) button = to < 0 ? buttons.length - 1 : 0;
+        show();
+        return true;
+      }
       if (c === KEY.UP || c === KEY.BACK) { button = -1; show(); return true; }
       if (c === KEY.DOWN) { show(); return true; }
       if (c === KEY.OK) { if (!held && buttons[button]) buttons[button].press(); return true; }
@@ -1294,8 +1303,8 @@
       case KEY.PLAY_PAUSE: if (!held) playPause(!paused); return true;
       case KEY.PLAY: if (!held) playPause(false); return true;
       case KEY.PAUSE: if (!held) playPause(true); return true;
-      case KEY.TOOLS: if (!held) around.menu(p); return true;
-      case KEY.CAPTION: if (!held) { if (ofType('TEXT').length) openMenu(texts); else tell('There are no subtitles here'); } return true;
+      case KEY.TOOLS: if (!held) toButtons(); return true;
+      case KEY.CAPTION: if (!held) { button = -1; if (ofType('TEXT').length) openMenu(texts); else tell('There are no subtitles here'); } return true;
       default: return false;
     }
   }
@@ -1336,19 +1345,55 @@
 
   // What can be chosen
 
+  /** The row of buttons below the picture, which holding OK and pressing down lead to. */
   function toButtons() {
-    buttons = [];
-    const add = function (when, name, press) { if (when) buttons.push({ name: name, press: press }); };
-    add(p.past && aired, 'Go to live', function () { around.channel(aired.channel); });
-    add(p.next, 'Next episode', function () { other('beside', true); });
-    add(p.earlier, 'Previous episode', function () { other('beside', false); });
-    add(ofType('TEXT').length, 'Subtitles', function () { openMenu(texts); });
-    add(ofType('AUDIO').length > 1, 'Sound', function () { openMenu(voices); });
-    add(!p.live && good && length > 0, 'From the beginning', function () { to(0); });
-    add(p.live, 'Last channel', function () { other('last'); });
-    add(true, 'More', function () { button = -1; around.menu(p); });
+    if (after || detailsOpen) return;
+    menu = null;
     button = 0;
+    buttons = row();
     show();
+    refresh();
+  }
+
+  /** Asks the core for its buttons again. The one that is chosen stays so. */
+  function refresh() {
+    if (!around.buttons) return;
+    const key = p.key;
+    promise(function () { return around.buttons(p); }).then(function (all) { if (p && p.key === key) { offers = all; paint(); } }, function () {});
+  }
+
+  /** All that there is a button for, in the order that they always have. */
+  function everyButton() {
+    const all = [], episode = !!(p.next || p.earlier), text = track(want.text), sound = track(playingSound());
+    const add = function (when, kind, icon, name, state, press, more) { if (when) all.push({ kind: kind, icon: icon, name: name, state: state || '', press: press, more: more }); };
+    const core = function (kind, icon, name, state, more) { add(offers[kind], kind, icon, name, state, function () { around.pressButton(p, kind, name); }, more); };
+    const star = /^★/.test(offers.star || '');
+    const favourite = function () { core('star', star ? 'starFull' : 'star', 'Favourite', star ? 'On' : 'Off'); };
+    const begin = function () { if (!p.live && good && length > 0) add(true, 'begin', 'start', 'From start', '', function () { button = -1; to(0); }); else core('begin', 'start', 'From start'); };
+    const menuOf = function (what) { return function () { openMenu(what); }; };
+    add(p.past && aired, 'live', 'live', 'Go to live', '', function () { around.channel(aired.channel); });
+    add(lighter && lighter.length, 'lighter', 'speed', 'Lighter version', '', menuOf(function () { return { name: 'Lighter version', entries: lighter.map(function (l) { return { name: l.name, press: function () { around.channel(l.key); } }; }) }; }), true);
+    add(p.next, 'next', 'next', 'Next episode', '', function () { other('beside', true); });
+    add(ofType('TEXT').length, 'text', 'subtitles', 'Subtitles', text ? text.name : 'Off', menuOf(texts), true);
+    add(ofType('AUDIO').length > 1, 'sound', 'sound', 'Sound', sound ? sound.name : 'None', menuOf(voices), true);
+    if (p.live) { favourite(); begin(); }
+    add(true, 'shape', 'shape', 'Picture', SHAPES.filter(function (s) { return s.id === shape; })[0].name.split(',')[0], menuOf(shapes), true);
+    add(p.earlier, 'earlier', 'previous', 'Previous', '', function () { other('beside', false); });
+    if (!p.live && !episode) { begin(); favourite(); }
+    add(true, 'sleep', 'sleep', 'Sleep timer', sleepAtEnd ? 'When this ends' : sleep ? Math.ceil((sleep - now()) / 60000) + ' min' : 'Off', menuOf(sleeps), true);
+    if (episode) { begin(); favourite(); }
+    return all;
+  }
+
+  /** One row: seven and the way to all others. Those that are needed least give way. */
+  function row() {
+    var all = everyButton();
+    const without = function (kind) { all = all.filter(function (b) { return b.kind !== kind; }); };
+    if (p.next || p.earlier) { without('begin'); without('star'); }
+    ['sleep', 'shape', 'star', 'begin', 'earlier'].forEach(function (kind) { if (all.length > 7) without(kind); });
+    all = all.slice(0, 7);
+    all.push({ kind: 'more', icon: 'others', name: 'More', state: '', press: function () { around.menu(p); } });
+    return all;
   }
 
   /** `out` opens the app's menu again that led here. */
@@ -1359,7 +1404,6 @@
     m.at = 0;
     m.entries.forEach(function (e, i) { if (e.on) m.at = i; });
     menu = m;
-    button = -1;
     drawMenu();
     paint();
   }
@@ -1563,7 +1607,14 @@
       put(u.cardTitle, p.next);
       return;
     }
+    // It stays while something is being chosen from it.
+    if (button >= 0 && (menu || around.asking && around.asking())) until = time + 10000;
     if (time >= until) button = -1;
+    if (button >= 0) {
+      const was = buttons[button] && buttons[button].kind;
+      buttons = row();
+      button = Math.max(0, buttons.findIndex(function (b) { return b.kind === was; }));
+    }
     const say = saying(time);
     const seen = !detailsOpen && (say !== '' || paused || target >= 0 && !arrive || time < until);
     see(u.bar, seen);
@@ -1622,20 +1673,29 @@
   }
 
   function drawButtons() {
-    const now = buttons.map(function (b) { return b.name; }).join('|') + '|' + button;
+    const now = buttons.map(function (b) { return b.kind + b.icon + b.state; }).join('|') + '|' + button;
     if (ui.buttons.pvText === now) return;
     ui.buttons.pvText = now;
     ui.buttons.textContent = '';
-    buttons.forEach(function (b, i) { make('div', 'pv-button' + (i === button ? ' pv-on' : ''), ui.buttons).textContent = b.name; });
+    buttons.forEach(function (b, i) {
+      const e = make('div', 'pv-button' + (i === button ? ' pv-on' : '') + (b.icon === 'starFull' || b.kind === 'text' && b.state !== 'Off' ? ' pv-lit' : ''), ui.buttons);
+      if (around.icon) e.appendChild(around.icon(b.icon));
+      make('div', 'pv-button-name', e).textContent = b.name;
+      make('div', 'pv-button-state', e).textContent = b.state;
+    });
   }
 
   function drawMenu() {
     ui.panel.textContent = '';
-    ui.panel.className = 'pv-panel' + (menu.entries.some(function (e) { return e.name.length > 37; }) ? ' pv-wide' : '');
+    const wide = menu.entries.some(function (e) { return e.name.length > 37; }), left = Player.chosen(wide ? 1280 : 720);
+    ui.panel.className = 'pv-panel' + (wide ? ' pv-wide' : '') + (left >= 0 ? ' pv-above' : '');
+    ui.panel.style.left = left >= 0 ? left + 'px' : '';
+    ui.menu.style.background = left >= 0 ? 'none' : '';
     make('div', 'pv-menu-name', ui.panel).textContent = menu.name;
     // As many as fit, around the chosen one.
-    const from = Math.min(Math.max(0, menu.at - 6), Math.max(0, menu.entries.length - 12));
-    menu.entries.slice(from, from + 12).forEach(function (e, i) {
+    const most = left >= 0 ? 9 : 12;
+    const from = Math.min(Math.max(0, menu.at - most / 2 | 0), Math.max(0, menu.entries.length - most));
+    menu.entries.slice(from, from + most).forEach(function (e, i) {
       const row = make('div', 'pv-entry' + (from + i === menu.at ? ' pv-on' : '') + (e.more ? ' pv-more' : ''), ui.panel);
       row.textContent = (e.on ? '✓  ' : '') + e.name;
     });
@@ -1851,10 +1911,22 @@
 
     key: key,
 
-    /** What the menu offers while this plays. */
-    entries: function () {
-      return more().entries.map(function (e) { return { name: e.name, more: !!e.more, press: function (out) { if (!p) return; if (e.more) return openMenu(e.more, null, out); e.press(); show(); } }; });
+    /** Shows the row of buttons, or the menu if there is no room for them now. */
+    buttons: function () { if (after || detailsOpen) around.menu(p); else toButtons(); },
+    refresh: function () { if (p) refresh(); },
+
+    /** Where a menu of this width belongs, above the chosen button. -1 without one. */
+    chosen: function (wide) { return !p || small || button < 0 ? -1 : Math.min(80 + button * 222, 1840 - wide); },
+
+    /** What has a button, but not now. `press` is given what opens the app's menu again. */
+    rest: function () {
+      const there = row().map(function (b) { return b.kind; });
+      return everyButton().filter(function (b) { return there.indexOf(b.kind) < 0; }).map(function (b) {
+        return { name: b.name + (b.state ? ': ' + b.state.toLowerCase() : ''), more: !!b.more, press: function (out) { if (!p) return; b.press(); if (menu) menu.out = out; } };
+      });
     },
+    technical: function () { button = -1; openDetails(true); show(); },
+    last: function () { other('last'); },
 
     /** The details page as text. */
     details: function () { return report().map(function (s) { return s[0] + '\n' + s[1].join('\n'); }).join('\n\n'); },

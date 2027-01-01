@@ -684,13 +684,14 @@ export! {
 }
 
 fn menu(env: &mut JNIEnv, offers: &[Offer]) -> jobjectArray {
-    let all: Vec<String> = offers.iter().map(|o| fields([&o.name, yes(matches!(o.what, Deed::More(_)))])).collect();
+    let all: Vec<String> = offers.iter().map(|o| fields([&o.name, yes(matches!(o.what, Deed::More(_))), o.button()])).collect();
     strings(env, &all)
 }
 
 export! {
     /// Makes the menu of a row, or of an entry beside the list, or of neither for -1. `start` tells
-    /// which programme of the TV guide is meant, or 0. Each: name, and whether it leads to another menu.
+    /// which programme of the TV guide is meant, or 0. Each: name, whether it leads to another menu, and which
+    /// button below the picture it is, if it is one.
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_menu(env, row: jint, key: JString, side: jint, start: jlong, playing: jboolean) -> jobjectArray, or NOTHING, {
         let key = text(&mut env, &key);
         let offers = with(|tv| {
@@ -725,6 +726,23 @@ export! {
     /// 9 ask `question`, 10 play what is `ready`, 11 show the code of `signing`, 12 write a backup, 13 read one.
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_choose(env, offer: jint, row: jint) -> jintArray, or NOTHING, {
         numbers(&env, &then(Some(with(|tv| tv.choose(row_from(offer), row_from(row))))))
+    }
+}
+
+export! {
+    /// The core's buttons below the picture: which one, and its name with how it is now.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_buttons(env, row: jint, key: JString) -> jobjectArray, or NOTHING, {
+        let key = text(&mut env, &key);
+        let all: Vec<String> = with(|tv| { let row = tv.meant(row_from(row), &key); tv.buttons(row) }).iter().map(|(kind, name)| fields([*kind, name])).collect();
+        strings(&mut env, &all)
+    }
+}
+
+export! {
+    /// Does what one of them is for. Returns the same as `choose`.
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_pressButton(env, row: jint, key: JString, button: JString) -> jintArray, or NOTHING, {
+        let (key, button) = (text(&mut env, &key), text(&mut env, &button));
+        numbers(&env, &then(Some(with(|tv| { let row = tv.meant(row_from(row), &key); tv.press_button(row, &button) }))))
     }
 }
 

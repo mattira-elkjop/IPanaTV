@@ -65,6 +65,8 @@ object Core {
     // The menu
     external fun menu(row: Int, key: String, side: Int, start: Long, playing: Boolean): Array<String>
     external fun more(): Array<String>
+    external fun buttons(row: Int, key: String): Array<String>
+    external fun pressButton(row: Int, key: String, button: String): IntArray
     external fun choose(offer: Int, row: Int): IntArray
 
     // Playing

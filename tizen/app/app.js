@@ -32,6 +32,14 @@
     starFull: 'F 12 3.5 14.6 8.9 20.5 9.7 16.2 13.8 17.2 19.7 12 16.9 6.8 19.7 7.8 13.8 3.5 9.7 9.4 8.9',
     tick: 'L 7.5 12.3 10.7 15.6 16.6 8.8', right: 'L 10 7 15 12 10 17',
     lock: 'B 5 11 14 9.5 2; L 8 11 8 8 8.5 6 10 4.5 12 4 14 4.5 15.5 6 16 8 16 11',
+    subtitles: 'B 3 5 18 14 2.5; L 7 12 11 12; L 14 12 17 12; L 7 15.5 9 15.5; L 12 15.5 17 15.5',
+    sound: 'C 3.5 9.5 7 9.5 11.5 5.5 11.5 18.5 7 14.5 3.5 14.5; L 15 9 16.2 10.4 16.5 12 16.2 13.6 15 15; L 18 6.5 20 9.2 20.5 12 20 14.8 18 17.5',
+    speed: 'L 5.6 18 4 15.5 3.5 13 4.2 9.8 6 7 8.8 5.1 12 4.5 15.2 5.1 18 7 19.8 9.8 20.5 13 20 15.5 18.4 18; L 12 13 15.8 9.2',
+    shape: 'B 3 5 18 14 2.5; L 7 11 7 9 9 9; L 17 13 17 15 15 15',
+    sleep: 'C 20 14.2 17.4 15 14.6 14.8 12 13.4 10.2 11.2 9.4 8.4 9.7 5.6 10.8 3.5 7.5 5 5 8 4.2 12 5.2 16 8 19 12 20.2 16 19.2 19 16.8',
+    others: 'F 4.5 10.5 7.5 10.5 7.5 13.5 4.5 13.5; F 10.5 10.5 13.5 10.5 13.5 13.5 10.5 13.5; F 16.5 10.5 19.5 10.5 19.5 13.5 16.5 13.5',
+    start: 'L 5 5 5 9.5 9.5 9.5; L 5 9.5 7 6.8 10 5.2 13.5 5 16.8 6.5 19 9.4 19.5 13 18.2 16.3 15.5 18.6 12 19.3 8.5 18.3 6 15.8',
+    previous: 'L 18 6 9 12 18 18 18 6; L 6 6 6 18', next: 'L 6 6 15 12 6 18 6 6; L 18 6 18 18',
     lockOpen: 'B 2 11 14 9.5 2; L 13 11 13 8 13.5 6 15 4.5 17 4 19 4.5 20.5 6 21 8 21 10',
     again: 'L 4 12 4.4 9.5 5.5 7.3 7.3 5.5 9.5 4.4 12 4 14.5 4.4 16.7 5.5 18.5 7.3 19.6 9.5 20 12 19.6 14.5 18.5 16.7 16.7 18.5 14.5 19.6 12 20 9.5 19.6 7.3 18.5 5.5 16.7; L 1.5 9.5 4 12.5 6.8 9.8; L 12 7.5 12 12 15 14',
   };
@@ -882,7 +890,7 @@
   // line of it is carried out.
   var from = null;
   function showMenu(name, offers, ways, line, again) {
-    var back = from;
+    var back = from, side = watching() ? Player.chosen(offers.some(function (o) { return o.name.length > 37; }) ? 1280 : 720) : -1;
     var all = [{ name: name }].concat(offers, offers.length && ways.length ? [{ name: '' }] : [], ways), box = el('div');
     var lines = List(box, {
       draw: function (n) {
@@ -903,11 +911,19 @@
       },
       // Right goes where the arrow points, and left goes back.
       edge: function (way) {
-        if (way > 0) { if (all[lines.at].more) lines.press(lines.at); else close(); } else if (back) lines.behind();
+        if (way > 0) { if (all[lines.at].more) lines.press(lines.at); else if (side < 0) close(); } else if (back) lines.behind(); else if (side >= 0) close();
       },
     });
     if (back) lines.behind = function () { close(); back(); };
-    over(lines, el('div', 'menu' + (all.some(function (o) { return o.name.length > 37; }) ? ' wide' : ''), '', box));
+    var e = el('div', 'menu' + (all.some(function (o) { return o.name.length > 37; }) ? ' wide' : ''), '', box);
+    over(lines, e);
+    // What is chosen from the buttons below the picture opens above the button, and the picture stays as it is.
+    if (side >= 0) {
+      e.classList.add('above');
+      e.style.left = side + 'px';
+      box.style.height = Math.min(780, all.length * 80) + 'px';
+      by('over').className = 'shown clear';
+    }
     var lit = -1;
     if (!offers.length || !ways.length) all.forEach(function (o, n) { if (lit < 0 && (o.on && o.icon !== 'starFull' || /^✓/.test(o.name))) lit = n; });
     lines.fill(all.length, line > 0 && line < all.length ? line : lit > 0 ? lit : 1, 1, 78, 2);
@@ -917,7 +933,7 @@
   function offerEntries(s, at) {
     return entries(s).map(function (o, n) {
       var f = fields(o), whole = f[0], shape = whole[0] === '☆' ? 'star' : whole[0] === '★' ? 'starFull' : '', name = shape ? whole.slice(1).trim() : whole;
-      return { name: name, icon: shape, on: shape === 'starFull', more: !!f[1], press: function () {
+      return { name: name, icon: shape, on: shape === 'starFull', more: !!f[1], button: f[2], press: function () {
         var back = from;
         Core.ask('choose', n, at).then(function (then) {
           if (fields(then)[0] === 'menu') more(/^[+✓]  /.test(whole) ? 'Follow events like this' : name || 'Found', at, /^[+✓]  /.test(whole) ? n + 1 : 0, back);
@@ -947,7 +963,12 @@
       if (!p && asks && !settings && (r || sideRow >= 0)) also.push({ name: 'Search here', press: function () { seekFrom(!r); } });
       if (playing()) also.push({ name: 'Stop playing', press: function () { Player.close(); } });
       if (p && Player.play !== p) return;
-      showMenu(r ? r.title : (sides[sideRow] || {}).name || 'Menu', (p ? Player.entries() : []).concat(offerEntries(s, at), also), ways, line, function (n) { openMenu(r, sideRow, start, p, n); });
+      // Under "More", below the picture: what has no button there, in few lines.
+      if (p) return showMenu('More', [also[0]].concat(Player.rest(), offerEntries(s, at).filter(function (o) { return !o.button; }),
+        p.live ? [{ name: 'Back to the last channel', press: Player.last }] : [],
+        [{ name: 'Go to', more: true, press: function (back) { from = back; showMenu('Go to', ways, []); from = null; } },
+          { name: 'Technical details', press: Player.technical }, { name: 'Stop playing', press: function () { Player.close(); } }]), [], line, function (n) { openMenu(r, sideRow, start, p, n); });
+      showMenu(r ? r.title : (sides[sideRow] || {}).name || 'Menu', (offerEntries(s, at), also), ways, line, function (n) { openMenu(r, sideRow, start, p, n); });
     });
   }
 
@@ -1470,6 +1491,13 @@
     replayed: function (key, played) { Core.ask('replayed', key, played); },
     channel: function (key) { Core.ask('playChannel', key).then(function (s) { if (s && playing()) play(s); }); },
     menu: function (p) { openMenu({ key: p.key, title: p.title }, -1, 0, p); },
+    asking: function () { return !!menu; },
+    icon: icon,
+    buttons: function (p) { return Core.ask('buttons', here(), p.key).then(function (s) { var all = {}; entries(s).forEach(function (e) { var f = fields(e); all[f[0]] = f[1]; }); return all; }); },
+    pressButton: function (p, button, name) {
+      var at = here();
+      Core.ask('pressButton', at, p.key, button).then(function (then) { if (fields(then)[0] === 'menu') more(name, at); else act(then); Player.refresh(); });
+    },
     back: function (p) { if (guiding() && p.live && cornered()) toBack(); else Player.close(); },
     channels: function (p) { if (guiding() && cornered()) toBack(); else channels(p); },
     closed: function (p) {
@@ -1744,7 +1772,7 @@
     if (by('hint').className && hinting && code !== OK && !side.carry) unhint();
     if (code === OK) {
       if (!watching() && focused && focused.enter && focused.enter()) { e.preventDefault(); gone = true; return; }
-      if (!held && !e.repeat && !gone) held = setTimeout(function () { held = null; gone = true; if (watching() && !menu) around.menu(Player.play); else if (focused && focused.hold && !focused.carry) focused.hold(); }, 600);
+      if (!held && !e.repeat && !gone) held = setTimeout(function () { held = null; gone = true; if (watching() && !menu) Player.buttons(); else if (focused && focused.hold && !focused.carry) focused.hold(); }, 600);
       e.preventDefault();
       return;
     }
