@@ -99,6 +99,7 @@ You can check that a file is the one published here: its SHA-256 checksum is sho
 - Plan recordings from the TV guide or by time. The device may sleep: it is woken for them
 - Missing covers and descriptions, and age ratings, found without any account, if you turn them on
 - On a TV: search what is open, by going up from the titles or the categories
+- On a TV: hold OK over the picture for a row of buttons, such as subtitles, recording or the sleep timer
 - On a TV: type long links, logins and passwords on your phone, through a QR code
 - Age ratings for your country, and scores from IMDb and Rotten Tomatoes, if you turn them on
 - Text and buttons in the size you want

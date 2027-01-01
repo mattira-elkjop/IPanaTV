@@ -968,7 +968,7 @@
         p.live ? [{ name: 'Back to the last channel', press: Player.last }] : [],
         [{ name: 'Go to', more: true, press: function (back) { from = back; showMenu('Go to', ways, []); from = null; } },
           { name: 'Technical details', press: Player.technical }, { name: 'Stop playing', press: function () { Player.close(); } }]), [], line, function (n) { openMenu(r, sideRow, start, p, n); });
-      showMenu(r ? r.title : (sides[sideRow] || {}).name || 'Menu', (offerEntries(s, at), also), ways, line, function (n) { openMenu(r, sideRow, start, p, n); });
+      showMenu(r ? r.title : (sides[sideRow] || {}).name || 'Menu', offerEntries(s, at).concat(also), ways, line, function (n) { openMenu(r, sideRow, start, p, n); });
     });
   }
 
