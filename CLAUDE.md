@@ -8,6 +8,7 @@ A light Windows IPTV player in Rust: egui for the window, libVLC (loaded from `v
 - What several devices share is encrypted with the user's password, and playlists' links and logins go along only if the user ticks that. No Google account or access is ever in the repository.
 - Everything saved locally is encrypted (`core/src/secret.rs`). Never print or commit a playlist, link or login. Tests use made-up data.
 - Keep the app as light as possible: few dependencies, small files, little memory. Playlists can have 300,000 titles.
+- The app always feels fast, light and responsive, and quick input never breaks it: a key answers at once and waits for nothing. What was asked for on the way is dropped once the user has gone on, and a late answer never moves the choice back. "quick keys at any moment" tests this on both TV apps.
 - Films and episodes resume where they stopped. Live channels always start at the live moment, also after a pause, unless the user has turned on pausing for them (`core/src/rewind.rs`). What is kept for that has the limits that the user sets, never fills the drive, takes no second connection, and is deleted when the channel is left.
 - The watch history and resume points must never be lost: not by a crash, a power cut, a damaged file, an update or the provider's changes. Keep the tests that damage and interrupt it, and add one for every new way it could fail.
 - The repository is public. Never commit the owner's name, email, PC paths, playlists or provider. Commit as `mattira-elkjop` with GitHub's noreply address.

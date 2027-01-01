@@ -115,8 +115,10 @@ jobs:
           export NODE_PATH="$RUNNER_TEMP/browser/node_modules" CHANNEL=chrome
           node tizen/test/player.test.js
           node tizen/test/app.test.js --shots=pictures app & one=$!
+          node tizen/test/app.test.js --shots=pictures quick & two=$!
           node tizen/test/app.test.js --shots=pictures updates
           wait $one
+          wait $two
       - if: always()
         uses: actions/upload-artifact@v7
         with:

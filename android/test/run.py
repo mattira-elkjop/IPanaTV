@@ -436,6 +436,31 @@ def test_quick_keys():
     picture('round')
 
 
+def test_any_quick_keys():
+    """Quick keys at any moment: the app goes on, and can be used as before."""
+    import random
+    keys(BACK, wait=1)
+    pid, some = sh(f'pidof {APP}').strip(), random.Random(11)
+    assert pid
+    for n in range(12):
+        # All of one burst go in one go, without OK, which could change settings.
+        burst = some.choices([LEFT, UP, RIGHT, DOWN, TOP, END], [3, 4, 3, 6, 1, 1], k=40)
+        sh('input keyevent ' + ' '.join(map(str, burst)))
+        text = look()
+        assert text.strip(), f'nothing on the screen after {burst}'
+        if n % 3 == 2 and 'Playlists' not in text:
+            keys(OK, wait=1)
+            keys(BACK, wait=1)
+        assert sh(f'pidof {APP}').strip() == pid, f'the app has ended after {burst}'
+    for _ in range(3):
+        keys(*[LEFT] * 4, wait=0.3)
+        if 'Hold OK for sound' not in look():
+            break
+        keys(BACK, wait=1)
+    keys(*[LEFT] * 4, TOP, DOWN, DOWN, OK, wait=0.6)
+    see('Counting Film')
+
+
 def test_locked_category():
     """A lock for the category of the film: open once the PIN was entered, then closed. The pictures show both."""
     keys(BACK, wait=1)
@@ -1025,7 +1050,7 @@ TOUCH = [test_touch_real_android, test_touch_playlist, test_touch_channel, test_
 
 TESTS = [
     test_playlist, test_channel, test_other_channel, test_broken_connection, test_silent_provider,
-    test_larger_buffer_picture, test_larger_buffer_sound, test_lighter_version, test_held_ok, test_vlc_log, test_search_here, test_quick_keys, test_locked_category, test_film_resumes, test_update_keeps_the_place,
+    test_larger_buffer_picture, test_larger_buffer_sound, test_lighter_version, test_held_ok, test_vlc_log, test_search_here, test_quick_keys, test_any_quick_keys, test_locked_category, test_film_resumes, test_update_keeps_the_place,
 ]
 # These play for the longest.
 PAUSE = [test_pause_and_rewind, test_pause_only]

@@ -1,6 +1,6 @@
 /* Tries the whole app for Samsung TVs with a pretend TV and a pretend provider, whose channels are made up:
  *   tizen/build.sh && node tizen/test/app.test.js [--old=<chrome of Chromium 69>] [--shots=<folder>] [part of the names of tests, or a pattern]
- * `app` or `updates` instead of a name runs that half, so that both can run at the same time. */
+ * `app`, `quick` or `updates` instead of a name runs that part, so that all can run at the same time. */
 'use strict';
 const fs = require('fs');
 const http = require('http');
@@ -613,6 +613,7 @@ test('a TV without workers runs it beside the screen, with the same data', async
   await resumes();
 });
 
+half = 'quick';
 test('the lists go round at their ends, and quick keys reach the settings', async () => {
   const rails = async () => { for (let n = 0; n < 6 && !(await page.run('document.querySelector("#lists").classList.contains("rails")')); n++) await key(LEFT); };
   await rails();
@@ -647,6 +648,7 @@ test('the lists go round at their ends, and quick keys reach the settings', asyn
   await rails();
 });
 
+half = 'app';
 test('the settings can be read and changed', async () => {
   for (let n = 0; n < 6 && !(await page.run('document.querySelector("#lists").classList.contains("rails")')); n++) await key(LEFT);
   await keys(DOWN, DOWN, DOWN, DOWN);
@@ -777,6 +779,52 @@ test('a new TV gets the playlist and the history from the phone', async () => {
 });
 
 // Updating itself
+
+half = 'quick';
+test('quick keys at any moment break nothing, and each answers at once', async () => {
+  for (let n = 0; n < 20 && !(await page.run('document.querySelector("#lists").classList.contains("rails")')); n++) await key(n % 4 === 3 ? BACK : LEFT);
+  await page.run(`window.quick = { wrong: [], took: [] };
+    window.addEventListener('error', function (e) { quick.wrong.push(String(e.message)); });
+    window.addEventListener('unhandledrejection', function (e) { quick.wrong.push(String(e.reason && e.reason.stack || e.reason)); });
+    quick.seed = 11;
+    quick.next = function (n) { quick.seed = (quick.seed * 1103515245 + 12345) % 2147483648; return Math.floor(quick.seed / 65536) % n; };
+    quick.send = function (type, code) {
+      var e = new Event(type, { bubbles: true, cancelable: true }), from = performance.now();
+      e.keyCode = code;
+      document.body.dispatchEvent(e);
+      quick.took.push([Math.round(performance.now() - from), code]);
+    };
+    // OK changes something only outside of menus and settings.
+    quick.burst = function (left) {
+      if (!left) { quick.done = true; return; }
+      var all = [37, 37, 38, 38, 38, 39, 39, 40, 40, 40, 40, 427, 428, 13, 10009], code = all[quick.next(all.length)];
+      var quiet = document.querySelector('.menu') || /Settings/.test(document.getElementById('heading').innerText) || document.activeElement && document.activeElement.tagName === 'INPUT';
+      if (code === 13 && quiet) code = 40;
+      quick.send('keydown', code);
+      quick.send('keyup', code);
+      setTimeout(function () { quick.burst(left - 1); }, quick.next(3) ? quick.next(40) : quick.next(400));
+    };0`);
+  for (let n = 0; n < 12; n++) {
+    await page.run('quick.done=false;quick.burst(50);0');
+    await until('quick.done', 30);
+    await sleep(1200);
+    const wrong = await page.run('JSON.stringify(quick.wrong)');
+    if (wrong !== '[]') throw new Error(wrong);
+    // What is chosen in the main menu is what is open, unless the settings wait to be entered.
+    const [place, heading, seen] = JSON.parse(await page.run('JSON.stringify([(document.querySelector("#rail .on")||{}).innerText||"",document.querySelector("#heading").innerText,document.body.innerText.length])'));
+    if (!seen) throw new Error('the screen is empty');
+    if (place.trim() !== 'Settings' && !heading.includes(place.trim()) && !/Seasons/.test(heading)) throw new Error('"' + place + '" is chosen and "' + heading + '" is open');
+  }
+  const took = JSON.parse(await page.run('JSON.stringify(quick.took.sort(function(a,b){return b[0]-a[0]}))'));
+  console.log('the slowest keys, in ms: ' + took.slice(0, 5).map((t) => t[0] + ' (' + t[1] + ')').join(', ') + ', one in the middle: ' + took[took.length >> 1][0]);
+  if (took[took.length / 20 | 0][0] > 50) throw new Error('keys are slow');
+  // It can still be used as before.
+  for (let n = 0; n < 20 && !(await page.run('document.querySelector("#lists").classList.contains("rails")')); n++) await key(n % 4 === 3 ? BACK : LEFT);
+  await keys(TOP, DOWN, DOWN);
+  await on('Movies');
+  await key(OK);
+  await see('All movies');
+});
 
 half = 'updates';
 
