@@ -78,7 +78,7 @@ class MainActivity : Activity(), Around {
 
     private fun start() {
         message("Opening…")
-        later({ Core.phone(!television); Core.start(filesDir.path, Safe::class.java).also { Core.country(country()); keepIn(); look = coloured(Core.colours()) } }) { there ->
+        later({ Core.isPhone(!television); Core.start(filesDir.path, Safe::class.java).also { Core.country(country()); keepIn(); look = coloured(Core.colours()) } }) { there ->
             when (there) {
                 0 -> login()
                 1 -> locked { open("Opening the playlist…") { Core.load("") } }

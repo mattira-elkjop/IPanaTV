@@ -176,7 +176,7 @@ export! {
 
 export! {
     /// At the start: whether this is a phone or tablet.
-    fn Java_io_github_mattira_1elkjop_ipanatv_Core_phone(_env, on: jboolean) -> (), or (), {
+    fn Java_io_github_mattira_1elkjop_ipanatv_Core_isPhone(_env, on: jboolean) -> (), or (), {
         ipanatv_core::store::IS_PHONE.store(on != 0, std::sync::atomic::Ordering::Relaxed);
     }
 }
@@ -199,7 +199,7 @@ export! {
     /// What is due now, two lines of text each: a title, and when it starts. It is told once.
     fn Java_io_github_mattira_1elkjop_ipanatv_Core_reminders(env) -> jstring, or NOTHING, {
         let all: Vec<String> = ipanatv_core::remind::due(now()).iter().map(|c| { let (title, when) = c.text(); fields([&title, &when]) }).collect();
-        give(&env, &all.join(NEXT))
+        give(&env, &all.join("\u{1e}"))
     }
 }
 
