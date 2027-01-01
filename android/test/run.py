@@ -434,7 +434,6 @@ def test_locked_category():
     keys(OK, wait=1)
     pin()
     see('Counting Film')
-    keys(LEFT, wait=1)
     pick('Remove PIN lock', 1)
     see('Counting Film')
     menu()
