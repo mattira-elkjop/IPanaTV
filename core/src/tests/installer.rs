@@ -84,6 +84,11 @@ pub fn a_tv_gets_the_app(dir: &Path) {
         assert!(tv.state.heard.lock().unwrap().last().unwrap().starts_with("rm -f"));
     }
     set(&tv, "", &[]);
+    // The connection may break off twice, and the whole file is there in the end.
+    tv.state.breaks.store(2, std::sync::atomic::Ordering::Relaxed);
+    assert!(!put().ok().unwrap().already && tv.state.files.lock().unwrap()[THERE] == apk);
+    tv.state.breaks.store(3, std::sync::atomic::Ordering::Relaxed);
+    assert!(says(put()).contains("broke off ("));
     course.stop();
     assert!(says(put()).contains("Stopped"));
     course.begin();

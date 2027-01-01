@@ -59,6 +59,8 @@ pub struct State {
     pub heard: Mutex<Vec<String>>,
     /// The size of its messages.
     pub most: usize,
+    /// So many connections break off while a file comes.
+    pub breaks: std::sync::atomic::AtomicUsize,
     /// It has no room for files.
     pub full: bool,
 }
@@ -201,6 +203,9 @@ fn sync(wire: &mut Box<dyn Both>, state: &State, mine: u32, there: u32, most: us
                 assert!(f.body.len() <= most, "a message of {}", f.body.len());
                 Frame::write(wire, OKAY, mine, there, &[])?;
                 all.extend(f.body);
+                if all.len() > PART && state.breaks.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1)).is_ok() {
+                    return Err(ErrorKind::ConnectionReset.into());
+                }
             }
             CLSE => return Ok(()),
             _ => continue,

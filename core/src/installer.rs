@@ -249,43 +249,44 @@ pub fn install(ip: &str, port: u16, file: &Path, code: i64, version: &str, cours
         course.going()?;
         return other("The TV doesn't let this device in. Check that debugging is turned on there, as in step 1. Some TVs turn it off again after a restart.");
     };
-    let mut adb = None;
-    for n in 0..3 {
+    let (mut unpaired, mut sent, mut n) = (0, false, 0);
+    let (id, name, already) = loop {
         course.going()?;
-        if n > 0 {
+        // What was begun is done anew: the file is written over, and what is installed already is found so.
+        let broken = match Adb::open(at, &key, &|| course.tell("Your TV now asks whether to allow debugging. Choose Always allow, and then Allow.")) {
+            Ok(Opened::Here(mut adb)) => {
+                course.tell("Looking at the TV…");
+                match send(&mut adb, file, code, version, &mut sent, course) {
+                    Ok(done) => break done?,
+                    Err(e) if e.kind() == ErrorKind::NotFound => return other("This device can't read its own copy of IPanaTV. Restart it, then try again."),
+                    Err(e) => e,
+                }
+            }
             // Just after pairing the TV may still be writing it down.
-            std::thread::sleep(Duration::from_millis(700));
-        }
-        match Adb::open(at, &key, &|| course.tell("Your TV now asks whether to allow debugging. Choose Always allow, and then Allow.")) {
-            Ok(Opened::Here(a)) => {
-                adb = Some(a);
-                break;
+            Ok(Opened::Unpaired) if unpaired == 2 => return Err(Trouble::Pair),
+            Ok(Opened::Unpaired) => {
+                unpaired += 1;
+                std::thread::sleep(Duration::from_millis(700));
+                continue;
             }
-            Ok(Opened::Unpaired) => {}
             Ok(Opened::Refused) => return other("Nobody has allowed it on the TV. Try again, and choose Allow when the TV asks."),
-            Err(_) if n < 2 => {}
-            Err(_) => return other(BROKEN),
+            Err(e) => e,
+        };
+        course.going()?;
+        n += 1;
+        if n == 3 {
+            return other(format!("The connection to the TV broke off ({broken}). Check that the TV is on and the Wi-Fi works, then try again. The watch history on the TV is safe."));
         }
+        course.tell("The connection to the TV broke off. Trying again…");
+        std::thread::sleep(Duration::from_secs(2));
+    };
+    let name = name.unwrap_or_else(|| if saved.name.is_empty() { format!("Android TV, {ip}") } else { saved.name.clone() });
+    if saved.id.is_empty() {
+        forget_unnamed(ip);
     }
-    let Some(mut adb) = adb else { return Err(Trouble::Pair) };
-    course.tell("Looking at the TV…");
-    match send(&mut adb, file, code, version, course) {
-        Ok(Ok((id, name, already))) => {
-            let name = name.unwrap_or_else(|| if saved.name.is_empty() { format!("Android TV, {ip}") } else { saved.name.clone() });
-            if saved.id.is_empty() {
-                forget_unnamed(ip);
-            }
-            keep(&Television { id: if id.is_empty() { ip.into() } else { id }, name: name.clone(), ip: ip.into(), port: at.port(), version: version.into() });
-            Ok(Done { name, version: version.into(), already })
-        }
-        Ok(Err(t)) => Err(t),
-        Err(_) if course.stopped() => course.going().map(|_| unreachable!()),
-        Err(e) if e.kind() == ErrorKind::NotFound => other("This device can't read its own copy of IPanaTV. Restart it, then try again."),
-        Err(_) => other(BROKEN),
-    }
+    keep(&Television { id: if id.is_empty() { ip.into() } else { id }, name: name.clone(), ip: ip.into(), port: at.port(), version: version.into() });
+    Ok(Done { name, version: version.into(), already: already && !sent })
 }
-
-const BROKEN: &str = "The connection to the TV broke off. Check that the TV is on and the Wi-Fi works, then try again. The watch history on the TV is safe.";
 
 fn forget_unnamed(ip: &str) {
     let _one = SAVED.lock().unwrap_or_else(|e| e.into_inner());
@@ -308,7 +309,7 @@ fn is_on(ip: IpAddr) -> bool {
 
 type Sent = (String, Option<String>, bool);
 
-fn send(adb: &mut Adb, file: &Path, code: i64, version: &str, course: &Course) -> std::io::Result<Result<Sent, Trouble>> {
+fn send(adb: &mut Adb, file: &Path, code: i64, version: &str, sent: &mut bool, course: &Course) -> std::io::Result<Result<Sent, Trouble>> {
     let size = std::fs::metadata(file)?.len().max(1);
     let sdk = adb.shell("getprop ro.build.version.sdk", SOON)?;
     let id = adb.shell("getprop ro.serialno", SOON)?;
@@ -344,6 +345,7 @@ fn send(adb: &mut Adb, file: &Path, code: i64, version: &str, course: &Course) -
         return Ok(other(if why.contains("No space") { FULL.into() } else { format!("The TV didn't take the file ({}). Restart the TV, then try again.", clean(&why).unwrap_or_default()) }));
     }
     course.tell("Installing on the TV… If the TV asks something, allow it there.");
+    *sent = true;
     let said = adb.shell(&format!("pm install -r {THERE}"), Duration::from_secs(300));
     let _ = adb.shell(&format!("rm -f {THERE}"), SOON);
     if let Some(wrong) = refusal(&said?) {

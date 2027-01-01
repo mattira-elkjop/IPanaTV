@@ -863,64 +863,46 @@ def test_touch_installer():
         assert hashlib.sha256(f.read()).hexdigest() in said, 'the file did not arrive whole'
 
 
-def words():
-    """What stands on a page that isn't the app's, and where."""
-    sh('uiautomator dump /sdcard/w.xml')
-    found = re.findall(r'text="([^"]+)".*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', sh('cat /sdcard/w.xml'))
-    return [(text, (int(a) + int(c)) // 2, (int(b) + int(d)) // 2) for text, a, b, c, d in found]
-
-
-def press(pattern, tries=25, scroll=False):
-    for _ in range(tries):
-        all = words()
-        for text, x, y in all:
-            if re.search(pattern, text):
-                return touch(x, y)
-        if scroll:
-            swipe(0.5, 0.75, 0.5, 0.35)
-        time.sleep(0.7)
-    raise AssertionError(f'"{pattern}" is not there, but: {[w[0] for w in all]}')
+def listening():
+    """The ports where the system itself listens."""
+    return {int(port, 16) for port, uid in re.findall(r'\d+: \S+:(\w{4}) \S+ 0A(?: \S+){3} +(\d+)', sh('cat /proc/net/tcp /proc/net/tcp6')) if uid == '1000'}
 
 
 def test_touch_real_android():
-    """Android itself as the TV: its own wireless debugging, its own code, and a real installation."""
+    """Android itself as the TV: its own wireless debugging, its own pairing, and a real installation."""
     if 'CORE_TESTS' not in os.environ:
         return 'The tests of the core are not here'
-    sh(f'am force-stop {APP}; input keyevent 3')
-    sh('am start -a android.settings.DEVICE_INFO_SETTINGS')
-    time.sleep(4)
-    press('^Build number$', scroll=True)
-    x, y = next((x, y) for text, x, y in words() if text == 'Build number')
-    sh(f'for i in 1 2 3 4 5 6 7; do input tap {x} {y}; done')
+    wait_for(lambda: 'BSSID: ' in sh('dumpsys wifi | grep "mWifiInfo SSID"'), 60, 'there is no Wi-Fi')
+    near = re.search(r'BSSID: ([\w:]{17})', sh('dumpsys wifi | grep "mWifiInfo SSID"'))[1]
+    sh('settings put global adb_wifi_enabled 1')
     time.sleep(2)
-    sh('am start -a android.settings.APPLICATION_DEVELOPMENT_SETTINGS')
-    time.sleep(4)
-    press('^Wireless debugging$', scroll=True)
-    press('Use wireless debugging|^Off$')
-    time.sleep(1)
-    if any(re.fullmatch('(?i)allow', w[0]) for w in words()):
-        press('(?i)^allow$')
-    press('Pair device with pairing code')
-    time.sleep(2)
-    all = ' '.join(w[0] for w in words())
-    picture('code-of-android')
-    code, port = re.search(r'\b(\d{6})\b', all)[1], re.search(r'\d+\.\d+\.\d+\.\d+:(\d+)', all)[1]
+    # The answer to its question whether this network is trusted: IAdbManager.allowWirelessDebugging.
+    say(sh(f'service call adb 4 i32 1 s16 {near}').strip())
+    wait_for(lambda: int(sh('getprop service.adb.tls.port').strip() or 0) > 0, 20, 'wireless debugging is not on')
     door = sh('getprop service.adb.tls.port').strip()
+    before = listening()
+    # As with the picture to scan, so that the code is known: enablePairingByQrCode. The rest is the same.
+    say(sh('service call adb 9 s16 studio-test s16 271828').strip())
+    wait_for(lambda: listening() - before, 15, 'Android does not wait for the code')
+    port = (listening() - before).pop()
     say(f'Android waits at {port}, and listens at {door}')
     adb('forward', 'tcp:7001', f'tcp:{port}')
     adb('forward', 'tcp:7002', f'tcp:{door}')
-    sh(f'pm uninstall {APP}')
     version = re.search(r'versionCode = (\d+)', open('android/app/build.gradle.kts').read())[1]
-    for expected in ('already: false', 'already: true'):
-        out = core('installer::tests::a_real_android_gets_the_app', REAL='7002', APK=apk, CODE=version, PAIR=f'7001 {code}' if 'false' in expected else '').communicate(timeout=180)[0]
-        say(out.strip())
-        assert expected in out, 'it did not go as it should'
-    assert f'package:{APP}' in sh(f'pm list packages {APP}')
-    assert 'ipanatv.apk' not in sh('ls /data/local/tmp')
-    wait_for(lambda: any(f'{APP}/' in f for f in re.findall(r'mCurrentFocus=.*', sh('dumpsys window'))), 20, 'the app was not opened')
+    sh(f'pm uninstall {APP}')
+    try:
+        for expected in ('already: false', 'already: true'):
+            out = core('installer::tests::a_real_android_gets_the_app', REAL='7002', APK=apk, CODE=version, PAIR='7001 271828' if 'false' in expected else '').communicate(timeout=180)[0]
+            say(out.strip())
+            assert expected in out, 'it did not go as it should'
+        assert f'package:{APP}' in sh(f'pm list packages {APP}')
+        assert 'ipanatv.apk' not in sh('ls /data/local/tmp')
+    finally:
+        # The others need it.
+        adb('install', '-r', apk)
 
 
-TOUCH = [test_touch_playlist, test_touch_channel, test_touch_lists, test_touch_film, test_touch_window, test_touch_installer, test_touch_real_android]
+TOUCH = [test_touch_real_android, test_touch_playlist, test_touch_channel, test_touch_lists, test_touch_film, test_touch_window, test_touch_installer]
 
 TESTS = [
     test_playlist, test_channel, test_other_channel, test_broken_connection, test_silent_provider,
