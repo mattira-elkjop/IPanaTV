@@ -575,8 +575,8 @@ function Engine(tell) {
     if (/^(start|status|colours|askPin)$/.test(m.ask[0]) && !opened) return;
     if (m.ask[0] === 'load') opened = Date.now();
     // While someone goes through the lists, nothing that may take long gets between one key and the next.
-    // What is asked again and again until it is there does not count.
-    if (!/^(about|programme|status|sync|reminder|flow|record|due|guideDue|findNames|find|found)$/.test(m.ask[0])) moved = Date.now();
+    // Only these count, because other questions are asked again and again until that work is done.
+    if (/^(go|side|list|rows|programmes|press|menu)$/.test(m.ask[0])) moved = Date.now();
     rest(opened && Date.now() - opened < 5000 ? 2000 : Math.max(30, 700 - (Date.now() - moved)));
   }
 

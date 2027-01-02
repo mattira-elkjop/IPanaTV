@@ -179,17 +179,18 @@
     function skip(n) { return o.skip ? o.skip(n) : false; }
 
     function draw() {
-      var old = drawn;
+      // Read before anything changes: each time after a change lays out the whole page anew.
+      var old = drawn, across = count ? box.clientWidth : 0, most = count ? lines() : 1;
       drawn = {};
       if (!o.same || !count) empty(box);
       if (!count) return;
-      var line = Math.floor(at / columns), most = lines(), all = Math.ceil(count / columns);
+      var line = Math.floor(at / columns), all = Math.ceil(count / columns);
       if (line < top) top = line;
       if (line >= top + most) top = line - most + 1;
       // A heading above the first row is seen too.
       if (top > 0 && top === line && columns === 1 && skip(top - 1)) top--;
       top = Math.max(0, Math.min(top, all - most));
-      var wide = (box.clientWidth - (columns > 1 ? 28 : 0) * (columns - 1)) / columns, to = Math.min(count, (top + most + 1) * columns);
+      var wide = (across - (columns > 1 ? 28 : 0) * (columns - 1)) / columns, to = Math.min(count, (top + most + 1) * columns);
       var focus = focused === list;
       if (o.need) o.need(top * columns, to);
       for (var n = top * columns; n < to; n++) {

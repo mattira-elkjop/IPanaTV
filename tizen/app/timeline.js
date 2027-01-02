@@ -39,7 +39,7 @@ function Timeline(box, o) {
   function day(t) { var d = new Date(t * 1000); return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()] + ' ' + d.getDate() + '.' + (d.getMonth() + 1) + '.'; }
 
   // The programmes are asked for in blocks, somewhat beyond what is on the screen.
-  function need(first, last) {
+  function need(first, last, l, end) {
     var missing = false, n;
     for (n = Math.max(0, first - 1); n < Math.min(count, last + 1); n++) if (!asked[n]) missing = true;
     if (!missing) return;
@@ -48,8 +48,8 @@ function Timeline(box, o) {
     while (first < last && asked[first]) first++;
     while (last > first && asked[last - 1]) last--;
     for (n = first; n < last; n++) asked[n] = true;
-    var mine = round, l = left();
-    o.ask(l, l + Math.max(span(), 3 * HALF) + 6 * HALF, first, last).then(function (all) {
+    var mine = round;
+    o.ask(l, l + Math.max(end - l, 3 * HALF) + 6 * HALF, first, last).then(function (all) {
       if (mine !== round) return;
       all.forEach(function (list, i) { cells[first + i] = list; });
       if (at >= first && at < last) {
@@ -127,10 +127,12 @@ function Timeline(box, o) {
 
   guide = {
     draw: function () {
+      // Read once and before anything changes: each time after a change lays out the whole page anew.
+      var across = box.clientWidth, most = lines(), near = most > 3 ? 1 : 0;
       var old = drawn;
       drawn = {};
       if (!count) { box.textContent = ''; hours = ''; return; }
-      var now = time(), l = left(), end = l + span(), wide = names(), tall = high(), above = head(), focus = o.focus();
+      var now = time(), l = left(), end = l + Math.max(0, Math.floor((across - names()) / minute() * 60)), wide = names(), tall = high(), above = head(), focus = o.focus();
       function x(t) { return wide + (t - l) / 60 * minute(); }
       // What all rows have in common. The minute moves the line of now.
       var common = [l, end, wide, tall, Math.floor(now / 60), o.coming() ? 1 : 0].join(' '), top_ = l + ' ' + day(now) + ' ' + wide + ' ' + end;
@@ -138,15 +140,13 @@ function Timeline(box, o) {
         box.textContent = '';
         old = {};
         hours = top_;
-        var times = put(box, 'times', 0, 0, box.clientWidth, above);
+        var times = put(box, 'times', 0, 0, across, above);
         put(times, 'day', 0, 0, wide - 20, above, day(l) === day(now) ? 'Today' : day(l));
         for (var t = l; t < end; t += HALF) put(times, 'hour', x(t) + 8, 0, 160, above, clock(t));
       }
       // Whole rows only, with the chosen one always among them and one more in sight.
-      var most = lines(), near = most > 3 ? 1 : 0;
       top = Math.max(at - most + 1 + near, Math.min(top, Math.max(at - near, 0)));
       top = Math.max(0, Math.min(top, count - most));
-      need(top, Math.min(count, top + most));
       for (var row = top; row < Math.min(count, top + most); row++) {
         var y = above + (row - top) * (tall + 6), on = row === at, all = cells[row], was = old[row];
         // The chosen row is marked within, so it counts what is chosen in it.
@@ -160,7 +160,7 @@ function Timeline(box, o) {
         }
         var into = document.createElement('div'), same = common + o.same(row), name = was && was.same === same ? was.name : null;
         into.className = 'line';
-        into.style.cssText = 'left:0;top:' + y + 'px;width:' + box.clientWidth + 'px;height:' + tall + 'px';
+        into.style.cssText = 'left:0;top:' + y + 'px;width:' + across + 'px;height:' + tall + 'px';
         // With its logo, which would flicker if it were made anew.
         if (name) into.appendChild(name); else { name = put(into, 'channel', 0, 0, wide - 12, tall); name.appendChild(o.name(row)); }
         name.classList.toggle('on', on);
@@ -170,11 +170,11 @@ function Timeline(box, o) {
         if (!all.some(function (p) { return p.start < end; })) {
           // The channel of an event tells everything in its name.
           var title = o.title(row), long = title.length > 22;
-          put(into, 'cell' + (long ? '' : ' none') + (on ? ' on' + (focus ? ' focus' : '') : ''), wide, 0, box.clientWidth - wide, tall).appendChild(line('b', long ? title : o.coming() ? 'Being refreshed…' : 'Nothing is listed'));
+          put(into, 'cell' + (long ? '' : ' none') + (on ? ' on' + (focus ? ' focus' : '') : ''), wide, 0, across - wide, tall).appendChild(line('b', long ? title : o.coming() ? 'Being refreshed…' : 'Nothing is listed'));
           continue;
         }
         for (var n = 0; n < all.length && all[n].start < end; n++) {
-          var p = all[n], a = Math.max(x(p.start), wide), b = Math.min(x(p.stop), box.clientWidth) - 6;
+          var p = all[n], a = Math.max(x(p.start), wide), b = Math.min(x(p.stop), across) - 6;
           if (b - a < 4) continue;
           var live = p.start <= now && now < p.stop, chosen = on && p.start === start;
           var e = put(into, 'cell' + (live ? ' live' : '') + (chosen ? ' on' + (focus ? ' focus' : '') : ''), a, 0, b - a, tall);
@@ -189,6 +189,7 @@ function Timeline(box, o) {
         }
       }
       for (var gone in old) if (old[gone].e.parentNode === box) box.removeChild(old[gone].e);
+      need(top, Math.min(count, top + most), l, end);
     },
     // Fills it anew, at the same time and programme if `stay`.
     fill: function (many, row, stay) {
