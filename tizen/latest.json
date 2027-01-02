@@ -1,12 +1,12 @@
 {
-  "version": "1.37.1",
-  "link": "https://github.com/mattira-elkjop/IPanaTV/releases/download/v1.37.1/IPanaTV-Samsung.wgt",
-  "sha256": "b5cbef9c834fe6175dbef34b5f20f3449806a1b17dccd2724239f630edaba73c",
-  "size": 1314732,
+  "version": "1.38.0",
+  "link": "https://github.com/mattira-elkjop/IPanaTV/releases/download/v1.38.0/IPanaTV-Samsung.wgt",
+  "sha256": "537227f0db7b59387fc8674757f9a51957e6a3cbf5c96cbdcfb1f9d1a894da1c",
+  "size": 1330090,
   "update": {
-    "link": "https://github.com/mattira-elkjop/IPanaTV/releases/download/v1.37.1/IPanaTV-Samsung-update.bin",
-    "sha256": "7c39346cde994ad86801858fee36ee12dfe1eef749fb037d62180ab7d87c976b",
-    "size": 3688943,
+    "link": "https://github.com/mattira-elkjop/IPanaTV/releases/download/v1.38.0/IPanaTV-Samsung-update.bin",
+    "sha256": "d32de5d3afa7a5f9df5841d9943b6046af9c0a3eff095580a10c46fc1b6795d5",
+    "size": 3735667,
     "needs": 1
   }
 }
