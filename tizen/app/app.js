@@ -74,7 +74,7 @@
 
   var Core = (function () {
     var worker, waits = {}, next = 1, wasm = null, here = false, tries = 0, begun = false, instead = false;
-    var core = { ask: ask, start: start, ready: function () {}, news: function () {}, broken: function () {}, lost: '' };
+    var core = { ask: ask, start: start, ready: function () {}, news: function () {}, broken: function () {}, lost: '', longest: ['', 0] };
     function post(m) { if (worker) worker.postMessage(m); }
 
     // Asks for something by its name, with what goes with it.
@@ -97,7 +97,8 @@
       if (m.news) return core.news();
       if (m.unsaved) return core.unsaved(m.unsaved);
       if (m.lost) core.lost = m.lost;
-      core.waited = m.waited;
+      if (m.id) core.waited = m.waited;
+      if (m.ran > core.longest[1]) core.longest = [m.what, m.ran];
       if (m.id) {
         var w = waits[m.id];
         delete waits[m.id];
@@ -170,12 +171,17 @@
 
   function List(box, o) {
     var count = 0, at = 0, top = 0, columns = 1, high = 80, gap = 4, list;
+    // The rows that are drawn. With `same`, which tells what a row shows, one stays as long as that does:
+    // making them all anew with each key is slow on a TV.
+    var drawn = {};
     function room() { return box.clientHeight; }
     function lines() { return Math.max(1, Math.floor((room() + gap) / (high + gap))); }
     function skip(n) { return o.skip ? o.skip(n) : false; }
 
     function draw() {
-      empty(box);
+      var old = drawn;
+      drawn = {};
+      if (!o.same || !count) empty(box);
       if (!count) return;
       var line = Math.floor(at / columns), most = lines(), all = Math.ceil(count / columns);
       if (line < top) top = line;
@@ -187,17 +193,23 @@
       var focus = focused === list;
       if (o.need) o.need(top * columns, to);
       for (var n = top * columns; n < to; n++) {
-        var e = o.draw(n, n === at, focus && n === at);
+        var what = o.same ? o.same(n) + '\x1d' + wide + ' ' + high : '', was = old[n], stays = o.same && was && was.what === what;
+        var e = stays ? was.e : o.draw(n, n === at, focus && n === at);
         if (!e) continue;
-        e.classList.add('row');
-        if (n === at) { e.classList.add('on'); if (focus) e.classList.add('focus'); }
+        if (stays) delete old[n]; else e.classList.add('row');
+        e.classList.toggle('on', n === at);
+        e.classList.toggle('focus', focus && n === at);
+        var y = (Math.floor(n / columns) - top) * (high + gap);
+        if (!stays || was.y !== y) e.style.top = y + 'px';
+        if (!stays) inOrder(box, e, n, old, drawn);
+        drawn[n] = { e: e, what: what, y: y };
+        if (stays) continue;
         e.style.left = (n % columns) * (wide + 28) + 'px';
-        e.style.top = (Math.floor(n / columns) - top) * (high + gap) + 'px';
         e.style.width = wide + 'px';
         e.style.height = high + 'px';
         e.setAttribute('data-row', n);
-        box.appendChild(e);
       }
+      if (o.same) for (var gone in old) if (old[gone].e.parentNode === box) box.removeChild(old[gone].e);
     }
 
     // The next one in this direction that can be chosen, or -1.
@@ -302,26 +314,29 @@
 
   function row(s) {
     var f = fields(s);
-    return { key: f[0], number: f[1], title: f[2], beside: f[3], end: f[4], text: f[5], part: f[6] === '' ? -1 : f[6] / 1000, star: f[7] !== '', isNew: f[8] !== '', framed: f[9] !== '', logo: f[10].split('\n')[0], seek: f[10].split('\n')[1] || '', done: f[11] !== '', badge: f[12], keeps: f[13] !== '' };
+    return { raw: s, key: f[0], number: f[1], title: f[2], beside: f[3], end: f[4], text: f[5], part: f[6] === '' ? -1 : f[6] / 1000, star: f[7] !== '', isNew: f[8] !== '', framed: f[9] !== '', logo: f[10].split('\n')[0], seek: f[10].split('\n')[1] || '', done: f[11] !== '', badge: f[12], keeps: f[13] !== '' };
   }
 
   // Rows are asked for in blocks, and drawn when they are there.
   var asking = {}, round = 0;
+  var aged = {}; // those that are shown until they have come again
+  var stamp = 0; // rises when pictures were found
+  function sameRow(n) { return settings ? 'setting' + Math.random() : stamp + (rows[n] ? rows[n].raw + (covers ? 'c' + coverWide : '') : '') + (heads[n] ? 'h' : ''); }
   function need(from, to) {
     if (settings) return;
     var first = -1, last = -1;
-    for (var n = Math.max(0, from - 4); n < Math.min(many, to + 12); n++) if (!rows[n] && !asking[n]) { if (first < 0) first = n; last = n; }
+    for (var n = Math.max(0, from - 4); n < Math.min(many, to + 12); n++) if ((!rows[n] || aged[n]) && !asking[n]) { if (first < 0) first = n; last = n; }
     if (first < 0) return;
     for (n = first; n <= last; n++) asking[n] = true;
     var mine = round;
     Core.ask('rows', first, last + 1).then(function (s) {
       if (mine !== round) return;
-      entries(s).forEach(function (r, i) { delete asking[first + i]; if (r) rows[first + i] = row(r); });
+      entries(s).forEach(function (r, i) { delete asking[first + i]; delete aged[first + i]; if (r) rows[first + i] = row(r); });
       if (!settings) shown().draw();
       if (first <= here() && here() <= last && built) moved(here(), true);
     });
   }
-  function forget() { rows = {}; asking = {}; round++; }
+  function forget() { rows = {}; aged = {}; asking = {}; round++; }
 
   // Drawing
 
@@ -352,7 +367,7 @@
     });
   }
   var drawing = null;
-  function redraw() { if (!drawing) drawing = setTimeout(function () { drawing = null; if (!settings && !watching()) shown().draw(); }, 30); }
+  function redraw() { if (!drawing) drawing = setTimeout(function () { drawing = null; stamp++; if (!settings && !watching()) shown().draw(); }, 30); }
   function picture(r) {
     // Its own, unless that is gone, or else what was found elsewhere.
     var link = r.logo && images[r.logo] !== 'no' ? r.logo : '', what = '';
@@ -438,6 +453,7 @@
   rail.off = function (n) { return n === 4 || n < SETTINGS && places[n + 1] === 0; };
 
   var side = List(by('side'), {
+    same: function (n) { return sides[n].raw || 'setting' + Math.random(); },
     draw: function (n) {
       var s = sides[n], e = el('div', 'entry', '', el('span', 'one', s.name));
       ends(e, s);
@@ -454,6 +470,7 @@
 
   var list = List(by('list'), {
     draw: drawRow,
+    same: sameRow,
     need: need,
     skip: function (n) { return settings ? !settings[n] || !settings[n].press : !!heads[n]; },
     press: function (n) {
@@ -483,12 +500,14 @@
       return Core.ask('programmes', first, last, from, to).then(function (s) {
         return s.split('\x1e').map(function (row) {
           var f = row ? row.split('\x1f') : [], all = [];
+          all.raw = row;
           for (var n = 0; n + 2 < f.length; n += 3) all.push({ title: f[n], start: +f[n + 1], stop: +f[n + 2] });
           return all;
         });
       });
     },
     title: function (n) { return rows[n] ? rows[n].title : ''; },
+    same: sameRow,
     name: function (n) {
       var r = rows[n], e = el('div');
       if (!r) return e;
@@ -708,7 +727,7 @@
     }, times ? 0 : 120);
   }
 
-  function aside(s) { var f = fields(s); return { name: f[0], note: f[1], news: !!f[2], lock: ['', 'lock', 'lockOpen'][+f[3] || 0] }; }
+  function aside(s) { var f = fields(s); return { raw: s, name: f[0], note: f[1], news: !!f[2], lock: ['', 'lock', 'lockOpen'][+f[3] || 0] }; }
   // What stands at the right end of a category: its number, and its lock if it has one.
   function ends(e, s) {
     if (s.note) e.appendChild(el('small', '', s.note));
@@ -1301,6 +1320,7 @@
           { name: '', value: ['IPanaTV ' + version + (version !== Starter.installed ? ' (updated by itself, your phone or computer installed ' + Starter.installed + ')' : ''), model(), 'engine ' + (navigator.userAgent.match(/Chrom\w*\/(\d+)/) || ['', '?'])[1] + ' ' + Core.where()].join('  ·  ') },
           opening[0] ? { name: '', value: opening[0] } : null,
           opening[1] ? { name: '', value: opening[1] } : null,
+          pace.length ? { name: '', value: paceNow() } : null,
           unguided ? { name: '', value: unguided } : null,
           unsaved || Safe.trouble() ? { name: '', value: [unsaved, Safe.trouble()].filter(Boolean).join('  ·  ') } : null,
         ],
@@ -1433,7 +1453,7 @@
     update(function () { return Core.ask('take', keyHere()).then(function (n) { return +n < 0 ? at : n; }); });
   }
   // The rows may say something new, though they are the same.
-  function again() { forget(); if (guiding()) guide.again(); else list.draw(); status(); }
+  function again() { for (var n in rows) aged[n] = true; asking = {}; round++; if (guiding()) guide.again(); else list.draw(); status(); }
 
   var sharing = null, shared = false;
   function share(ms) { clearTimeout(sharing); sharing = setTimeout(shareNow, ms); }
@@ -1810,8 +1830,21 @@
     if (guiding()) guide.choose(n); else { list.choose(n); moved(n); }
     focus(shown());
   }
+  // How long the last keys took to show, and which question kept the core busy the longest. About tells it, because
+  // only the TV itself knows how fast it is.
+  var pace = [];
+  function paced(e) {
+    var from = e.timeStamp > 0 && e.timeStamp <= performance.now() ? e.timeStamp : performance.now();
+    requestAnimationFrame(function () { setTimeout(function () { pace.push(performance.now() - from); if (pace.length > 200) pace.shift(); }, 0); });
+  }
+  function paceNow() {
+    if (!pace.length) return '';
+    var all = pace.slice().sort(function (a, b) { return a - b; });
+    return 'The last ' + all.length + ' keys: shown after ' + Math.round(all[all.length >> 1]) + ' ms, the slowest after ' + Math.round(all[all.length - 1]) + ' ms. Longest work: ' + Core.longest[0] + ', ' + (Core.longest[1] / 1000).toFixed(1) + ' s';
+  }
   document.addEventListener('keydown', function (e) {
     var code = e.keyCode;
+    paced(e);
     repeats = e.repeat;
     if (!e.repeat && digit(code)) { e.preventDefault(); return; }
     // OK goes there without waiting for another digit.

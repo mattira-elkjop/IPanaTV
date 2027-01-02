@@ -155,7 +155,7 @@ input.focus { border-color: var(--accentLine); }
 .guiding #list { display: none; }
 .guiding #about { height: 296px; }
 .guiding #about p { -webkit-line-clamp: 4; }
-#guide > div { position: absolute; overflow: hidden; white-space: nowrap; }
+#guide > div, #guide > div > div { position: absolute; overflow: hidden; white-space: nowrap; }
 .day { font-size: calc(30px * var(--size)); font-weight: 600; padding-left: 20px; }
 .hour { font-size: calc(28px * var(--size)); color: var(--muted); }
 .channel { border-radius: 12px; background: var(--panel); }

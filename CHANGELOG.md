@@ -12,6 +12,8 @@
 - On Windows, the button in the taskbar blinks if a reminder comes while the window is behind others
 - On Samsung TVs reminders still need the app to be open
 
+**The Samsung app answers the remote control faster.** A key press redraws only the rows that change, and no longer the whole guide or list. Logos stay in place meanwhile. What can wait, such as descriptions and sync, no longer starts between two key presses. **Settings**, **About** tells how long your last key presses took to show
+
 ## 1.35.0
 
 On all devices:

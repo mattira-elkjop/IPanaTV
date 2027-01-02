@@ -1,11 +1,22 @@
+'use strict';
+// Puts row `n` among the others in their order. `old` and `drawn` hold, by number, those of before and of now.
+function inOrder(box, e, n, old, drawn) {
+  if (old[n] && old[n].e.parentNode === box) { box.replaceChild(e, old[n].e); delete old[n]; return; }
+  var next = null, least = Infinity;
+  [old, drawn].forEach(function (all) { for (var k in all) if (+k > n && +k < least && all[k].e.parentNode === box) { least = +k; next = all[k].e; } });
+  box.insertBefore(e, next);
+}
+
 // The TV guide: channels below each other, with their programmes along the time, as in the other apps.
 // The remote control goes from programme to programme.
-'use strict';
 
 // `o` has ask(from, to, first, last) for the programmes of rows between two times, name(row, on) for what
 // stands at the left, title(row), size(), focus(), and press, hold, moved and edge as a list has them.
 function Timeline(box, o) {
   var HALF = 1800, DAY = 86400;
+  // The rows that are drawn, each in a box of its own. One stays as long as it shows the same, because making
+  // them all anew with each key is slow on a TV.
+  var drawn = {}, hours = '';
   var count = 0, at = 0, start = 0, top = 0, cells = {}, asked = {}, round = 0, settle = false, guide;
   // The time at the left edge, or 0 for now, and the time that the choice stays at from channel to channel.
   var from = 0, anchor = 0;
@@ -103,7 +114,7 @@ function Timeline(box, o) {
     guide.draw();
   }
 
-  function put(kind, x, y, wide, tall, text) {
+  function put(into, kind, x, y, wide, tall, text) {
     var e = document.createElement('div');
     e.className = kind;
     e.style.left = x + 'px';
@@ -111,38 +122,62 @@ function Timeline(box, o) {
     e.style.width = wide + 'px';
     e.style.height = tall + 'px';
     if (text !== undefined) e.textContent = text;
-    return box.appendChild(e);
+    return into.appendChild(e);
   }
 
   guide = {
     draw: function () {
-      box.textContent = '';
-      if (!count) return;
+      var old = drawn;
+      drawn = {};
+      if (!count) { box.textContent = ''; hours = ''; return; }
       var now = time(), l = left(), end = l + span(), wide = names(), tall = high(), above = head(), focus = o.focus();
       function x(t) { return wide + (t - l) / 60 * minute(); }
-      put('day', 0, 0, wide - 20, above, day(l) === day(now) ? 'Today' : day(l));
-      for (var t = l; t < end; t += HALF) put('hour', x(t) + 8, 0, 160, above, clock(t));
+      // What all rows have in common. The minute moves the line of now.
+      var common = [l, end, wide, tall, Math.floor(now / 60), o.coming() ? 1 : 0].join(' '), top_ = l + ' ' + day(now) + ' ' + wide + ' ' + end;
+      if (hours !== top_) {
+        box.textContent = '';
+        old = {};
+        hours = top_;
+        var times = put(box, 'times', 0, 0, box.clientWidth, above);
+        put(times, 'day', 0, 0, wide - 20, above, day(l) === day(now) ? 'Today' : day(l));
+        for (var t = l; t < end; t += HALF) put(times, 'hour', x(t) + 8, 0, 160, above, clock(t));
+      }
       // Whole rows only, with the chosen one always among them and one more in sight.
       var most = lines(), near = most > 3 ? 1 : 0;
       top = Math.max(at - most + 1 + near, Math.min(top, Math.max(at - near, 0)));
       top = Math.max(0, Math.min(top, count - most));
       need(top, Math.min(count, top + most));
       for (var row = top; row < Math.min(count, top + most); row++) {
-        var y = above + (row - top) * (tall + 6), on = row === at, all = cells[row];
-        var name = put('channel' + (on ? ' on' : ''), 0, y, wide - 12, tall);
-        name.appendChild(o.name(row));
+        var y = above + (row - top) * (tall + 6), on = row === at, all = cells[row], was = old[row];
+        // The chosen row is marked within, so it counts what is chosen in it.
+        var what = common + '\x1d' + o.same(row) + '\x1d' + (all ? all.raw : '-') + '\x1d' + (on ? start + (focus ? 'f' : '') : '');
+        if (was && was.what === what) {
+          if (was.y !== y) was.e.style.top = y + 'px';
+          was.y = y;
+          drawn[row] = was;
+          delete old[row];
+          continue;
+        }
+        var into = document.createElement('div'), same = common + o.same(row), name = was && was.same === same ? was.name : null;
+        into.className = 'line';
+        into.style.cssText = 'left:0;top:' + y + 'px;width:' + box.clientWidth + 'px;height:' + tall + 'px';
+        // With its logo, which would flicker if it were made anew.
+        if (name) into.appendChild(name); else { name = put(into, 'channel', 0, 0, wide - 12, tall); name.appendChild(o.name(row)); }
+        name.classList.toggle('on', on);
+        inOrder(box, into, row, old, drawn);
+        drawn[row] = { e: into, what: what, y: y, same: same, name: name };
         if (!all) continue;
         if (!all.some(function (p) { return p.start < end; })) {
           // The channel of an event tells everything in its name.
           var title = o.title(row), long = title.length > 22;
-          put('cell' + (long ? '' : ' none') + (on ? ' on' + (focus ? ' focus' : '') : ''), wide, y, box.clientWidth - wide, tall).appendChild(line('b', long ? title : o.coming() ? 'Being refreshed…' : 'Nothing is listed'));
+          put(into, 'cell' + (long ? '' : ' none') + (on ? ' on' + (focus ? ' focus' : '') : ''), wide, 0, box.clientWidth - wide, tall).appendChild(line('b', long ? title : o.coming() ? 'Being refreshed…' : 'Nothing is listed'));
           continue;
         }
         for (var n = 0; n < all.length && all[n].start < end; n++) {
           var p = all[n], a = Math.max(x(p.start), wide), b = Math.min(x(p.stop), box.clientWidth) - 6;
           if (b - a < 4) continue;
           var live = p.start <= now && now < p.stop, chosen = on && p.start === start;
-          var e = put('cell' + (live ? ' live' : '') + (chosen ? ' on' + (focus ? ' focus' : '') : ''), a, y, b - a, tall);
+          var e = put(into, 'cell' + (live ? ' live' : '') + (chosen ? ' on' + (focus ? ' focus' : '') : ''), a, 0, b - a, tall);
           if (live && x(now) > a && x(now) < b) {
             // Behind the text, so that it can be read.
             var here = line('i', '');
@@ -153,6 +188,7 @@ function Timeline(box, o) {
           e.appendChild(line('small', clock(p.start) + ' – ' + clock(p.stop)));
         }
       }
+      for (var gone in old) if (old[gone].e.parentNode === box) box.removeChild(old[gone].e);
     },
     // Fills it anew, at the same time and programme if `stay`.
     fill: function (many, row, stay) {

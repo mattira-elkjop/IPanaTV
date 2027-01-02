@@ -453,6 +453,7 @@ function Engine(tell) {
   var beside = false; // whether such a worker has ever fetched something
   var saving = false, idle = null, broken = false, waiting = [], later = [];
   var opened = 0; // when the lists came
+  var moved = 0; // when the user last went somewhere
   function memory() { return wasm.memory; }
 
   function copy(changes) {
@@ -545,7 +546,8 @@ function Engine(tell) {
   function goOn() {
     idle = null;
     if (broken) return;
-    var did = safely(function () { return wasm.go_on(); });
+    var from = Date.now(), did = safely(function () { return wasm.go_on(); });
+    if (Date.now() - from > 50) tell({ what: 'background', ran: Date.now() - from });
     if (did) tell({ news: true });
     save();
     rest(did ? 0 : 400);
@@ -562,17 +564,20 @@ function Engine(tell) {
 
   function answer(m) {
     if (broken) return;
-    var said = safely(function () { return ask(m.ask); });
+    var from = Date.now(), said = safely(function () { return ask(m.ask); }), ran = Date.now() - from;
     if (said === null) return;
     save();
     // It waits for a server, and is asked again then.
     if (said === '\x1d') { later.push(m); return; }
-    tell({ id: m.id, answer: said, lost: net.lost(), waited: net.waited() });
+    tell({ id: m.id, answer: said, lost: net.lost(), waited: net.waited(), what: m.ask[0], ran: ran });
     if (idle) { clearTimeout(idle); idle = null; }
     // Nothing else gets in front while the app opens: the screen of a slow TV takes its time between its questions.
     if (/^(start|status|colours|askPin)$/.test(m.ask[0]) && !opened) return;
     if (m.ask[0] === 'load') opened = Date.now();
-    rest(opened && Date.now() - opened < 5000 ? 2000 : 30);
+    // While someone goes through the lists, nothing that may take long gets between one key and the next.
+    // What is asked again and again until it is there does not count.
+    if (!/^(about|programme|status|sync|reminder|flow|record|due|guideDue|findNames|find|found)$/.test(m.ask[0])) moved = Date.now();
+    rest(opened && Date.now() - opened < 5000 ? 2000 : Math.max(30, 700 - (Date.now() - moved)));
   }
 
   function begin(m) {
