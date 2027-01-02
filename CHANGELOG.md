@@ -18,6 +18,8 @@ On all devices:
 - **A new device can get its playlist from Google Drive.** Choose **Get it from Google Drive** on the first page, sign in with the code, and enter your sync password. The playlist comes with your favourites and watch history, and the device is in the sync from then on. It needs **Backup and sync** on another device of yours, with the playlist logins included. If they are not, the app tells what to do
 - **Samsung TVs: Settings, About tells what opening the app was spent on**, this time and the time before
 - **Samsung TVs: sync, descriptions and covers wait until the lists are there** when the app opens
+- **The TV guide is refreshed again by itself on Android and Samsung TVs, phones and tablets.** With a saved guide the app waited half an hour before it looked for a newer one, and with "At each opening" it never did. After some days the guide was gone
+- **Samsung TVs: the last category** is no longer drawn over the line at the bottom
 
 ## 1.34.0
 

@@ -236,7 +236,7 @@ thread_local!(static SHUT: std::cell::Cell<bool> = const { std::cell::Cell::new(
 
 /// Parts that need a data folder of their own, each in a process of its own so that they need not wait
 /// for each other. They wait a lot, because they record in real time.
-const APART: [&str; 8] = ["found_elsewhere", "passwords", "drive", "reminders", "records", "records_far_away", "plans", "pauses"];
+const APART: [&str; 9] = ["found_elsewhere", "passwords", "drive", "reminders", "guide", "records", "records_far_away", "plans", "pauses"];
 
 #[test]
 fn recordings_and_plans() {
@@ -275,6 +275,7 @@ fn apart() {
         "found_elsewhere" => newer::recordings_of_other_devices(),
         "passwords" => newer::passwords_for_the_sync(),
         "reminders" => newer::reminders_without_the_app(),
+        "guide" => newer::a_saved_guide_is_refreshed(),
         "drive" => a_drive_between_devices(),
         other => panic!("{other}"),
     }

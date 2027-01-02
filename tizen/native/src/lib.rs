@@ -178,7 +178,8 @@ fn answer(app: &mut App, what: &str, with: &[&str]) -> String {
         "guide" => {
             let (account, links) = (tv.lib.account.clone(), tv.lib.account.guide_links(&tv.lib.playlist.guide_link));
             let got = if word(0) == "1" { net::fetch_guides(&account, &links) } else { net::read_guides(&account) };
-            got.map(|g| tv.take_guide(g)).err().unwrap_or_default()
+            // 2: another worker has just fetched and saved it.
+            got.map(|g| if word(0) == "0" { tv.take_saved_guide(g) } else { tv.take_guide(g) }).err().unwrap_or_default()
         }
         // The same in a worker of its own, which only makes the files: the id of the playlist, then the addresses.
         "makeGuide" => {
