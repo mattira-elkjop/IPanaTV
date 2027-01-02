@@ -1,5 +1,10 @@
 # Changes
 
+## 1.38.0
+
+On Samsung TVs:
+- **A trial of subtitles in live channels.** Samsung's player doesn't tell of them, so the app reads the channel by itself, over the one connection, and draws DVB subtitles and teletext over the picture. While a channel plays, open **Technical details** and press Left. The page tells what your TV can do. Everything else plays as before
+
 ## 1.37.1
 
 On Samsung TVs:

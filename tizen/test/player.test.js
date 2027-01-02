@@ -776,6 +776,40 @@ test('settings go to the TV before it prepares', async () => {
   ok(c.indexOf('setListener') < c.indexOf('prepareAsync') && c.indexOf('setDisplayRect') < c.indexOf('prepareAsync') && c.indexOf('prepareAsync') < c.indexOf('play'));
 });
 
+test('the trial of live subtitles has the only connection, and the channel comes back after it', async () => {
+  const seen = [];
+  window.Stream = {
+    engine: () => ({ yes: ['H.264'], no: ['AC-3'] }),
+    watch: (link) => {
+      seen.push('begins with ' + TV.open);
+      return { time: () => 30, choose: (n) => seen.push('chosen ' + n), stop: () => seen.push('ends with ' + TV.open),
+        state: { status: 'answer 200', answered: 1, problem: 'at ' + link, tracks: [{ kind: 'dvb', language: 'swe' }, { kind: 'teletext', language: 'swe' }], subtitles: [{ kind: 'dvb', language: 'swe' }, { kind: 'teletext', language: 'swe' }], chosen: 0, bytes: 1e6, lost: 0, work: 9, ways: [], drawn: 2, stalls: 0 } };
+    }
+  };
+  const channel = Main.channel();
+  await watch(channel);
+  await press(K.INFO);
+  await press(K.LEFT);
+  await TV.pass(2000);
+  const page = document.getElementById('pv-live').textContent;
+  ok(/✓ dvb Swedish/.test(page) && /teletext Swedish/.test(page), page);
+  ok(!/http|\/live\//.test(page), 'it shows the address: ' + page);
+  await press(K.DOWN);
+  await TV.pass(20000);
+  same([TV.open, TV.state()], [0, 'NONE']);
+  await press(K.BACK);
+  await TV.pass(4000);
+  same(seen, ['begins with 0', 'chosen 1', 'ends with 0']);
+  same([TV.open, TV.state(), !!document.getElementById('pv-live'), Player.isOpen], [1, 'PLAYING', false, true]);
+  // And when everything is closed from within it.
+  await press(K.INFO);
+  await press(K.LEFT);
+  Player.close();
+  await TV.pass(3000);
+  same([seen.length, TV.open, Player.isOpen, TV.saver], [5, 0, false, 1]);
+  delete window.Stream;
+});
+
 test('the details page tells everything but the address and the login', async () => {
   const tracks = TRACKS.concat([{ index: 7, type: 'TEXT', extra_info: '{"track_lang":"eng","uri":"http:\\/\\/line.example.com:8080\\/movie\\/alice\\/s3cretpass\\/77001.mkv"}' }]);
   await watch(Main.film({ subtitle: '=Finnish' }), { tracks: tracks, current: WITH.current });

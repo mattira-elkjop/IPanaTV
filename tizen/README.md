@@ -6,6 +6,7 @@ A web app for Samsung TVs from 2020 (Tizen 5.5) or newer. People install it from
 - `app/core.js` runs the core beside the screen (or on it, if a TV allows no workers), and gives it files, time and the network. `app/safe.js` keeps what is saved: a database, and a second copy of what must not be lost in two files that take turns, each with a checksum. The key is in the TV's own key store. A newer playlist or TV guide is made by a second worker, so that the lists go on meanwhile
 - `app/timeline.js` the TV guide along the time
 - `app/app.js` the screens, `app/player.js` the picture, sound and subtitles, through Samsung's AVPlay
+- `app/stream.js` reads a live channel by itself, for the subtitles that AVPlay doesn't tell of. So far only a trial in Technical details. Its tests (`node tizen/test/stream.test.js`) use `test/live.ts`, which `test/live.py` makes
 - `app/starter.js` what is installed begins with this. It starts the newest version that the app has fetched, or the installed one, and `app/worker.js` runs the core of a fetched one. These two, `app/index.html` and `app/config.xml` only change by an installation from the phone, so they hardly ever do. If they must, raise `NUMBER` in the starter and `NEEDS` in `pack.js`: TVs with an older starter then ask for the phone. Everything else comes with an update: a new script or style goes into `data-run` in `index.html`
 - `app/config.xml` the name and ID. **They never change**: another ID would be another app, without the history
 

@@ -1,6 +1,6 @@
 [package]
 name = "ipanatv"
-version = "1.37.1"
+version = "1.38.0"
 edition = "2024"
 
 [workspace]

@@ -129,6 +129,7 @@ jobs:
           npm install --silent --no-save --prefix "$RUNNER_TEMP/browser" playwright
           export NODE_PATH="$RUNNER_TEMP/browser/node_modules" CHANNEL=chrome
           node tizen/test/player.test.js
+          node tizen/test/stream.test.js
           node tizen/test/app.test.js --shots=pictures app & one=$!
           node tizen/test/app.test.js --shots=pictures quick & two=$!
           node tizen/test/app.test.js --shots=pictures updates

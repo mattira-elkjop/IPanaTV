@@ -82,5 +82,10 @@ html.pv-open #over, html.pv-open #hint { z-index: 1100; }
 #pv-trial > div { position: relative; }
 #pv-trial .pv-hole { position: absolute; box-shadow: 0 0 0 2000px #14161a; outline: 4px solid #ffc24a; }
 #pv-trial .pv-none { left: 0; top: 0; width: 1px; height: 1px; outline: 0; }
+#pv-live { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; background: #14161a; color: #f3f3f4; font-size: 25px; line-height: 33px; }
+#pv-live video, #pv-live canvas, #pv-live .pv-frame { position: absolute; left: 24px; top: 24px; width: 1152px; height: 648px; }
+#pv-live .pv-frame { outline: 4px solid #3a3b40; }
+#pv-live .pv-told { position: absolute; left: 1208px; top: 24px; width: 690px; }
+#pv-live .pv-asked { position: absolute; left: 24px; top: 700px; width: 1152px; font-size: 30px; line-height: 42px; }
 .pv-trial-name { font-size: 44px; line-height: 60px; font-weight: bold; color: #ffc24a; }
 .pv-details-foot { float: right; line-height: 52px; color: var(--pv-soft, #9a9ba0); }

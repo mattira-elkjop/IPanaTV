@@ -620,6 +620,70 @@
   }
   let trialTimer = 0;
 
+  // The trial of live subtitles: the app reads the channel by itself, and the web engine plays it.
+  let live = null, liveTimer = 0;
+  function tryLive(yes) {
+    if (!yes === !live) return;
+    if (!yes) {
+      clearInterval(liveTimer);
+      live.page.parentNode.removeChild(live.page);
+      live.it.stop();
+      live = null;
+      // Some providers take a moment until the connection counts as ended.
+      if (p) { const mine = turn; paint(); setTimeout(function () { if (mine === turn && p) begin(true); }, 400); }
+      return;
+    }
+    turn++;
+    clearTimeout(goTimer);
+    goTimer = 0;
+    again = 0;
+    message = '';
+    shut();
+    saver(false);
+    note('Trial of live subtitles');
+    const page = make('div', '', ui.root);
+    page.id = 'pv-live';
+    make('div', 'pv-frame', page);
+    const video = make('video', '', page), canvas = make('canvas', '', page);
+    canvas.width = 1152;
+    canvas.height = 648;
+    live = { page: page, told: make('div', 'pv-told', page), asked: make('div', 'pv-asked', page), it: null };
+    live.it = Stream.watch(link, video, canvas);
+    liveTimer = setInterval(drawLive, 1000);
+    drawLive();
+    paint();
+  }
+  function drawLive() {
+    const s = live.it.state, t = live.it.time(), lines = [], e = Stream.engine();
+    const head = function (x) { lines.push([x]); }, say = function (x) { lines.push(['', x]); };
+    head('TV');
+    say((device() || 'unknown') + '  ·  ' + Math.round(t) + ' s');
+    say('Plays: ' + (e.yes.join(', ') || 'nothing'));
+    say('Not: ' + (e.no.join(', ') || '–') + (window.tizentvwasm ? '.  Samsung’s other player is there' : ''));
+    head('Reading');
+    say(s.status + (s.answered ? ', after ' + s.answered.toFixed(1) + ' s' : ''));
+    say((s.bytes / 1e6).toFixed(1) + ' MB, ' + (s.bytes * 8 / 1e6 / Math.max(t, 1)).toFixed(1) + ' Mbit/s, lost ' + s.lost + ', work ' + (s.work / t / 10).toFixed(0) + ' %');
+    say('In it: ' + (s.tracks.map(function (x) { return (x.kind || 'kind ' + x.type) + (x.language ? ' ' + x.language : '') + (x.hard ? ' (hard of hearing)' : ''); }).join(', ') || 'nothing yet'));
+    head('Picture and sound');
+    say(s.shape ? s.shape.width + ' × ' + s.shape.height + (s.shape.interlaced ? ', interlaced' : '') + ', ' + s.codec.slice(-12, -1) : s.kind ? s.kind : 'none yet');
+    say((s.first ? 'Moves since ' + s.first.toFixed(1) + ' s' : 'Doesn’t move yet') + ', at ' + (s.at || 0).toFixed(1) + ' s, ahead ' + (s.ahead || 0).toFixed(1) + ' s');
+    if (s.frames) say('Pictures: ' + s.frames[0] + ', left out ' + s.frames[1] + ', stops ' + s.stalls);
+    say('Sound: ' + (s.way || 'none') + (s.sound && s.sound.layer ? ', layer ' + s.sound.layer : '') + (s.heard === undefined ? '' : ', decoded ' + Math.round(s.heard / 1000) + ' kB'));
+    s.ways.slice(-4).forEach(function (w) { say('Not with ' + w); });
+    if (s.refused) say('Start refused: ' + s.refused);
+    head('Subtitles');
+    if (!s.subtitles.length) say(s.tracks.length ? 'This channel has none' : 'not known yet');
+    s.subtitles.forEach(function (x, n) { const r = (s.readers || [])[n] || [0, 0]; say((n === s.chosen ? '✓ ' : '') + x.kind + ' ' + (language(x.language) || '?') + ': ' + r[0] + ' packets, ' + r[1] + ' changes'); });
+    say('Shown: ' + s.drawn);
+    if (s.problem) { head('Problem'); say(s.problem); }
+    live.told.textContent = '';
+    lines.forEach(function (l) { if (l[0]) make('div', 'pv-section', live.told).textContent = l[0]; else make('div', 'pv-line', live.told).textContent = clean(l[1]); });
+    live.asked.textContent = '';
+    make('div', 'pv-trial-name', live.asked).textContent = 'Trial of live subtitles';
+    make('div', '', live.asked).textContent = 'Wait 30 seconds, then take a photo of this page. Does the picture move smoothly? Is there sound? Are there subtitles at the right time?';
+    make('div', '', live.asked).textContent = (s.subtitles.length > 1 ? 'Up and down: other subtitles.  ' : '') + 'Back: end';
+  }
+
   function applyShape() {
     if (!opened) return;
     // As large as it has to be for the picture to reach all edges, with what is too much outside of the screen.
@@ -993,6 +1057,7 @@
     if (!p) return;
     const time = now();
     if (sleep && time >= sleep) return Player.close();
+    if (live) return;
     if (after && time >= after) {
       after = 0;
       if (p.autoNext && alone < ALONE) {
@@ -1072,6 +1137,7 @@
 
   /** Takes over a new title, and lets go of the one before. */
   function take(play) {
+    tryLive(false);
     remember();
     session++;
     taken = now();
@@ -1178,6 +1244,7 @@
     if (!p) return;
     if (document.hidden) {
       if (away) return;
+      tryLive(false);
       remember();
       clearInterval(timer);
       clearTimeout(goTimer);
@@ -1298,6 +1365,12 @@
     alone = 0;
     still = time;
     if (c === KEY.ESCAPE) c = KEY.BACK;
+    if (live) {
+      const s = live.it.state, n = s.subtitles.length;
+      if (!held && (c === KEY.BACK || c === KEY.STOP)) tryLive(false);
+      if (!held && n > 1 && (c === KEY.UP || c === KEY.DOWN)) { live.it.choose((s.chosen + (c === KEY.DOWN ? 1 : n - 1)) % n); drawLive(); }
+      return true;
+    }
     if (trial >= 0) {
       if (!held && (c === KEY.BACK || c === KEY.OK)) tryOut(c === KEY.OK && trial < TRIALS.length ? trial + 1 : -1);
       return true;
@@ -1307,6 +1380,7 @@
       if (c === KEY.UP || c === KEY.DOWN) { ui.details.scrollTop += c === KEY.UP ? -200 : 200; return true; }
       if (c === KEY.BACK || c === KEY.OK) { if (!held) openDetails(false); return true; }
       if (c === KEY.RIGHT && !held && free()) { openDetails(false); tryOut(0); return true; }
+      if (c === KEY.LEFT && !held && p.live && window.Stream) { openDetails(false); tryLive(true); return true; }
       if (c === KEY.LEFT || c === KEY.RIGHT) return true;
     }
     if (menu) {
@@ -1865,7 +1939,7 @@
     // Seen by a camera that is held still for a moment, so it is all on one page as far as possible.
     const at = ui.details.scrollTop;
     ui.details.textContent = '';
-    make('div', 'pv-details-foot', ui.details).textContent = 'No address or login is shown here.  Up and down: scroll.  Right: test small pictures.  Back: close';
+    make('div', 'pv-details-foot', ui.details).textContent = 'No address or login is shown here.  Up and down: scroll.  Right: test small pictures.  ' + (p.live ? 'Left: test live subtitles.  ' : '') + 'Back: close';
     make('div', 'pv-details-name', ui.details).textContent = 'Technical details';
     const left = make('div', 'pv-column', ui.details);
     const right = make('div', 'pv-column pv-events', ui.details);
@@ -1885,6 +1959,7 @@
   function box(to) {
     if (small === to && ui.root.pvBoxed === to) return;
     if (trial >= 0) tryOut(-1);
+    tryLive(false);
     small = ui.root.pvBoxed = to;
     menu = null;
     detailsOpen = false;
@@ -1945,6 +2020,7 @@
       trial = -1;
       shut();
       p = null;
+      if (live) { tryLive(false); saver(true); }
       Player.isOpen = small = false;
       clearInterval(timer);
       clearTimeout(goTimer);
@@ -1965,7 +2041,7 @@
     key: key,
 
     /** Shows the row of buttons, or the menu if there is no room for them now. */
-    buttons: function () { if (after || detailsOpen) around.menu(p); else toButtons(); },
+    buttons: function () { if (live) return; if (after || detailsOpen) around.menu(p); else toButtons(); },
     refresh: function () { if (p) refresh(); },
 
     /** Where a menu of this width belongs, above the chosen button. -1 without one. */
