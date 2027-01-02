@@ -371,14 +371,26 @@ test('right opens what has an arrow in the menu, and left goes back', async () =
 
 half = 'both';
 test('films have covers, and resume where they stopped', async () => {
-  await keys(LEFT, LEFT, DOWN);
+  // The channel in the small picture ends where the channels are left.
+  if (!(await page.run('Player.isOpen'))) await key(OK);
+  await until(small);
+  await keys(LEFT, LEFT);
+  if (!(await page.run(small))) throw new Error('it ended before the channels were left');
+  await key(DOWN);
   await see('Film 1');
+  await until('!Player.isOpen');
   await sleep(500);
   await keys(OK);
   await see('Film 1');
   await sleep(400);
   await shot('movies');
   if (!(await chosen()).includes('Film')) await key(RIGHT);
+  // Covers that quick keys pass by are not fetched. Those that stay on the screen are, soon after.
+  const without = '[].filter.call(document.querySelectorAll("#list .picture img"), function (i) { return !i.src; }).length';
+  const quick = await page.run('(function(){for(var i=0;i<3;i++){var e=new Event("keydown",{bubbles:true,cancelable:true});e.keyCode=40;document.body.dispatchEvent(e)}return ' + without + '})()');
+  if (!quick) throw new Error('covers are fetched between quick keys');
+  await until('document.querySelectorAll("#list .picture img").length > 5 && ' + without + ' === 0');
+  await keys(UP, UP, UP);
   const film = await chosen();
   await key(OK);
   await until('Player.isOpen && webapis.avplay.getState()==="PLAYING"');

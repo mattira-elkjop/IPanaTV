@@ -321,8 +321,8 @@
   // Rows are asked for in blocks, and drawn when they are there.
   var asking = {}, round = 0;
   var aged = {}; // those that are shown until they have come again
-  var stamp = 0; // rises when pictures were found
-  function sameRow(n) { return settings ? 'setting' + Math.random() : stamp + (rows[n] ? rows[n].raw + (covers ? 'c' + coverWide : '') : '') + (heads[n] ? 'h' : ''); }
+  // What a row shows, with the picture that was found for it: only the row that gets one is made anew.
+  function sameRow(n) { var r = rows[n]; return settings ? 'setting' + Math.random() : (r ? r.raw + '\x1d' + (r.logo || r.seek ? pictureOf(r) : '') + (covers ? 'c' + coverWide : '') : '') + (heads[n] ? 'h' : ''); }
   function need(from, to) {
     if (settings) return;
     var first = -1, last = -1;
@@ -368,14 +368,33 @@
     });
   }
   var drawing = null;
-  function redraw() { if (!drawing) drawing = setTimeout(function () { drawing = null; stamp++; if (!settings && !watching()) shown().draw(); }, 30); }
+  function redraw() { if (!drawing) drawing = setTimeout(function () { drawing = null; if (!settings && !watching()) shown().draw(); }, 30); }
+  // Its own, unless that is gone, or else what was found elsewhere.
+  function pictureOf(r) {
+    if (r.logo && images[r.logo] !== 'no') return r.logo;
+    var found = r.seek && pictured[r.seek];
+    return found && found !== '0' && images[found] !== 'no' ? found : '';
+  }
+  // Pictures that a quick user passes by are not fetched: reading them is the slowest work there is for a TV.
+  var keyAt = 0, later = [], laterTimer = null;
+  function calm() {
+    laterTimer = null;
+    var left = keyAt + 180 - performance.now();
+    if (left > 0) { laterTimer = setTimeout(calm, left + 5); return; }
+    later.splice(0).forEach(function (i) { if (document.contains(i[0])) i[0].src = i[1]; });
+  }
+  function fetchPicture(i, link) {
+    i.decoding = 'async';
+    if (performance.now() - keyAt > 180) { i.src = link; return; }
+    later.push([i, link]);
+    if (later.length > 200) later = later.filter(function (l) { return document.contains(l[0]); });
+    if (!laterTimer) laterTimer = setTimeout(calm, 185);
+  }
   function picture(r) {
-    // Its own, unless that is gone, or else what was found elsewhere.
-    var link = r.logo && images[r.logo] !== 'no' ? r.logo : '', what = '';
-    if (!link && r.seek) {
+    var link = pictureOf(r), what = '';
+    if (r.seek && (!r.logo || images[r.logo] === 'no')) {
       what = r.seek;
       if (!pictured[what]) lookUp(what);
-      if (pictured[what] !== '0' && images[pictured[what]] !== 'no') link = pictured[what];
     }
     var e = el('div', 'picture'), letter = (r.title.match(/[A-Za-z0-9\u00c0-\uffff]/) || [''])[0].toUpperCase();
     e.appendChild(el('span', '', letter));
@@ -389,7 +408,7 @@
       };
       // Those that were there before don't show the letter first.
       if (images[link] === 'yes') { e.classList.add('has'); e.firstChild.textContent = ''; }
-      i.src = link;
+      fetchPicture(i, link);
       e.appendChild(i);
     }
     return e;
@@ -832,6 +851,8 @@
   function go(place, enter) {
     drop();
     rest();
+    // Only the channels have the picture beside them.
+    if (playing() && place !== LIVE) Player.close();
     if (place === SETTINGS) return openSettings();
     settings = null;
     update(function () { return Core.ask('go', place); }, function () { if (enter) into(); });
@@ -1838,16 +1859,23 @@
   var pace = [];
   function paced(e) {
     var from = e.timeStamp > 0 && e.timeStamp <= performance.now() ? e.timeStamp : performance.now();
-    requestAnimationFrame(function () { setTimeout(function () { pace.push(performance.now() - from); if (pace.length > 200) pace.shift(); }, 0); });
+    var kind = watching() ? 'in full screen' : settings ? 'in the settings' : guiding() ? 'in the guide' : covers ? 'between covers' : 'in lists';
+    if (Player.small) kind += ' beside a picture';
+    requestAnimationFrame(function () { setTimeout(function () { pace.push([performance.now() - from, kind]); if (pace.length > 200) pace.shift(); }, 0); });
   }
   function paceNow() {
     if (!pace.length) return '';
-    var all = pace.slice().sort(function (a, b) { return a - b; });
-    return 'The last ' + all.length + ' keys: shown after ' + Math.round(all[all.length >> 1]) + ' ms, the slowest after ' + Math.round(all[all.length - 1]) + ' ms. Longest work: ' + Core.longest[0] + ', ' + (Core.longest[1] / 1000).toFixed(1) + ' s';
+    var all = pace.map(function (p) { return p[0]; }).sort(function (a, b) { return a - b; }), kinds = {};
+    pace.forEach(function (p) { (kinds[p[1]] = kinds[p[1]] || []).push(p[0]); });
+    var each = Object.keys(kinds).map(function (k) { var l = kinds[k].sort(function (a, b) { return a - b; }); return [l[l.length >> 1], l.length, k]; });
+    each.sort(function (a, b) { return b[0] - a[0]; });
+    return 'The last ' + all.length + ' keys: shown after ' + Math.round(all[all.length >> 1]) + ' ms, the slowest after ' + Math.round(all[all.length - 1]) + ' ms' +
+      (each.length > 1 ? ' (' + each.slice(0, 3).map(function (e) { return e[1] + ' ' + e[2] + ': ' + Math.round(e[0]) + ' ms'; }).join(', ') + ')' : '') + '. Longest work: ' + Core.longest[0] + ', ' + (Core.longest[1] / 1000).toFixed(1) + ' s';
   }
   document.addEventListener('keydown', function (e) {
     var code = e.keyCode;
     paced(e);
+    if (code !== OK) keyAt = performance.now();
     repeats = e.repeat;
     if (!e.repeat && digit(code)) { e.preventDefault(); return; }
     // OK goes there without waiting for another digit.

@@ -1,5 +1,13 @@
 # Changes
 
+## 1.37.1
+
+On Samsung TVs:
+- **The small picture ends when you leave Live TV.** It stayed over the settings, films and series, and the channel went on. Other devices already did this
+- **Going through covers is quick.** The TV fetched and read each cover that went past. Now it reads those that are on the screen when you pause
+- A cover that was found makes only its own place anew, and no longer all on the screen
+- **Settings, About** tells where your keys were the slowest
+
 ## 1.37.0
 
 **The app opens much faster for those who have used it for long.** It went through all titles of the playlist once for every group of favourites and for the watch history, and at every opening it searched all episodes for series that the provider has taken away. A computer does in 0.13 s now what took it 0.4 s. All devices gain from this, slow TVs the most.
