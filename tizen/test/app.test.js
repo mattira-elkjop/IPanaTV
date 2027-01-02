@@ -981,6 +981,29 @@ test('everything can be used while the playlist is refreshed, and an open menu s
   late = 0;
 });
 
+test('the saved guide is there while the playlist is refreshed at the start', async () => {
+  await setting('Playlists', 'Refresh automatically');
+  await key(OK);
+  await until('!!document.querySelector("#over .menu")', 3);
+  await key(TOP);
+  await on('Every time');
+  await key(OK);
+  await sleep(300);
+  await keys(LEFT, LEFT, LEFT, TOP, DOWN);
+  await on('Live');
+  await key(OK);
+  await see('Channel 1');
+  await sleep(800);
+  late = 9000;
+  const before = given;
+  await open();
+  await see('Refreshing the playlist', 30);
+  await until('document.querySelector("#lists").classList.contains("guiding")', 4);
+  if (given !== before) throw new Error('the playlist came too early for this test');
+  await see('Programme');
+  late = 0;
+});
+
 half = 'updates';
 
 const running = () => page.run('Starter.version');

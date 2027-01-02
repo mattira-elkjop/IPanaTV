@@ -475,6 +475,7 @@
   // The channels with their programmes along the time.
   var strayed = false;
   var guide = Timeline(by('guide'), {
+    coming: function () { return fetching === 'TV guide'; },
     size: function () { return size; },
     focus: function () { return focused === guide; },
     ask: function (from, to, first, last) {
@@ -695,6 +696,7 @@
       (start ? Core.ask('programme', n, start) : Core.ask('about', series && !picked ? -1 : n, r.key)).then(function (s) {
         if (mine !== told || settings || seeking) return;
         var a = fields(s), e = empty(by('about'));
+        if (fetching === 'TV guide' && /^The TV guide lists nothing/.test(a[2])) a[2] = 'A newer TV guide is on its way.';
         // The right arrow leads to all of it.
         e.appendChild(el('h1', '', '', a[2] ? el('small', '', 'More  ›') : null, el('span', '', a[0])));
         e.appendChild(el('div', 'facts', a[1]));
@@ -1362,9 +1364,14 @@
     refreshing = true;
     (starting ? Core.ask('guide', '0') : Promise.resolve('')).then(function () { return Core.ask('due', starting); }).then(function (due) {
       refreshing = false;
-      if (starting && !settings && !playing()) again();
+      if (starting) withGuide();
       if (due && !playing()) refresh(true); else guideAndNames(starting);
     });
+  }
+  // The saved guide is open now: the channels are shown along the time. An open menu stays.
+  function withGuide() {
+    if (!built || settings || playing() || guiding()) return;
+    if (menu || side.carry) setTimeout(withGuide, 1000); else update(here);
   }
   // The TV guide was asked for while something played. It is made up for when nothing plays any more.
   var owed = false, unguided = '';
@@ -1375,7 +1382,7 @@
     Core.ask('guideDue', starting).then(function (due) {
       if (!due && !asked) { refreshing = false; return nameSeries(); }
       fetching = 'TV guide';
-      status();
+      if (guiding()) again(); else status();
       return Core.ask('guide', '1').then(function (problem) {
         refreshing = false;
         fetching = '';

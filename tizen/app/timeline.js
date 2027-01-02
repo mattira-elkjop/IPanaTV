@@ -135,7 +135,7 @@ function Timeline(box, o) {
         if (!all.some(function (p) { return p.start < end; })) {
           // The channel of an event tells everything in its name.
           var title = o.title(row), long = title.length > 22;
-          put('cell' + (long ? '' : ' none') + (on ? ' on' + (focus ? ' focus' : '') : ''), wide, y, box.clientWidth - wide, tall).appendChild(line('b', long ? title : 'Nothing is listed'));
+          put('cell' + (long ? '' : ' none') + (on ? ' on' + (focus ? ' focus' : '') : ''), wide, y, box.clientWidth - wide, tall).appendChild(line('b', long ? title : o.coming() ? 'Being refreshed…' : 'Nothing is listed'));
           continue;
         }
         for (var n = 0; n < all.length && all[n].start < end; n++) {

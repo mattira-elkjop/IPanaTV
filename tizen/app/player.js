@@ -32,6 +32,16 @@
   const WHOLE = [0, 0, 1920, 1080];
   const CORNER = [1368, 24, 512, 288];
 
+  // Some TVs leave a small picture black although the sound goes on. Which ones show, only the TV itself can tell.
+  const TRIALS = [
+    { rect: [440, 24, 1440, 810] },
+    { rect: [920, 24, 960, 540] },
+    { rect: [1240, 24, 640, 360] },
+    { rect: CORNER },
+    { rect: CORNER, how: 'PLAYER_DISPLAY_MODE_FULL_SCREEN', name: 'stretched' },
+    { rect: CORNER, anew: true, name: 'opened anew' }
+  ];
+
   const SHAPES = [
     { id: 'own', name: 'Original' },
     { id: 'fill', name: 'Fill screen, cuts the edges' },
@@ -117,6 +127,7 @@
   let offers = {};
   let menu = null;
   let detailsOpen = false;
+  let trial = -1;         // the picture test is at this one of TRIALS, or past the last
   let detailsDrawn = 0;
   let timer = 0;
   let goTimer = 0;
@@ -277,7 +288,7 @@
     if (!call('open', link)) return broken('PLAYER_ERROR_INVALID_URI');
     call('setListener', listener(mine));
     method = '';
-    place(small ? CORNER : WHOLE);
+    place(spot());
     if (p.agent) call('setStreamingProperty', 'USER_AGENT', p.agent);
     // AVPlay takes no less than 4 seconds.
     const seconds = Math.max(4, Math.round((p.live ? ahead : 0) / 1000));
@@ -583,15 +594,42 @@
     return call('setDisplayRect', rect[0], rect[1], rect[2], rect[3]);
   }
 
+  function spot() { return trial >= 0 ? (TRIALS[trial] || { rect: WHOLE }).rect : small ? CORNER : WHOLE; }
+
+  /** The picture test: what plays is shown small in several ways, one after the other. -1 ends it. */
+  function tryOut(n) {
+    clearTimeout(trialTimer);
+    trial = n;
+    const t = TRIALS[n];
+    const old = document.getElementById('pv-trial');
+    if (old) old.parentNode.removeChild(old);
+    const video = ui.root.firstChild;
+    ['left', 'top', 'width', 'height'].forEach(function (k, i) { video.style[k] = t ? t.rect[i] + 'px' : ''; });
+    if (n >= 0) {
+      const page = make('div', '', ui.root);
+      page.id = 'pv-trial';
+      const hole = make('div', t ? 'pv-hole' : 'pv-hole pv-none', page);
+      if (t) ['left', 'top', 'width', 'height'].forEach(function (k, i) { hole.style[k] = t.rect[i] + 'px'; });
+      const letter = 'ABCDEF'.charAt(n);
+      make('div', 'pv-trial-name', page).textContent = t ? 'Picture ' + letter + ' of A–F' : 'Which letters had a moving picture?';
+      make('div', '', page).textContent = t ? t.rect[2] + ' × ' + t.rect[3] + (t.name ? ', ' + t.name : '') + '. Does the picture move in the frame? Note the letter.  OK: next  ·  Back: end' : 'Send the letters to the maker of IPanaTV.  Back: end';
+      if (t) trialTimer = setTimeout(function () { tryOut(n + 1); }, 12000);
+    }
+    if (t && t.anew) begin(true); else if (free()) applyShape();
+    paint();
+  }
+  let trialTimer = 0;
+
   function applyShape() {
     if (!opened) return;
     // As large as it has to be for the picture to reach all edges, with what is too much outside of the screen.
-    let rect = small ? CORNER : WHOLE;
-    if (shape === 'fill' && !small) {
+    const own = !small && trial < 0;
+    let rect = spot();
+    if (shape === 'fill' && own) {
       const v = tracks.filter(function (t) { return t.type === 'VIDEO' && t.width > 0 && t.height > 0; })[0];
-      const own = v ? v.width / v.height : 16 / 9;
+      const wide = v ? v.width / v.height : 16 / 9;
       // Pictures of 720 by 576 or 480 are made for 4:3.
-      const ratio = v && v.width <= 720 && own < 1.6 ? 4 / 3 : own;
+      const ratio = v && v.width <= 720 && wide < 1.6 ? 4 / 3 : wide;
       if (ratio > 16 / 9 + 0.01) {
         const w = Math.round(1080 * ratio);
         rect = [Math.round((1920 - w) / 2), 0, w, 1080];
@@ -600,7 +638,7 @@
         rect = [0, Math.round((1080 - h) / 2), 1920, h];
       }
     }
-    const how = shape === 'stretch' && !small ? 'PLAYER_DISPLAY_MODE_FULL_SCREEN' : 'PLAYER_DISPLAY_MODE_LETTER_BOX';
+    const how = shape === 'stretch' && own || (TRIALS[trial] || {}).how ? 'PLAYER_DISPLAY_MODE_FULL_SCREEN' : 'PLAYER_DISPLAY_MODE_LETTER_BOX';
     if (how !== method && call('setDisplayMethod', how)) method = how;
     if (!place(rect) && shape === 'fill') {
       shape = 'own';
@@ -1253,10 +1291,15 @@
     alone = 0;
     still = time;
     if (c === KEY.ESCAPE) c = KEY.BACK;
+    if (trial >= 0) {
+      if (!held && (c === KEY.BACK || c === KEY.OK)) tryOut(c === KEY.OK && trial < TRIALS.length ? trial + 1 : -1);
+      return true;
+    }
     if (c === KEY.INFO) { if (!held) openDetails(!detailsOpen); return true; }
     if (detailsOpen) {
       if (c === KEY.UP || c === KEY.DOWN) { ui.details.scrollTop += c === KEY.UP ? -200 : 200; return true; }
       if (c === KEY.BACK || c === KEY.OK) { if (!held) openDetails(false); return true; }
+      if (c === KEY.RIGHT && !held && free()) { openDetails(false); tryOut(0); return true; }
       if (c === KEY.LEFT || c === KEY.RIGHT) return true;
     }
     if (menu) {
@@ -1616,7 +1659,7 @@
       button = Math.max(0, buttons.findIndex(function (b) { return b.kind === was; }));
     }
     const say = saying(time);
-    const seen = !detailsOpen && (say !== '' || paused || target >= 0 && !arrive || time < until);
+    const seen = !detailsOpen && trial < 0 && (say !== '' || paused || target >= 0 && !arrive || time < until);
     see(u.bar, seen);
     if (!seen) return lift(false);
     const play = zapNext || p;
@@ -1815,7 +1858,7 @@
     // Seen by a camera that is held still for a moment, so it is all on one page as far as possible.
     const at = ui.details.scrollTop;
     ui.details.textContent = '';
-    make('div', 'pv-details-foot', ui.details).textContent = 'No address or login is shown here.  Up and down: scroll.  Back: close';
+    make('div', 'pv-details-foot', ui.details).textContent = 'No address or login is shown here.  Up and down: scroll.  Right: test small pictures.  Back: close';
     make('div', 'pv-details-name', ui.details).textContent = 'Technical details';
     const left = make('div', 'pv-column', ui.details);
     const right = make('div', 'pv-column pv-events', ui.details);
@@ -1834,6 +1877,7 @@
   /** Into the corner beside the lists, or over the whole screen again. */
   function box(to) {
     if (small === to && ui.root.pvBoxed === to) return;
+    if (trial >= 0) tryOut(-1);
     small = ui.root.pvBoxed = to;
     menu = null;
     detailsOpen = false;
@@ -1890,6 +1934,8 @@
       remember();
       turn++;
       session++;
+      clearTimeout(trialTimer);
+      trial = -1;
       shut();
       p = null;
       Player.isOpen = small = false;
