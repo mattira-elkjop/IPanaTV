@@ -703,6 +703,7 @@ test('the settings can be read and changed', async () => {
     await shot('settings-' + n);
     await key(DOWN);
   }
+  if (!/Opened in [\d.]+ s: app [\d.]+, saved data [\d.]+, core [\d.]+, playlist [\d.]+/.test(all)) throw new Error('About does not tell how long it took to open');
   for (const bad of ['Pause live TV', 'Controls', 'Skip intro', 'undefined', 'NaN', '[object']) if (all.includes(bad)) throw new Error('"' + bad + '" is in the settings');
 });
 

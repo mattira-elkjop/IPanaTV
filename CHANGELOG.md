@@ -16,6 +16,8 @@
 
 On all devices:
 - **A new device can get its playlist from Google Drive.** Choose **Get it from Google Drive** on the first page, sign in with the code, and enter your sync password. The playlist comes with your favourites and watch history, and the device is in the sync from then on. It needs **Backup and sync** on another device of yours, with the playlist logins included. If they are not, the app tells what to do
+- **Samsung TVs: Settings, About tells what opening the app was spent on**, this time and the time before
+- **Samsung TVs: sync, descriptions and covers wait until the lists are there** when the app opens
 
 ## 1.34.0
 
