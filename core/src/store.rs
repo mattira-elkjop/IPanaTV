@@ -618,6 +618,9 @@ pub struct Picks {
     /// Like `shared`, but for `next`: 1 if `sync` knows it is here. A version before 1.15.0 may have kept
     /// what other devices had there without showing it.
     pub knows: u32,
+    /// Series that are gone from the playlist were looked for under every older name that they can have had. This
+    /// tells which ones, and by which rules, because it takes a slow TV long.
+    pub looked_for: u64,
 }
 
 /// Every live channel with all of these words in its name is among the favourites.

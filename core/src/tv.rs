@@ -673,7 +673,9 @@ impl Tv {
             self.back = None;
         }
         self.lib.update_plans(&self.guide);
+        crate::laps::lap("recordings");
         self.update();
+        crate::laps::lap("rows");
         self.row_of(key).unwrap_or(0)
     }
 

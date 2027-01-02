@@ -1,4 +1,5 @@
 //! Fetching the playlist and guide, and resumable downloads.
+use crate::laps::lap;
 use crate::accounts::{Account, GUIDE, Kind};
 use crate::ask::{Request, Response};
 use crate::{data, episodes, guide::{self, Guide}, media, past::Kept, portal, secret, store};
@@ -320,11 +321,17 @@ fn xtream(account: &Account) -> Result<data::Playlist, String> {
 pub fn read_playlist(account: &Account) -> Result<data::Playlist, String> {
     let sealed = std::fs::read(account.playlist_file()).map_err(|e| e.to_string())?;
     let packed = secret::open(&store::folder(), &sealed).ok_or("it can't be decrypted")?;
-    let mut bytes = vec![];
+    lap("decrypting");
+    let index = std::fs::read(account.index_file()).ok().filter(|_| INDEXED).and_then(|i| secret::open(&store::folder(), &i));
+    // As much room as it needs, and not twice that while it grows.
+    let room = index.as_ref().and_then(|i| data::Playlist::length(start_of(&sealed), i)).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(room.min(packed.len().saturating_mul(40)) + 64);
     ZlibDecoder::new(&packed[..]).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    drop(packed);
+    lap("unpacking");
     // Reading every title again takes a slow TV long.
     let mut again = true;
-    let list = if INDEXED && let Some(index) = std::fs::read(account.index_file()).ok().and_then(|i| secret::open(&store::folder(), &i)) {
+    let list = if let Some(index) = index {
         match data::Playlist::by_index(text_of(bytes), start_of(&sealed), &index) {
             Ok(list) => {
                 again = false;
@@ -335,10 +342,14 @@ pub fn read_playlist(account: &Account) -> Result<data::Playlist, String> {
     } else {
         playlist(bytes)
     }?;
+    lap(if again { "reading" } else { "index" });
     if again {
         keep_index(account, &list, &sealed);
+        lap("saving the index");
     }
-    Ok(filled(account, list))
+    let list = filled(account, list);
+    lap("episodes");
+    Ok(list)
 }
 
 /// The others are quick enough without it.

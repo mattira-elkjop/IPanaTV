@@ -625,8 +625,8 @@
     // As large as it has to be for the picture to reach all edges, with what is too much outside of the screen.
     const own = !small && trial < 0;
     let rect = spot();
+    const v = tracks.filter(function (t) { return t.type === 'VIDEO' && t.width > 0 && t.height > 0; })[0];
     if (shape === 'fill' && own) {
-      const v = tracks.filter(function (t) { return t.type === 'VIDEO' && t.width > 0 && t.height > 0; })[0];
       const wide = v ? v.width / v.height : 16 / 9;
       // Pictures of 720 by 576 or 480 are made for 4:3.
       const ratio = v && v.width <= 720 && wide < 1.6 ? 4 / 3 : wide;
@@ -638,7 +638,14 @@
         rect = [0, Math.round((1080 - h) / 2), 1920, h];
       }
     }
-    const how = shape === 'stretch' && own || (TRIALS[trial] || {}).how ? 'PLAYER_DISPLAY_MODE_FULL_SCREEN' : 'PLAYER_DISPLAY_MODE_LETTER_BOX';
+    // Keeping the shape of a small picture, some TVs (Tizen 6.5) move it twice as far as they are told, out of the
+    // screen. So there it fills its place, which gets the shape of the picture. Of 720 pixels the shape is not known.
+    const boxed = small && trial < 0;
+    if (boxed && v && v.width > 720) {
+      const by = Math.min(CORNER[2] / v.width, CORNER[3] / v.height), w = Math.round(v.width * by), h = Math.round(v.height * by);
+      rect = [CORNER[0] + Math.round((CORNER[2] - w) / 2), CORNER[1] + Math.round((CORNER[3] - h) / 2), w, h];
+    }
+    const how = boxed || shape === 'stretch' && own || (TRIALS[trial] || {}).how ? 'PLAYER_DISPLAY_MODE_FULL_SCREEN' : 'PLAYER_DISPLAY_MODE_LETTER_BOX';
     if (how !== method && call('setDisplayMethod', how)) method = how;
     if (!place(rect) && shape === 'fill') {
       shape = 'own';

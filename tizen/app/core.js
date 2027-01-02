@@ -600,7 +600,7 @@ function Engine(tell) {
     WebAssembly.instantiate(m.wasm, imports).then(function (made) {
       wasm = (made.instance || made).exports;
       wasm._initialize();
-      if (m.guide) return m.names ? namesHere(m) : guideHere(m);
+      if (m.guide) return m.names ? namesHere(m) : m.list ? listHere(m) : guideHere(m);
       code = m.wasm;
       tell({ ready: true, restored: m.restored, took: [m.opened - m.from, Date.now() - m.opened] });
       var all = waiting;
@@ -654,8 +654,8 @@ function Engine(tell) {
 
   // Reading a long guide takes a slow TV many seconds, in which the lists would stand still. So another worker
   // makes its files, and ends: its memory is free again then. `then` gets nothing if that did not work.
-  function guideBeside(links, then, names) {
-    var other, limit, id = safely(function () { return ask(['account']); });
+  function guideBeside(links, then, names, list) {
+    var other, limit, sent = Date.now(), id = safely(function () { return ask(['account']); });
     function done(m) {
       if (!then) return;
       clearTimeout(limit);
@@ -663,6 +663,7 @@ function Engine(tell) {
       var next = then;
       then = null;
       if (names) stopNames = null;
+      if (m && m.guides) m.sent = sent;
       next(m && m.guides ? m : null);
     }
     if (id === null) return;
@@ -675,7 +676,7 @@ function Engine(tell) {
       other.onerror = function (e) { if (e.preventDefault) e.preventDefault(); done(null); };
       if (names) stopNames = done;
       limit = setTimeout(done, 600000);
-      other.postMessage({ guide: id, names: names, links: links, wasm: code, key: key, files: files.all().filter(function (f) { return dear(f.path); }) });
+      other.postMessage({ guide: id, names: names, list: list, links: links, wasm: code, key: key, files: files.all().filter(function (f) { return dear(f.path); }) });
     } catch (e) { done(null); }
   }
   // In that other worker.
@@ -684,6 +685,16 @@ function Engine(tell) {
       var problem = ask(['makeGuide', '/data', m.guide].concat(m.links));
       var made = files.all().filter(function (f) { return /\/guide-[^\/]*\.dat$/.test(f.path); });
       tell({ guides: made, problem: problem, lost: net.lost() });
+    });
+  }
+
+  // A playlist, with what was found in it. Whatever else that worker has written is not taken.
+  function listHere(m) {
+    files.changes();
+    net.ahead(m.links, function () {
+      var said = ask(['makeList', '/data', m.guide]).split('\x1f'), did = files.changed();
+      var made = said[0] ? [] : files.all().filter(function (f) { return did.indexOf(f.path) >= 0 && /\/(playlist|kept|episodes)-[^\/]*$/.test(f.path); });
+      tell({ guides: made, problem: said[0], end: said[1], lost: net.lost() });
     });
   }
 
@@ -721,16 +732,21 @@ function Engine(tell) {
     if (links === null) return;
     links = links.split('\n').filter(Boolean);
     function fetchHere() { net.ahead(links, function () { answer(m); net.forget(); }); }
-    if (long !== 'guide' || !links.length || links.some(function (l) { return !/^https?:/i.test(l); })) return fetchHere();
+    if (!links.length || links.some(function (l) { return !/^https?:/i.test(l); })) return fetchHere();
     guideBeside(links, function (made) {
       if (broken) return;
       if (!made) return fetchHere();
-      made.guides.forEach(function (f) { files.put(f.path, f.data); });
-      if (made.guides.length) { beside = true; return answer({ id: m.id, ask: ['guide', '2'] }); }
+      made.guides.forEach(function (f) {
+        // What has been written here meanwhile is newer.
+        var n = files.node(f.path);
+        if (long === 'guide' || /playlist-/.test(f.path) || !n || n.time <= made.sent) files.put(f.path, f.data);
+      });
+      if (made.guides.length) { beside = true; return answer({ id: m.id, ask: long === 'guide' ? ['guide', '2'] : ['fetch', '2', made.end || ''] }); }
       // It may be only that worker that reaches no server.
       if (made.lost && !beside) return fetchHere();
+      if (long !== 'guide') { if (made.lost) tell({ lost: made.lost }); return answer({ id: m.id, ask: ['notFetched', made.problem] }); }
       tell({ id: m.id, answer: made.problem, lost: made.lost });
-    });
+    }, null, long === 'list');
   }
   return { take: take };
 }

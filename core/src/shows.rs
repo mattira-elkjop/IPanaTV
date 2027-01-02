@@ -29,11 +29,13 @@ pub struct Show {
     /// when it was changed last, and the title in the playlist that stands for it.
     pub series: Vec<(u64, i64)>,
     pub stub: Option<u32>,
+    /// Kept by `Playlist::show_mark`. It has to be emptied when `base` changes.
+    pub mark: std::sync::OnceLock<u64>,
 }
 
 impl Show {
     fn new(name: &str, group: usize) -> Self {
-        Self { name: name.into(), base: name.into(), also: vec![], group, episodes: vec![], series: vec![], stub: None }
+        Self { name: name.into(), base: name.into(), also: vec![], group, episodes: vec![], series: vec![], stub: None, mark: Default::default() }
     }
     pub fn nameless(&self) -> bool {
         self.base.starts_with(NAMELESS)

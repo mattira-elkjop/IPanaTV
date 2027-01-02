@@ -1,5 +1,17 @@
 # Changes
 
+## 1.37.0
+
+**The app opens much faster for those who have used it for long.** It went through all titles of the playlist once for every group of favourites and for the watch history, and at every opening it searched all episodes for series that the provider has taken away. A computer does in 0.13 s now what took it 0.4 s. All devices gain from this, slow TVs the most.
+
+On Samsung TVs:
+- **The small picture beside the guide shows on TVs that left it black.** They put it out of the screen, which the test in **Technical details** has shown
+- **The app goes on answering while the playlist is refreshed.** Most of that work is done beside it
+- **Descriptions of programmes come at once**, and no longer after a pause of 0.7 s
+- **Settings, About** tells what opening the playlist was spent on
+
+On all devices, times in the TV guide are read faster when it is refreshed.
+
 ## 1.36.0
 
 **Reminders also come while the app is closed**, without any server. Each device has its own choice in Settings, Channels and guide:

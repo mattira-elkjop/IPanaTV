@@ -17,6 +17,7 @@ pub mod info;
 pub mod installer;
 pub mod intro;
 pub mod kavi;
+pub mod laps;
 pub mod library;
 pub mod media;
 pub mod names;

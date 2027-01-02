@@ -396,6 +396,26 @@ test('it plays in the corner beside the lists, and over the whole screen again',
   same([Player.small, document.documentElement.className], [false, '']);
 });
 
+// Seen on a projector with Tizen 6.5: while it keeps the shape of the picture, a small one is put twice as far
+// from the edges as it was told, and so out of the screen. Only when it fills its place, that is right.
+test('a small picture is where its place is, also on TVs that move it', async () => {
+  const where = () => TV.method === 'PLAYER_DISPLAY_MODE_LETTER_BOX' ? [TV.rect[0] * 2, TV.rect[1] * 2] : TV.rect.slice(0, 2);
+  await watch(Main.channel(2));
+  same([TV.method, where()], ['PLAYER_DISPLAY_MODE_LETTER_BOX', [0, 0]]);
+  Player.box(true);
+  await TV.pass(1500);
+  same([where(), TV.rect], [[1368, 24], [1368, 24, 512, 288]]);
+  Player.box(false);
+  await TV.pass(1500);
+  same([TV.method, TV.rect], ['PLAYER_DISPLAY_MODE_LETTER_BOX', [0, 0, 1920, 1080]]);
+  Player.close();
+  // A wide film keeps its shape there, in the middle.
+  TV.plans.push({ tracks: [{ index: 0, type: 'VIDEO', extra_info: '{"Width":"1920","Height":"800"}' }] });
+  Player.open(Main.channel(3), Main.around, true);
+  await TV.pass(3000);
+  same([where(), TV.rect], [[1368, 62], [1368, 62, 512, 213]]);
+});
+
 test('the picture test shows it small in six ways, with one connection, and ends whole', async () => {
   await watch(Main.channel(2));
   const opened = TV.opened.length;

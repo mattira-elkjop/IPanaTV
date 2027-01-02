@@ -1,7 +1,7 @@
 //! The core for Samsung TVs: what `core.js` calls. Every question and answer is text: the name of what is
 //! wanted and what goes with it. The same as `android/native`, for the parts that this app has so far.
 #![cfg(target_family = "wasm")]
-use ipanatv_core::{accounts::{Account, Kind}, aside, data::Playlist, drive::Step, media::{Flow, Help}, names, net, now, portal, secret::{self, Closed, Keeper}, store, tv::{About, Deed, Offer, Place, Play, Then, Tick, Tv}};
+use ipanatv_core::{accounts::{Account, Kind}, aside, data::Playlist, drive::Step, laps, media::{Flow, Help}, names, net, now, portal, secret::{self, Closed, Keeper}, store, tv::{About, Deed, Offer, Place, Play, Then, Tick, Tv}};
 use std::cell::RefCell;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
@@ -134,9 +134,12 @@ fn answer(app: &mut App, what: &str, with: &[&str]) -> String {
         }
         "load" => {
             let account = tv.lib.account.clone();
+            laps::begin();
             let list = net::read_playlist(&account).or_else(|_| net::fetch_playlist(&account));
             list.map(|l| tv.take(l, word(0))).err().unwrap_or_default()
         }
+        // What the last opening was spent on, the longest first, in seconds.
+        "laps" => laps::end().iter().filter(|l| l.1 >= 50).take(5).map(|(name, ms)| format!("{name} {:.1}", *ms as f32 / 1000.0)).collect::<Vec<_>>().join(", "),
         // The addresses that "fetch" or "guide" will ask first, one on each line, so that they can be
         // fetched while the lists go on. For a portal it is not one address.
         "links" => {
@@ -151,7 +154,9 @@ fn answer(app: &mut App, what: &str, with: &[&str]) -> String {
         "due" => yes(tv.due(word(0) == "1")).into(),
         "fetch" => {
             let account = tv.lib.account.clone();
-            let problem = match net::fetch_playlist(&account) {
+            // 2: another worker has just fetched and saved it. The end of the subscription is with it.
+            let made = word(0) == "2";
+            let problem = match if made { net::read_playlist(&account) } else { net::fetch_playlist(&account) } {
                 Ok(list) => {
                     app.newer = Some((account.id.clone(), list));
                     String::new()
@@ -162,7 +167,7 @@ fn answer(app: &mut App, what: &str, with: &[&str]) -> String {
                     e
                 }
             };
-            if let Some(end) = net::fetch_expiry(&account) {
+            if let Some(end) = if made { serde_json::from_str(word(1)).ok() } else { net::fetch_expiry(&account) } {
                 tv.expires(end);
             }
             problem
@@ -191,6 +196,24 @@ fn answer(app: &mut App, what: &str, with: &[&str]) -> String {
             let links: Vec<String> = (2..).map(word).take_while(|l| !l.is_empty()).map(str::to_string).collect();
             let Some(account) = store::Settings::load().accounts.into_iter().find(|a| a.id == word(1)) else { return "the playlist is gone".into() };
             net::fetch_guides(&account, &links).err().unwrap_or_default()
+        }
+        // The same for the playlist. Returns what is wrong, and when the subscription ends if that is known.
+        "makeList" => {
+            store::keep_in(word(0).into());
+            secret::protect_with(Box::new(Safe));
+            if !secret::ready(&store::folder()) {
+                return fields(["the saved data can't be opened now", ""]);
+            }
+            let Some(account) = store::Settings::load().accounts.into_iter().find(|a| a.id == word(1)) else { return fields(["the playlist is gone", ""]) };
+            let problem = net::fetch_playlist(&account).err().unwrap_or_default();
+            let end = if problem.is_empty() { net::fetch_expiry(&account) } else { None };
+            fields([&problem, &end.and_then(|e| serde_json::to_string(&e).ok()).unwrap_or_default()])
+        }
+        // It could not be fetched there either.
+        "notFetched" => {
+            let e = format!("Couldn't refresh the playlist: {}. The earlier copy is kept.", word(0));
+            tv.tell(e.clone());
+            e
         }
         // What to look for in the provider's lists: series that the playlist does not name. Or nothing.
         "nameless" => tv.nameless().map_or(String::new(), |w| serde_json::to_string(&w).unwrap_or_default()),

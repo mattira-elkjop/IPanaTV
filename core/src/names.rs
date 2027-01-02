@@ -54,7 +54,7 @@ impl Names {
 
 fn key_of(list: &Playlist, account: &str, n: usize) -> String {
     let s = &list.shows[n];
-    data::show_key(account, &list.groups[s.group].name, &s.base)
+    data::show_key_of(account, list.show_mark(s))
 }
 
 /// Brings the names and joined series into a playlist that is sorted by its titles only. Returns
@@ -85,7 +85,7 @@ pub fn apply(list: &mut Playlist, account: &str, names: &Names, own: &mut [Own])
                 changed |= o.episodes.len() != before;
                 // It keeps its key when its first episode is gone.
                 let show = &mut list.shows[n];
-                (show.base, show.name) = (o.base.clone(), o.base.clone());
+                (show.base, show.name, show.mark) = (o.base.clone(), o.base.clone(), Default::default());
                 keys.insert(o.show.clone(), n);
                 n
             }

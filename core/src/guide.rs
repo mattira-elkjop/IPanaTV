@@ -276,11 +276,28 @@ pub fn tidy(text: &str, max: usize) -> String {
     out
 }
 
+/// The usual form, 20261228093000 or without the seconds. A guide has hundreds of thousands of them, and the way
+/// that knows all forms takes several times as long.
+fn quick_time(digits: &str) -> Option<i64> {
+    let d = digits.as_bytes();
+    if !matches!(d.len(), 12 | 14) || !d.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let n = |from: usize, to: usize| d.get(from..to).map_or(0, |p| p.iter().fold(0, |n, b| n * 10 + (b - b'0') as u32));
+    let day = chrono::NaiveDate::from_ymd_opt(n(0, 4) as i32, n(4, 6), n(6, 8))?;
+    Some(day.and_hms_opt(n(8, 10), n(10, 12), n(12, 14))?.and_utc().timestamp())
+}
+
 /// XMLTV time such as "20261228093000 +0100", as a Unix timestamp.
 fn guide_time(text: &str) -> Option<i64> {
     let (digits, zone) = text.trim().split_once(' ').unwrap_or((text.trim(), ""));
-    let digits = if digits.len() == 12 { format!("{digits}00") } else { digits.to_string() };
-    let time = chrono::NaiveDateTime::parse_from_str(&digits, "%Y%m%d%H%M%S").ok()?.and_utc().timestamp();
+    let time = match quick_time(digits) {
+        Some(t) => t,
+        None => {
+            let digits = if digits.len() == 12 { format!("{digits}00") } else { digits.to_string() };
+            chrono::NaiveDateTime::parse_from_str(&digits, "%Y%m%d%H%M%S").ok()?.and_utc().timestamp()
+        }
+    };
     let zone = zone.trim();
     let offset = match zone.as_bytes().first() {
         Some(s @ (b'+' | b'-')) if zone.len() == 5 => {
@@ -485,7 +502,11 @@ fn read_index(bytes: &[u8], file: &Path) -> Option<Guide> {
 
 /// The guide in a file made by `build`. None if it is damaged or missing.
 pub fn open(path: &Path) -> Option<Guide> {
-    read_index(&index_of(&mut File::open(path).ok()?)?, path).filter(|g| !g.is_empty())
+    let index = index_of(&mut File::open(path).ok()?)?;
+    crate::laps::lap("decrypting");
+    let guide = read_index(&index, path).filter(|g| !g.is_empty());
+    crate::laps::lap("index");
+    guide
 }
 
 fn index_of(file: &mut File) -> Option<Vec<u8>> {
@@ -526,6 +547,8 @@ pub struct Reader {
     known: HashMap<TextAt, Option<Arc<str>>>,
     wanted: Wanted,
     inbox: mpsc::Receiver<(u64, TextAt, Arc<str>)>,
+    /// The same for an app whose files are in the memory. There it is quicker to read one than to come back for it.
+    near: VecDeque<Block>,
 }
 
 impl Reader {
@@ -545,7 +568,7 @@ impl Reader {
             }
             true
         });
-        Self { known: HashMap::new(), wanted, inbox }
+        Self { known: HashMap::new(), wanted, inbox, near: VecDeque::new() }
     }
 
     /// Call it when there is another guide.
@@ -558,6 +581,9 @@ impl Reader {
     pub fn get(&mut self, guide: &Guide, at: Option<TextAt>) -> Option<Arc<str>> {
         let at = at?;
         let texts = &guide.parts.get(at.part as usize)?.texts;
+        if cfg!(target_family = "wasm") {
+            return Some(find(&mut self.near, texts, at).unwrap_or_default().into());
+        }
         while let Ok((stamp, at, text)) = self.inbox.try_recv() {
             // An answer about an earlier guide.
             if guide.parts.get(at.part as usize).is_some_and(|p| p.texts.stamp == stamp) {
@@ -597,4 +623,20 @@ fn find(blocks: &mut VecDeque<Block>, texts: &Texts, at: TextAt) -> Option<Strin
 /// The text at once, for tests.
 pub fn text_now(guide: &Guide, at: TextAt) -> Option<String> {
     find(&mut VecDeque::new(), &guide.parts[at.part as usize].texts, at)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_are_read_the_same_in_both_ways() {
+        for t in ["20261228093000", "202612280930", "20240229235959", "20230229000000", "20261301000000", "20261228240000", "20261228093060", "2026122809300", "2026122809300x", "", "00000000000000", "99991231235959"] {
+            let full = if t.len() == 12 { format!("{t}00") } else { t.to_string() };
+            let slow = chrono::NaiveDateTime::parse_from_str(&full, "%Y%m%d%H%M%S").ok().map(|d| d.and_utc().timestamp());
+            assert!(quick_time(t).is_none_or(|q| Some(q) == slow), "{t}");
+            assert_eq!(guide_time(t), slow, "{t}");
+        }
+        assert_eq!(guide_time("20261228093000 +0130"), guide_time("20261228080000"));
+    }
 }

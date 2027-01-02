@@ -1,5 +1,6 @@
 //! A playlist with what the user has done with it: the lists on screen, favourites, the watch history,
 //! series and their new episodes. Every app shows this and passes on what was chosen.
+use crate::laps::lap;
 use crate::accounts::Account;
 use crate::data::{self, Playlist, Section};
 use crate::events::{self, Met};
@@ -217,10 +218,12 @@ impl Library {
         let show = if let View::Show(n) = self.view { Some(self.key_of(Row::Show(n))) } else { None };
         let regrouped = list.is_none();
         self.remember_episodes();
+        lap("remembering");
         let named = if regrouped { vec![] } else { self.named() };
         if let Some(new) = &list {
             self.follow_renamed_groups(new);
         }
+        lap("categories");
         match list {
             Some(list) => {
                 crate::net::call_itself_in(&self.account, &list);
@@ -229,17 +232,24 @@ impl Library {
             None => self.playlist.collect(),
         }
         self.sort_into_series();
+        lap("series");
         if !regrouped {
             self.follow_moved(&named);
+            lap("moved titles");
             self.meet_groups();
         }
         self.follow_renamed_shows();
+        lap("renamed series");
         self.find_new_episodes(regrouped);
+        lap("new episodes");
         self.settle_folders();
+        lap("own categories");
         self.arrange();
+        lap("favourites");
         if !regrouped {
             self.meet_events();
         }
+        lap("events");
         if let Some(key) = show {
             // The series may have another number now, or be gone.
             self.view = self.find_show(&key).map_or(View::All, View::Show);
@@ -985,14 +995,16 @@ impl Library {
     fn find_all(&self, titles: &[Favourite]) -> Vec<Row> {
         let mut left: HashMap<&str, usize> = titles.iter().enumerate().map(|(n, f)| (f.key.as_str(), n)).collect();
         let mut found = vec![];
+        let sought = data::Sought::new(left.keys().copied());
         if !left.is_empty() {
-            for (n, i) in self.playlist.items().enumerate() {
+            for (n, i) in self.playlist.items().enumerate().filter(|(n, _)| sought.may_be(&self.playlist, *n)) {
                 if let Some(place) = left.remove(data::key(&self.account.id, i.url).as_str()) {
                     found.push((place, Row::Item(n)));
                 }
             }
-            if left.keys().any(|k| k.contains("/show/")) {
-                for n in 0..self.playlist.shows.len() {
+            let marks = data::marks_of(left.keys().copied());
+            if !marks.is_empty() {
+                for n in self.marked(&marks) {
                     if let Some(place) = left.remove(self.key_of(Row::Show(n)).as_str()) {
                         found.push((place, Row::Show(n)));
                     }
@@ -1252,8 +1264,7 @@ impl Library {
         match row {
             Row::Item(n) => data::key(&self.account.id, self.playlist.item(n).url),
             Row::Show(n) => {
-                let show = &self.playlist.shows[n];
-                data::show_key(&self.account.id, &self.playlist.groups[show.group].name, &show.base)
+                data::show_key_of(&self.account.id, self.playlist.show_mark(&self.playlist.shows[n]))
             }
             Row::Past(n) => self.history.entries[n].key.clone(),
             Row::Season(_) | Row::Heading(_) => String::new(),
@@ -1357,7 +1368,13 @@ impl Library {
 
     /// The playlist item with this key.
     pub fn find(&self, key: &str) -> Option<usize> {
-        self.playlist.items().position(|i| data::key(&self.account.id, i.url) == key)
+        let sought = data::Sought::new([key].into_iter());
+        (0..self.playlist.len()).find(|n| sought.may_be(&self.playlist, *n) && data::key(&self.account.id, self.playlist.item(*n).url) == key)
+    }
+
+    /// The shows with one of these marks.
+    fn marked(&self, marks: &HashSet<u64>) -> Vec<usize> {
+        self.playlist.shows.iter().enumerate().filter(|(_, s)| marks.contains(&self.playlist.show_mark(s))).map(|(n, _)| n).collect()
     }
 
     /// History entries of the playlist in use.
@@ -1454,7 +1471,8 @@ impl Library {
         if keys.is_empty() {
             return vec![];
         }
-        self.playlist.items().filter(|i| i.is_live()).map(|i| (data::key(&self.account.id, i.url), i.title)).filter(|(k, _)| keys.contains(k)).map(|(k, t)| (k, t.to_string())).collect()
+        let sought = data::Sought::new(keys.iter().map(|k| k.as_str()));
+        (0..self.playlist.len()).filter(|n| sought.may_be(&self.playlist, *n)).map(|n| self.playlist.item(n)).filter(data::Item::is_live).map(|i| (data::key(&self.account.id, i.url), i.title)).filter(|(k, _)| keys.contains(k)).map(|(k, t)| (k, t.to_string())).collect()
     }
 
     pub fn follow_moved(&mut self, named: &[(String, String)]) {
@@ -1536,8 +1554,10 @@ impl Library {
         let opened = self.opened_keys();
         let loved: HashSet<&str> = self.picks.0.get(&self.account.id).iter().flat_map(|p| &p.favourites).map(|f| f.key.as_str()).filter(|k| k.contains("/show/")).collect();
         let mut started = BTreeSet::new();
+        let sought = data::Sought::new(opened.keys().map(String::as_str));
+        let is_opened = |n: usize| sought.may_be(&self.playlist, n) && opened.contains_key(&self.key_of(Row::Item(n)));
         for (n, show) in self.playlist.shows.iter().enumerate() {
-            if !loved.is_empty() && loved.contains(self.key_of(Row::Show(n)).as_str()) || !opened.is_empty() && show.episodes.iter().any(|e| opened.contains_key(&self.key_of(Row::Item(e.item as usize)))) {
+            if !loved.is_empty() && loved.contains(self.key_of(Row::Show(n)).as_str()) || !opened.is_empty() && show.episodes.iter().any(|e| is_opened(e.item as usize)) {
                 started.insert(n);
             }
         }
@@ -1577,7 +1597,8 @@ impl Library {
         if regrouped {
             self.own_picks().rules = shows::RULES;
         }
-        for n in 0..self.playlist.shows.len() {
+        let marks = self.of_mine(|p| Some(data::marks_of(p.series.keys().map(String::as_str)))).unwrap_or_default();
+        for n in self.marked(&marks) {
             let key = self.key_of(Row::Show(n));
             if !self.own_picks().series.contains_key(&key) {
                 continue;
@@ -1609,17 +1630,21 @@ impl Library {
         if left.is_empty() {
             return;
         }
-        for n in 0..self.playlist.shows.len() {
+        for n in self.marked(&data::marks_of(left.iter().copied())) {
             left.remove(self.key_of(Row::Show(n)).as_str());
         }
         if left.is_empty() {
             return;
         }
+        // What earlier versions made of the titles doesn't change with a newer playlist, so once is enough for that.
+        // Under the names of whole series they are looked for each time.
+        let looked_for = data::hash(&left.iter().fold(shows::RULES.to_string(), |all, k| all + "\n" + k));
+        let titles = picks.looked_for != looked_for;
         let mut new: HashMap<String, String> = HashMap::new();
         for (n, show) in self.playlist.shows.iter().enumerate() {
             let group = &self.playlist.groups[show.group].name;
             let own = show.also.iter().chain([&show.base]).map(String::as_str);
-            let names: BTreeSet<&str> = show.episodes.iter().flat_map(|e| { let t = self.playlist.item(e.item as usize).title; [shows::name(t), t] }).chain(own).collect();
+            let names: BTreeSet<&str> = show.episodes.iter().filter(|_| titles).flat_map(|e| { let t = self.playlist.item(e.item as usize).title; [shows::name(t), t] }).chain(own).collect();
             for name in names {
                 for old in data::old_show_keys(&self.account.id, group, name).into_iter().chain([data::show_key(&self.account.id, group, name)]) {
                     if left.contains(old.as_str()) {
@@ -1642,6 +1667,9 @@ impl Library {
                     picks.series.entry(key).or_default().add(known);
                 }
             }
+            self.save_picks();
+        } else if titles {
+            self.own_picks().looked_for = looked_for;
             self.save_picks();
         }
     }
@@ -1928,8 +1956,10 @@ impl Library {
     /// The series with this key, or the one that it was joined with.
     pub fn find_show(&self, key: &str) -> Option<usize> {
         let shows = &self.playlist.shows;
+        let marks = data::marks_of([key].into_iter());
+        let is = |n: &usize| marks.contains(&self.playlist.show_mark(&shows[*n])) && self.key_of(Row::Show(*n)) == key;
         let was = |n: &usize| shows[*n].also.iter().any(|b| data::show_key(&self.account.id, &self.playlist.groups[shows[*n].group].name, b) == key);
-        (0..shows.len()).find(|n| self.key_of(Row::Show(*n)) == key).or_else(|| (0..shows.len()).find(was))
+        (0..shows.len()).find(is).or_else(|| (0..shows.len()).find(was))
     }
 
     /// The user's own entry about a series, made if there is none.
@@ -2240,7 +2270,8 @@ impl Library {
                 }
             }
             let mut found = vec![None; self.rows.len()];
-            for (n, i) in self.playlist.items().enumerate() {
+            let sought = data::Sought::new(keys.keys().copied());
+            for (n, i) in self.playlist.items().enumerate().filter(|(n, _)| sought.may_be(&self.playlist, *n)) {
                 for row in keys.get(data::key(&self.account.id, i.url).as_str()).into_iter().flatten() {
                     found[*row] = Some(n);
                 }
@@ -2326,7 +2357,8 @@ impl Library {
         let past: HashSet<String> = if closed { keys.keys().filter_map(|k| past::read_key(k)).map(|k| k.0).collect() } else { HashSet::new() };
         let mut open = HashSet::new();
         if !keys.is_empty() {
-            for (n, i) in self.playlist.items().enumerate() {
+            let sought = data::Sought::new(keys.keys().copied().chain(past.iter().map(String::as_str)));
+            for (n, i) in self.playlist.items().enumerate().filter(|(n, _)| sought.may_be(&self.playlist, *n)) {
                 let key = data::key(&self.account.id, i.url);
                 if let Some(e) = keys.get(key.as_str()) {
                     items.insert(*e, n);

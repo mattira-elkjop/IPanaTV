@@ -6,6 +6,7 @@ use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
 
 mod called;
 mod newer;
+mod opening;
 mod pausing;
 mod phone;
 mod portal;
@@ -3685,5 +3686,5 @@ fn what_a_playlist_becomes() {
         let _ = data::Playlist::by_index(text.clone(), b"this file", &other).map(|l| (0..l.len()).for_each(|n| { let _ = (l.item(n).title.len(), l.show_of(n).map(|s| l.show_logo(s).len())); }));
     }
     // If this is another number now, `data::PARSED` has to be raised: TVs would go on with what they found before.
-    assert_eq!(data::hash(&format!("{index:?}")), 15658527171259928640);
+    assert_eq!(data::hash(&format!("{index:?}")), 4612948159922791922);
 }

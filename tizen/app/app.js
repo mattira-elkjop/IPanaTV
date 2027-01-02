@@ -1321,6 +1321,7 @@
           { name: '', value: ['IPanaTV ' + version + (version !== Starter.installed ? ' (updated by itself, your phone or computer installed ' + Starter.installed + ')' : ''), model(), 'engine ' + (navigator.userAgent.match(/Chrom\w*\/(\d+)/) || ['', '?'])[1] + ' ' + Core.where()].join('  ·  ') },
           opening[0] ? { name: '', value: opening[0] } : null,
           opening[1] ? { name: '', value: opening[1] } : null,
+          opening[2] ? { name: '', value: opening[2] } : null,
           pace.length ? { name: '', value: paceNow() } : null,
           unguided ? { name: '', value: unguided } : null,
           unsaved || Safe.trouble() ? { name: '', value: [unsaved, Safe.trouble()].filter(Boolean).join('  ·  ') } : null,
@@ -1714,6 +1715,7 @@
             var told = 'Opened in ' + s(now) + ' s: app ' + s(loaded) + ', saved data ' + s(took[0]) + ', core ' + s(took[1]) + ', playlist ' + s(now - from) + (Core.waited ? ', of it from the provider ' + s(Core.waited) : '') + ' (' + version + ')';
             localStorage.setItem('opened', told);
             opening = [told, (before || '').replace('Opened', 'Before that, it opened')];
+            Core.ask('laps').then(function (l) { if (l) opening.splice(1, 0, 'Of the playlist: ' + l); });
             if (wrong) login(wrong, null, false); else build();
           });
         }

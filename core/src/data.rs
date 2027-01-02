@@ -1,6 +1,7 @@
 //! Reading playlists and TV guides, and the pure helpers around them.
 use crate::shows::{self, Show};
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
 const VIDEO: [&str; 7] = ["mkv", "mp4", "avi", "m4v", "mov", "mpg", "mpeg"];
 pub const LIVE: &str = "live";
@@ -105,6 +106,8 @@ pub struct Playlist {
     pub shows: Vec<Show>,
     /// By title its place in the alphabet. Worked out when first needed.
     names: std::cell::OnceCell<Vec<u32>>,
+    /// By title the end of its number in the address, which finds titles by their keys. Worked out in the same way.
+    ends: std::cell::OnceCell<Vec<u32>>,
     /// Another name of an episode whose title does not tell the show, by its number.
     full: HashMap<u32, Span>,
     /// How to ask for what a channel has shown: the kind and the form of the address.
@@ -224,7 +227,12 @@ impl Playlist {
         let first = self.entries.len() as u32;
         self.full.extend(new.full.into_iter().map(|(n, s)| (n + first, shift(s))));
         self.entries.extend(new.entries.into_iter().map(|e| Entry { title: shift(e.title), url: shift(e.url), guide_id: shift(e.guide_id), logo: shift(e.logo), group: groups[e.group as usize], ..e }));
-        self.names = Default::default();
+        (self.names, self.ends) = Default::default();
+    }
+
+    /// The last digits of the number in a title's address, or `NONE`.
+    fn end_of(&self, n: usize) -> u32 {
+        self.ends.get_or_init(|| self.items().map(|i| numbered(i.url).map_or(NONE, |(_, id)| end_of(id))).collect())[n]
     }
 
     /// Season and number of a title: as they were put right, or as the title tells.
@@ -259,6 +267,11 @@ impl Playlist {
             }
         }
         self.shows = shows;
+    }
+
+    /// What tells this show from others, in its key. Working it out takes a slow TV long, so it is done once.
+    pub fn show_mark(&self, show: &Show) -> u64 {
+        *show.mark.get_or_init(|| show_mark(&self.groups[show.group].name, &show.base))
     }
 
     /// Joins shows as `into` tells for each.
@@ -394,7 +407,7 @@ fn tidied(text: String) -> String {
 
 /// Raise this when `parse_playlist` makes something else of a text than before. `what_a_playlist_becomes` in
 /// the tests tells when that is.
-const PARSED: u32 = 1;
+const PARSED: u32 = 2;
 
 /// What `parse_playlist` has found, for doing without that the next time: a slow TV takes long for it. It holds
 /// only places in the text and the names of shows. A number takes a byte for every seven bits.
@@ -494,6 +507,7 @@ impl Playlist {
             p.number(s.series.len() as u64);
             s.series.iter().for_each(|(n, at)| [*n, *at as u64].iter().for_each(|n| p.number(*n)));
             p.number(s.stub.map_or(0, |n| n as u64 + 1));
+            p.number(self.show_mark(s));
         }
         // In their order, so that the same list always gives the same.
         let mut full: Vec<_> = self.full.iter().collect();
@@ -520,20 +534,29 @@ impl Playlist {
 
     /// The list again. The text comes back if the index is not of this one, was made by other rules, or is damaged.
     pub fn by_index(text: String, of: &[u8], index: &[u8]) -> Result<Self, String> {
-        let text = tidied(text);
+        // It was tidied before it was saved, which only ever makes it shorter. Looking once more takes long.
+        let text = if Self::length(of, index).is_some_and(|n| n == text.len()) { text } else { tidied(text) };
         match Self::read_index(&text, of, index) {
             Some(list) => Ok(Self { text, ..list }),
             None => Err(text),
         }
     }
 
-    fn read_index(text: &str, of: &[u8], index: &[u8]) -> Option<Self> {
-        let mut e = Eye(index, 0, text);
+    /// How long the text is that the index belongs to, or None if it is not of that file or by other rules.
+    pub fn length(of: &[u8], index: &[u8]) -> Option<usize> {
+        Self::begun(&mut Eye(index, 0, ""), of)
+    }
+    fn begun(e: &mut Eye, of: &[u8]) -> Option<usize> {
         if e.number()? != PARSED as u64 || e.number()? != shows::RULES as u64 || e.count()? != of.len() {
             return None;
         }
         e.0 = e.0.strip_prefix(of)?;
-        if e.number()? != text.len() as u64 {
+        e.small()
+    }
+
+    fn read_index(text: &str, of: &[u8], index: &[u8]) -> Option<Self> {
+        let mut e = Eye(index, 0, text);
+        if Self::begun(&mut e, of)? != text.len() {
             return None;
         }
         let mut list = Self { guide_link: e.text()?, ..Default::default() };
@@ -568,7 +591,8 @@ impl Playlist {
                 0 => None,
                 n => Some(n - 1).filter(|n| (*n as usize) < many).map(Some)?,
             };
-            list.shows.push(Show { name, base, also, group, episodes, series, stub });
+            let mark = OnceLock::from(e.number()?);
+            list.shows.push(Show { name, base, also, group, episodes, series, stub, mark });
         }
         if list.entries.iter().any(|e| e.show != NONE && e.show as usize >= list.shows.len()) {
             return None;
@@ -680,7 +704,17 @@ pub fn has_words(text: &str, words: &[String]) -> bool {
 
 /// Identifies a whole show. The provider has no number for it, so its name and category do.
 pub fn show_key(account: &str, group: &str, name: &str) -> String {
-    format!("{account}/show/{:016x}", hash(&format!("{group}\n{}", shows::same(name))))
+    show_key_of(account, show_mark(group, name))
+}
+fn show_mark(group: &str, name: &str) -> u64 {
+    hash(&format!("{group}\n{}", shows::same(name)))
+}
+pub fn show_key_of(account: &str, mark: u64) -> String {
+    format!("{account}/show/{mark:016x}")
+}
+/// The marks of the shows among these keys.
+pub fn marks_of<'a>(keys: impl Iterator<Item = &'a str>) -> HashSet<u64> {
+    keys.filter_map(|k| u64::from_str_radix(k.split_once("/show/")?.1, 16).ok()).collect()
 }
 
 /// The same as versions before 1.4.2 made it, and those before 1.6.0.
@@ -733,14 +767,65 @@ pub fn safe_file_name(title: &str, ext: &str) -> String {
 /// for ".../movie/user/password/123.mkv" it is "movie/123", for anything else a hash of the address.
 /// The account keeps equal numbers from different playlists apart.
 pub fn key(account: &str, url: &str) -> String {
-    let path = url.split(['?', '#']).next().unwrap_or("");
-    let parts: Vec<&str> = path.split('/').skip(3).collect();
-    let id = parts.last().map_or("", |f| f.split('.').next().unwrap_or(""));
-    if parts.len() >= 3 && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) {
-        let section = if parts.len() > 3 { parts[parts.len() - 4] } else { LIVE };
-        return format!("{account}/{section}/{id}");
+    if let Some((rest, id)) = numbered(url) {
+        // "http:", "", the host, and then at least a user and a password.
+        let mut before = rest.rsplit('/');
+        let (_, _, section) = (before.next(), before.next(), before.next());
+        let many = rest.bytes().filter(|b| *b == b'/').count();
+        if many >= 4 {
+            return format!("{account}/{}/{id}", section.filter(|_| many > 4).unwrap_or(LIVE));
+        }
     }
     format!("{account}/link/{:016x}", hash(url))
+}
+
+/// What is before the last "/" of an address, and the number after it, if it is one.
+fn numbered(url: &str) -> Option<(&str, &str)> {
+    // Few have either, and looking for one of them at a time is several times as quick.
+    let cut = [b'?', b'#'].iter().any(|b| url.as_bytes().contains(b));
+    let path = if cut { url.split(['?', '#']).next().unwrap_or("") } else { url };
+    let (rest, file) = path.rsplit_once('/')?;
+    let id = file.split('.').next().unwrap_or("");
+    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())).then_some((rest, id))
+}
+
+/// Some keys that are looked for among all titles. It tells of nearly every title that it is none of them, without
+/// making its key: that took a slow TV seconds.
+pub struct Sought {
+    /// How the numbers end.
+    ends: HashSet<u32>,
+    /// The same of even less of them.
+    some: Vec<bool>,
+    /// Some are made from a whole address.
+    links: bool,
+}
+
+impl Sought {
+    pub fn new<'a>(keys: impl Iterator<Item = &'a str>) -> Self {
+        let mut s = Self { ends: HashSet::new(), some: vec![false; 4096], links: false };
+        for key in keys {
+            let id = key.rsplit('/').next().unwrap_or("");
+            if key.contains("/link/") {
+                s.links = true;
+            } else if !key.contains("/show/") && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) {
+                s.ends.insert(end_of(id));
+                s.some[end_of(id) as usize % 4096] = true;
+            }
+        }
+        s
+    }
+    /// False if this title is surely none of them.
+    pub fn may_be(&self, list: &Playlist, n: usize) -> bool {
+        self.links || !self.ends.is_empty() && self.is_end(list.end_of(n))
+    }
+    fn is_end(&self, end: u32) -> bool {
+        self.some[end as usize % 4096] && self.ends.contains(&end)
+    }
+}
+
+/// Of a number as it is written, which can be of any length. Zeros before it make no difference here.
+fn end_of(id: &str) -> u32 {
+    id.bytes().fold(0u32, |n, b| n.wrapping_mul(10).wrapping_add((b - b'0') as u32)).min(NONE - 1)
 }
 
 pub fn hash(text: &str) -> u64 {
@@ -765,13 +850,22 @@ pub fn moved<'a>(list: &Playlist, account: &str, known: impl Iterator<Item = (&'
     }
     // Only titles with a known name need their key worked out.
     let mut there: HashMap<&str, Vec<String>> = HashMap::new();
-    let wanted: std::collections::HashSet<&str> = gone.values().flatten().copied().collect();
-    let mut found = std::collections::HashSet::new();
-    for i in list.items() {
+    let wanted: HashSet<&str> = gone.values().flatten().copied().collect();
+    let sought = Sought::new(wanted.iter().copied());
+    let found: HashSet<String> = (0..list.len()).filter(|n| sought.may_be(list, *n)).map(|n| key(account, list.item(n).url)).filter(|k| wanted.contains(k.as_str())).collect();
+    gone.retain(|_, keys| keys.iter().any(|k| !found.contains(*k)));
+    if gone.is_empty() {
+        return HashMap::new();
+    }
+    // Most titles are not even as long as one of those, or end in another way.
+    let some = |t: &[u8]| t.iter().rev().take(4).fold(t.len(), |n, b| n * 7 + *b as usize) % 4096;
+    let mut like = vec![false; 4096];
+    gone.keys().for_each(|t| like[some(t.as_bytes())] = true);
+    let all = list.text.as_bytes();
+    let near = list.entries.iter().enumerate().filter(|(_, e)| like[some(&all[e.title.0 as usize..e.title.1 as usize])]).map(|(n, _)| list.item(n));
+    for i in near.filter(|i| gone.contains_key(i.title)) {
         let key = key(account, i.url);
-        if wanted.contains(key.as_str()) {
-            found.insert(key);
-        } else if gone.contains_key(i.title) {
+        if !found.contains(&key) {
             there.entry(i.title).or_default().push(key);
         }
     }
