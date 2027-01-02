@@ -91,11 +91,13 @@
       if (m.ready) {
         begun = true;
         if (instead) localStorage.setItem('engine', 'here');
+        core.took = m.took;
         return core.ready(m.restored);
       }
       if (m.news) return core.news();
       if (m.unsaved) return core.unsaved(m.unsaved);
       if (m.lost) core.lost = m.lost;
+      core.waited = m.waited;
       if (m.id) {
         var w = waits[m.id];
         delete waits[m.id];
@@ -1294,7 +1296,10 @@
           until ? { name: '', value: 'This installation works until ' + new Date(until * 1000).toLocaleDateString() + (ending() ? '. Renew it with IPanaTV on your phone or computer.' : '') } : null,
           Starter.refused ? { name: '', value: 'IPanaTV ' + Starter.refused.version + ' did not start on this TV (' + Starter.refused.why + '), so ' + version + ' goes on. Nothing is lost.' } : null,
           unable ? { name: '', value: 'This TV can\'t update IPanaTV by itself (' + unable + '). Your phone does it.' } : null,
-          { name: '', value: ['IPanaTV ' + version + (version !== Starter.installed ? ', installed as ' + Starter.installed : ''), model(), 'engine ' + (navigator.userAgent.match(/Chrom\w*\/(\d+)/) || ['', '?'])[1] + ' ' + Core.where(), opening, unsaved, Safe.trouble()].filter(Boolean).join('  ·  ') },
+          { name: '', value: ['IPanaTV ' + version + (version !== Starter.installed ? ', installed as ' + Starter.installed : ''), model(), 'engine ' + (navigator.userAgent.match(/Chrom\w*\/(\d+)/) || ['', '?'])[1] + ' ' + Core.where()].join('  ·  ') },
+          opening[0] ? { name: '', value: opening[0] } : null,
+          opening[1] ? { name: '', value: opening[1] } : null,
+          unsaved || Safe.trouble() ? { name: '', value: [unsaved, Safe.trouble()].filter(Boolean).join('  ·  ') } : null,
         ],
       };
       entries(all[0]).forEach(function (e, n) {
@@ -1674,8 +1679,11 @@
           message(anew ? 'Downloading the playlist from your provider…' : 'Opening the playlist…');
           var from = performance.now();
           Core.ask('load', '').then(function (wrong) {
-            // It tells whether a slow start is because of the playlist.
-            opening = 'opened in ' + (performance.now() / 1000).toFixed(1) + ' s, the playlist in ' + ((performance.now() - from) / 1000).toFixed(1) + ' s';
+            // About tells what a slow start was spent on.
+            var s = function (ms) { return (ms / 1000).toFixed(1); }, now = performance.now(), took = Core.took || [0, 0], before = localStorage.getItem('opened');
+            var told = 'Opened in ' + s(now) + ' s: app ' + s(loaded) + ', saved data ' + s(took[0]) + ', core ' + s(took[1]) + ', playlist ' + s(now - from) + (Core.waited ? ', of it from the provider ' + s(Core.waited) : '') + ' (' + version + ')';
+            localStorage.setItem('opened', told);
+            opening = [told, (before || '').replace('Opened', 'Before that, it opened')];
             if (wrong) login(wrong, null, false); else build();
           });
         }
@@ -1730,7 +1738,7 @@
     if (!playing()) hint('IPanaTV ' + not + ' did not start on this TV, so ' + version + ' goes on. Nothing is lost.', 15000);
   }, 15000);
 
-  var unsaved = '', opening = '';
+  var unsaved = '', opening = [], loaded = performance.now();
   var hinting = null;
   function unhint() { by('hint').className = ''; clearTimeout(hinting); }
   function hint(text, time) { by('hint').textContent = text; by('hint').className = 'shown'; clearTimeout(hinting); hinting = setTimeout(unhint, time); }

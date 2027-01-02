@@ -285,7 +285,7 @@ function System(files, memory) {
 // Asks servers, and waits for them: that is why this is not on the screen's own thread. A long list is
 // fetched ahead (`ahead`), so that the lists of the app go on meanwhile.
 function Net(memory, came) {
-  var parts = [], ready = {}, lost = '', later = {};
+  var parts = [], ready = {}, lost = '', later = {}, waited = 0;
   function text(at, length) { return new TextDecoder().decode(new Uint8Array(memory().buffer, at, length).slice()); }
   function made(how, url, headers, waits) {
     var x = new XMLHttpRequest();
@@ -311,6 +311,8 @@ function Net(memory, came) {
   return {
     // The addresses that could not be reached at all since the last time.
     lost: function () { var l = lost; lost = ''; return l; },
+    // How long everything stood still for servers since then.
+    waited: function () { var w = waited; waited = 0; return w; },
     ahead: function (links, then) {
       links = links.filter(function (l) { return /^https?:/i.test(l); });
       var left = links.length;
@@ -330,10 +332,10 @@ function Net(memory, came) {
     },
     forget: function () { ready = {}; },
     ask: function (at, length, body, size) {
-      var q = text(at, length).split('\n'), how = q[0], url = q[1], answer = how === 'GET' && ready[url];
+      var q = text(at, length).split('\n'), how = q[0], url = q[1], answer = how === 'GET' && ready[url], begun = 0;
       if (answer) delete ready[url];
       else {
-        var begun = Date.now();
+        begun = Date.now();
         try {
           var x = made(how, url, q.slice(3), true);
           if (worker) {
@@ -351,6 +353,7 @@ function Net(memory, came) {
           answer = { status: Date.now() - begun >= q[2] * 1000 - 50 || e.name === 'TimeoutError' ? -2 : -1 };
         }
       }
+      if (begun) waited += Date.now() - begun;
       return give(answer, url);
     },
     // The same without waiting: -3 as long as there is no answer. `came` is called when there is one.
@@ -449,6 +452,7 @@ function Engine(tell) {
   var code = null; // of the core, for another worker
   var beside = false; // whether such a worker has ever fetched something
   var saving = false, idle = null, broken = false, waiting = [], later = [];
+  var opened = 0; // when the lists came
   function memory() { return wasm.memory; }
 
   function copy(changes) {
@@ -563,9 +567,12 @@ function Engine(tell) {
     save();
     // It waits for a server, and is asked again then.
     if (said === '\x1d') { later.push(m); return; }
-    tell({ id: m.id, answer: said, lost: net.lost() });
+    tell({ id: m.id, answer: said, lost: net.lost(), waited: net.waited() });
     if (idle) { clearTimeout(idle); idle = null; }
-    rest(30);
+    // Nothing else gets in front while the app opens: the screen of a slow TV takes its time between its questions.
+    if (/^(start|status|colours|askPin)$/.test(m.ask[0]) && !opened) return;
+    if (m.ask[0] === 'load') opened = Date.now();
+    rest(opened && Date.now() - opened < 5000 ? 2000 : 30);
   }
 
   function begin(m) {
@@ -590,7 +597,7 @@ function Engine(tell) {
       wasm._initialize();
       if (m.guide) return m.names ? namesHere(m) : guideHere(m);
       code = m.wasm;
-      tell({ ready: true, restored: m.restored });
+      tell({ ready: true, restored: m.restored, took: [m.opened - m.from, Date.now() - m.opened] });
       var all = waiting;
       waiting = null;
       all.forEach(take);
@@ -599,6 +606,7 @@ function Engine(tell) {
 
   function start(m) {
     key = m.key;
+    m.from = Date.now();
     shelf.open(function (all) {
       var there = {}, some = false, most = 0, again = [];
       all.forEach(function (f) {
@@ -630,6 +638,7 @@ function Engine(tell) {
       m.restored = better.length > 0;
       // The second copy always has all of them.
       tell({ keep: files.all().filter(function (f) { return dear(f.path); }) });
+      m.opened = Date.now();
       begin(m);
     }, function (why) {
       // Nothing may be written over what can't be read now.
