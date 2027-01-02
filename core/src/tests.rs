@@ -3436,6 +3436,11 @@ fn a_drive_between_devices() {
         }
     }
     assert!(fourth.sync.on() && !fourth.is_resumed());
+    // Its first exchange goes on without it otherwise, and may write while the others do below.
+    while fourth.sync.busy() {
+        fourth.sync.take(&mut fourth.lib);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     fourth = Default::default();
     fourth.open();
     assert!(fourth.sync.on() && !fourth.is_resumed(), "it begins again");
@@ -3451,6 +3456,17 @@ fn a_drive_between_devices() {
     synced(&mut b, &mut pc);
     assert_eq!((files.lock().unwrap().iter().filter(|f| !f.0.starts_with("day")).count(), position(&pc, "series/2")), (1, Some(300_000)));
     assert!(!files.lock().unwrap()[0].1.windows(4).any(|w| w == b"live"));
+    // A device that has read before another one wrote, and writes after it, puts back a file without the newest.
+    // The one that knows it brings it there again, though it has sent it once.
+    let before = files.lock().unwrap()[0].1.clone();
+    at(&mut tv, "series/3", 400_000, now + 1);
+    synced(&mut a, &mut tv);
+    files.lock().unwrap()[0].1 = before;
+    synced(&mut b, &mut pc);
+    assert_eq!(position(&pc, "series/3"), None);
+    synced(&mut a, &mut tv);
+    synced(&mut b, &mut pc);
+    assert_eq!((position(&tv, "series/3"), position(&pc, "series/3")), (Some(400_000), Some(400_000)));
     // Logins that are taken back leave no changed file, of which Google would keep the old contents.
     b.set_logins(true);
     synced(&mut b, &mut pc);
