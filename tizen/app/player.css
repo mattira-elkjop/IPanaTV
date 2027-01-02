@@ -77,4 +77,10 @@ html.pv-open #over, html.pv-open #hint { z-index: 1100; }
 .pv-details .pv-events { width: 700px; margin-right: 0; }
 .pv-section { margin-top: 16px; font-weight: bold; color: var(--pv-onpicture, #ffc24a); }
 .pv-line { white-space: pre-wrap; overflow-wrap: break-word; }
+/* The picture test: the page with a hole in it */
+#pv-trial { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; overflow: hidden; color: #f3f3f4; font-size: 32px; line-height: 44px; padding: 880px 60px 0; }
+#pv-trial > div { position: relative; }
+#pv-trial .pv-hole { position: absolute; box-shadow: 0 0 0 2000px #14161a; outline: 4px solid #ffc24a; }
+#pv-trial .pv-none { left: 0; top: 0; width: 1px; height: 1px; outline: 0; }
+.pv-trial-name { font-size: 44px; line-height: 60px; font-weight: bold; color: #ffc24a; }
 .pv-details-foot { float: right; line-height: 52px; color: var(--pv-soft, #9a9ba0); }

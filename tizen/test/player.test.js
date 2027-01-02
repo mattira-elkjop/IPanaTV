@@ -396,6 +396,37 @@ test('it plays in the corner beside the lists, and over the whole screen again',
   same([Player.small, document.documentElement.className], [false, '']);
 });
 
+test('the picture test shows it small in six ways, with one connection, and ends whole', async () => {
+  await watch(Main.channel(2));
+  const opened = TV.opened.length;
+  await press(K.INFO);
+  await press(K.RIGHT);
+  const name = () => (document.querySelector('.pv-trial-name') || {}).textContent;
+  same([said('pv-details'), name(), TV.rect], [null, 'Picture A of A–F', [440, 24, 1440, 810]]);
+  // By itself, or sooner with OK.
+  await TV.pass(12500);
+  same([name(), TV.rect], ['Picture B of A–F', [920, 24, 960, 540]]);
+  for (const c of ['C', 'D', 'E']) { await press(K.OK); ok(name().includes(c), name()); }
+  same([TV.rect, TV.opened.length], [[1368, 24, 512, 288], opened]);
+  await press(K.OK);
+  await TV.pass(3000);
+  same([name(), TV.rect, TV.opened.length, TV.most], ['Picture F of A–F', [1368, 24, 512, 288], opened + 1, 1]);
+  await press(K.OK);
+  ok(/Which letters/.test(name()), name());
+  await press(K.BACK);
+  same([name(), TV.rect, Player.isOpen], [undefined, [0, 0, 1920, 1080], true]);
+  // It can be left at any time, and closing ends it.
+  await press(K.INFO);
+  await press(K.RIGHT);
+  await press(K.BACK);
+  same([name(), TV.rect], [undefined, [0, 0, 1920, 1080]]);
+  await press(K.INFO);
+  await press(K.RIGHT);
+  Player.close();
+  await TV.pass(13000);
+  same(Player.isOpen, false);
+});
+
 test('the sleep timer closes it, also after the next title', async () => {
   await watch(Main.channel(2));
   Player.buttons();

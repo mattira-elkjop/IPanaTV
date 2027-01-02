@@ -7,6 +7,8 @@ On all devices:
 - **Samsung TVs: Settings, About tells what opening the app was spent on**, this time and the time before
 - **Samsung TVs: sync, descriptions and covers wait until the lists are there** when the app opens
 - **The TV guide is refreshed again by itself on Android and Samsung TVs, phones and tablets.** With a saved guide the app waited half an hour before it looked for a newer one, and with "At each opening" it never did. After some days the guide was gone
+- **Samsung TVs: the guide is there while the playlist is refreshed** when the app opens. The plain list stood in its place until then. Empty rows tell when a newer guide is on its way
+- **Samsung TVs: test small pictures**, if the picture beside the guide stays black. While a channel plays, open **Technical details** and press Right. It shows the picture in six ways, so that you can tell which ones your TV can draw
 - **Samsung TVs: the last category** is no longer drawn over the line at the bottom
 
 ## 1.34.0
