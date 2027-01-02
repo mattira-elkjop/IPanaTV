@@ -13,6 +13,8 @@ Everything must keep to the rules in `CLAUDE.md`: private, light, and with nothi
 - **Check the signature of what is installed on a TV** from a phone or computer too. Now that goes by the fingerprints in `latest.json`
 
 ## Samsung TV
+
+- **Subtitles of live channels on Samsung TVs**: AVPlay doesn't tell of them. When the user turns them on for a channel, the app could read that stream by itself, hand the picture and the sound to the web engine's own player (Media Source Extensions), and draw DVB subtitles and teletext over it. One connection, as the channel is opened anew instead of beside. All other channels stay with AVPlay. To try first on a real TV: MPEG sound, interlaced and HEVC pictures, and whether the projector is fast enough
 Built in 1.23.0: the app (`tizen/`) and its installer in the phone app. In this order:
 - **On the owner's TV**: the sign-in and the installing, then the picture, subtitles inside films and episodes (SRT, ASS, PGS, DVB), sound tracks, resuming, changing channels quickly, one connection only, and an update that keeps the history. While something plays, **Technical details** tells all of it, to be photographed
 - **Try the updating of the Samsung app on a real TV** (built in 1.26.0): whether it runs scripts that were not in the package. Settings, About says so if it doesn't. Then the phone goes on installing the updates
@@ -135,7 +137,8 @@ What AVPlay can and cannot do:
 - A web page's own video element may not see such subtitles at all. On a TV of 2019 it found none in an MKV where AVPlay found six
 - AVPlay hands each line over as text (`onsubtitlechange`), and the app draws it. It works for SRT in MKV, by reports. In an MP4 a TV gave the first line only, and that app now reads the subtitles from the file by itself
 - `setSilentSubtitle` differs between TVs, and in Samsung's own text: it can stop the lines from coming. AVPlay may also choose a track by itself, so "off" has to be the app's own decision
-- Not known: ASS, picture subtitles (PGS, VobSub), and DVB subtitles and teletext of live channels. Samsung allows for pictures in the same call, but no report shows them working
+- Not known: ASS and picture subtitles (PGS, VobSub). Samsung allows for pictures in the same call, but no report shows them working
+- **Live channels: none** (January 2027, Tizen 6.5, AVPlay 6.0). On a channel with H.264 and MPEG sound the TV told of one sound track, one picture and no subtitles, while the Android app found two on the same channel
 - Ways out, if AVPlay is not enough: read the subtitles from the file beside it, which may need a second connection that many providers do not allow. Or Samsung's WASM Player, where the app takes the stream apart itself: one connection and every kind of subtitle, but far more work
 - The trial: SRT, ASS and PGS in MKV, text in MP4, and a live channel with DVB subtitles, all made up for it. Also on, off, change of track, seeking and pause, on an old and a new TV
 

@@ -113,7 +113,7 @@ You can check that a file is the one published here: its SHA-256 checksum is sho
 - What a programme is about and what comes after it, over the picture while you watch
 - Continue has what you watched, the latest first: films resume where you stopped, a series goes on with the right episode and comes to the top when it has new ones, live channels are always live. A green tick marks what you have finished
 - Live, movies and series open where you left them
-- Subtitles and audio tracks, also from your own subtitle files
+- Subtitles and audio tracks, also from your own subtitle files. Samsung TVs don't find the subtitles of some live channels
 - Downloads that continue after an interruption
 
 
