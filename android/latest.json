@@ -1,7 +1,7 @@
 {
-  "code": 33,
-  "name": "1.34.0",
-  "link": "https://raw.githubusercontent.com/mattira-elkjop/IPanaTV/fa92c62d43bb6c1af372db1c5c3c5c9aa73a5feb/tv.apk",
-  "sha256": "4b7c5939bba17613e83571e0c67ca7e91750d8345c17a4df7559a2f7a19f9075",
-  "size": 51915407
+  "code": 34,
+  "name": "1.35.0",
+  "link": "https://raw.githubusercontent.com/mattira-elkjop/IPanaTV/ad4d3332ced971b25ed8c53d580f1def1523b662/tv.apk",
+  "sha256": "f6db0e9486e883a3423d2191fa94cd23170b93095700b63507f47a9533d334fe",
+  "size": 51954555
 }
