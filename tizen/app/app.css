@@ -10,7 +10,7 @@ html, body { width: 1920px; height: 1080px; overflow: hidden; background: var(--
 #lists:not(.rails) #rail { display: none; }
 #beside { position: absolute; left: 0; top: 0; width: 452px; height: 990px; }
 #heading { height: 76px; line-height: 66px; padding-left: 24px; font-size: calc(40px * var(--size)); white-space: nowrap; overflow: hidden; }
-#side { position: absolute; left: 0; right: 0; top: 76px; bottom: 0; }
+#side { position: absolute; left: 0; right: 0; top: 76px; bottom: 0; overflow: hidden; }
 #body { position: absolute; left: 480px; right: 0; top: 0; height: 990px; display: flex; flex-direction: column; }
 #title { height: 76px; line-height: 66px; padding: 0 16px; font-size: calc(44px * var(--size)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none; }
 #title:empty, #about:empty, #empty:empty, #purpose:empty { display: none; }

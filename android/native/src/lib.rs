@@ -302,7 +302,7 @@ export! {
         let got = if fetch != 0 { net::fetch_guides(&account, &links) } else { net::read_guides(&account) };
         let problem = match got {
             Ok(guide) => {
-                with(|tv| if tv.lib.account.id == account.id { tv.take_guide(guide) });
+                with(|tv| if tv.lib.account.id == account.id { if fetch != 0 { tv.take_guide(guide) } else { tv.take_saved_guide(guide) } });
                 String::new()
             }
             Err(e) => e,

@@ -1177,3 +1177,37 @@ pub(super) fn passwords_for_the_sync() {
     assert!(sync.is_strong_enough() && sync.logins());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The guide that was saved is shown at once, and does not keep a newer one from coming.
+pub fn a_saved_guide_is_refreshed() {
+    afresh();
+    let account = Account { link: "http://h.test".into(), user: "u".into(), password: "p".into(), ..Account::new(Kind::Xtream) };
+    let list = || data::parse_playlist("#EXTM3U\n#EXTINF:-1 tvg-id=\"c1\" group-title=\"Day\",One\nhttp://h.test/live/u/p/1.ts\n".into());
+    let t = crate::now();
+    let file = account.guide_file(0);
+    for hours in [12, 0, 24] {
+        let mut tv = Tv::default();
+        tv.use_account(account.clone(), list());
+        tv.lib.settings.refresh_hours = hours;
+        assert!(tv.guide_due(true), "there is none yet");
+        std::fs::write(&file, b"made up").unwrap();
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 86_400)).unwrap();
+        // Opened again some days later. Something plays at first, so the question comes later than usual.
+        let mut tv = Tv::default();
+        tv.use_account(account.clone(), list());
+        tv.lib.settings.refresh_hours = hours;
+        tv.take_saved_guide(guide_of(&[("c1", t - 600, t + 600, "Now")]));
+        assert!(tv.guides() && tv.guide_due(false), "{hours}");
+        assert!(!tv.guide_due(false), "not at once again");
+        tv.take_guide(guide_of(&[("c1", t - 600, t + 600, "Now")]));
+        assert!(!tv.guide_due(false) && !tv.guide_due(true));
+        std::fs::remove_file(&file).unwrap();
+    }
+    // By hand stays by hand.
+    std::fs::write(&file, b"made up").unwrap();
+    let mut tv = Tv::default();
+    tv.use_account(account, list());
+    tv.lib.settings.refresh_hours = crate::store::BY_HAND;
+    tv.take_saved_guide(guide_of(&[("c1", t - 600, t + 600, "Now")]));
+    assert!(!tv.guide_due(true) && !tv.guide_due(false));
+}

@@ -694,7 +694,8 @@ impl Tv {
             return false;
         }
         let age = std::fs::metadata(account.guide_file(0)).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
-        let due = self.guide_tried.is_none_or(|t| t.elapsed() > RETRY) && store::refresh_due(self.lib.settings.refresh_hours, age, starting);
+        // "At each opening" goes on being due until it was tried: something may play until then.
+        let due = self.guide_tried.is_none_or(|t| t.elapsed() > RETRY) && store::refresh_due(self.lib.settings.refresh_hours, age, starting || self.guide_tried.is_none());
         if due {
             self.guide_tried = Some(Instant::now());
         }
@@ -703,8 +704,13 @@ impl Tv {
 
     /// Takes a newer TV guide into use.
     pub fn take_guide(&mut self, guide: Guide) {
-        self.guide = guide;
         self.guide_tried = Some(Instant::now());
+        self.take_saved_guide(guide);
+    }
+
+    /// The one that was saved is no reason to wait with fetching a newer one.
+    pub fn take_saved_guide(&mut self, guide: Guide) {
+        self.guide = guide;
         self.news += 1;
         self.lib.update_plans(&self.guide);
         if let Some(t) = &mut self.texts {

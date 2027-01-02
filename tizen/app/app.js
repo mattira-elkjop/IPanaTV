@@ -1296,9 +1296,10 @@
           until ? { name: '', value: 'This installation works until ' + new Date(until * 1000).toLocaleDateString() + (ending() ? '. Renew it with IPanaTV on your phone or computer.' : '') } : null,
           Starter.refused ? { name: '', value: 'IPanaTV ' + Starter.refused.version + ' did not start on this TV (' + Starter.refused.why + '), so ' + version + ' goes on. Nothing is lost.' } : null,
           unable ? { name: '', value: 'This TV can\'t update IPanaTV by itself (' + unable + '). Your phone does it.' } : null,
-          { name: '', value: ['IPanaTV ' + version + (version !== Starter.installed ? ', installed as ' + Starter.installed : ''), model(), 'engine ' + (navigator.userAgent.match(/Chrom\w*\/(\d+)/) || ['', '?'])[1] + ' ' + Core.where()].join('  ·  ') },
+          { name: '', value: ['IPanaTV ' + version + (version !== Starter.installed ? ' (updated by itself, your phone or computer installed ' + Starter.installed + ')' : ''), model(), 'engine ' + (navigator.userAgent.match(/Chrom\w*\/(\d+)/) || ['', '?'])[1] + ' ' + Core.where()].join('  ·  ') },
           opening[0] ? { name: '', value: opening[0] } : null,
           opening[1] ? { name: '', value: opening[1] } : null,
+          unguided ? { name: '', value: unguided } : null,
           unsaved || Safe.trouble() ? { name: '', value: [unsaved, Safe.trouble()].filter(Boolean).join('  ·  ') } : null,
         ],
       };
@@ -1366,7 +1367,7 @@
     });
   }
   // The TV guide was asked for while something played. It is made up for when nothing plays any more.
-  var owed = false;
+  var owed = false, unguided = '';
   function guideAndNames(starting, asked) {
     if (playing() && asked) owed = true;
     if (playing() || refreshing) return;
@@ -1378,6 +1379,7 @@
       return Core.ask('guide', '1').then(function (problem) {
         refreshing = false;
         fetching = '';
+        unguided = problem ? 'TV guide not refreshed: ' + problem + ' (' + clock(Date.now() / 1000) + ')' : '';
         if (problem && asked) Core.ask('tell', 'Couldn\'t refresh the TV guide: ' + problem + '. The last copy is still used.');
         if (built && !settings && !playing()) update(here); else if (built) status();
         nameSeries();
